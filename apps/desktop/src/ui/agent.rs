@@ -36,7 +36,9 @@ pub fn side_session(s: &App, t: &Theme, k: &Kit) -> El {
 
 fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
     let side = layout == ChatLayout::Side;
-    let column = if side { f32::MAX } else { s.prefs.chat_width.max() };
+    // The side chat keeps the same reading width: dragged wide in split view, its lines would otherwise run edge to edge.
+    let column = s.prefs.chat_width.max();
+    let split = !side && s.side_shown() && !s.side_panel_duplicates_page();
     let business = s.active_business().map(|b| b.name.clone()).unwrap_or_else(|| "this business".into());
     // Beside Analytics the native transcript is off (`ui::view`), so this one is drawn.
     // Words WKWebView needs a non-zero layout rect; native Rune transcript is the reliable default.
@@ -65,9 +67,7 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
         .pt(if side { 8.0 } else { 24.0 })
         .pb(if side { 8.0 } else { 16.0 })
         .transition(Transition::opacity());
-    if !side {
-        list = list.max_w(column);
-    }
+    list = list.max_w(column);
     match &s.conversation {
         // Only a slow load says so: a quick one goes straight to the chat.
         Load::Loading if messages.is_empty() => {
@@ -86,8 +86,8 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
     }
     let statuses = task_statuses(&messages);
     for (i, m) in messages.iter().enumerate() {
-        if let Some(name) = handover(&messages, i) {
-            list = list.child(divider(t, &format!("handover-{i}"), Some(&brand_of(m)), &format!("Switched to {name}. It has the conversation so far")));
+        if let Some(note) = handover(s, &messages, i) {
+            list = list.child(divider(t, &format!("handover-{i}"), Some(&brand_of(m)), &note));
         }
         if m.origin.as_ref().is_some_and(|o| o.kind == "wake") {
             let title = m.origin.as_ref().and_then(|o| o.title.clone()).unwrap_or_else(|| "Helper results arrived. Continuing".into());
@@ -159,7 +159,8 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
         .min_h(0.0)
         // Both sides as the composer's, so replies start at its left edge and
         // the person's bubbles end at its right edge.
-        .px(if side { 12.0 } else { 24.0 })
+        // Split view gives each pane wider margins, so neither reads as a full-width wall of text.
+        .px(if split { 36.0 } else { 24.0 })
         .on_layout({
             let track_timeline = !side;
             move |s: &mut App, rect: [f32; 4]| {
@@ -168,7 +169,7 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
                 }
             }
         })
-        .child(if side { col().w_full().child(list) } else { col().w_full().items_center().child(list) })
+        .child(col().w_full().items_center().child(list))
         .scroll(ScrollSpec { stick_bottom: true })
         .scroll_edge_fade(if side { 10.0 } else { 16.0 });
 
@@ -178,7 +179,8 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(transcript);
-    if !side {
+    // Not in split view: beside an open side panel the chat is narrow and the rail crowds it.
+    if !side && !split {
         body = body.children(timeline_rail(s, t, shown, &messages, &turns));
     }
     // A helper opened from here draws beside the panel, as an artifact does (`ui::workspace`).
@@ -263,7 +265,7 @@ fn window_light(s: &App, t: &Theme) -> Option<El> {
 fn timeline_rail(s: &App, t: &Theme, owner: &str, messages: &[Message], turns: &[usize]) -> Option<El> {
     if turns.len() < 2 { return None; }
     let active = s.timeline.active(owner, turns);
-    let mut marks = col().key("timeline-marks").w(28.0).gap(2.0);
+    let mut marks = col().key("timeline-marks").w(20.0).gap(2.0);
     for (number, &index) in turns.iter().enumerate() {
         let key = format!("timeline-turn-{index}");
         let hovered = s.row_hover.as_deref() == Some(key.as_str());
@@ -271,15 +273,15 @@ fn timeline_rail(s: &App, t: &Theme, owner: &str, messages: &[Message], turns: &
         let text = messages[index].text.split_whitespace().collect::<Vec<_>>().join(" ");
         let preview: String = text.chars().take(120).collect();
         let preview = if text.chars().count() > 120 { format!("{preview}…") } else { preview };
-        marks = marks.child(row().key(key.clone()).w(28.0).h(12.0).center_y()
+        marks = marks.child(row().key(key.clone()).w(20.0).h(10.0).center_y()
             .role("button").label(format!("Go to turn {}: {preview}", number + 1)).help(preview)
             .focusable(true).cursor(Cursor::Pointer)
             .on_hover_change(super::widgets::track_hover(key))
             .on_press_tx(move |_s: &mut App, tx| tx.scroll_key_to(format!("msg-{index}"), 16.0))
-            .child(el().key(format!("timeline-tick-{index}")).w(if on || hovered { 22.0 } else { 9.0 }).h(2.0).radius(1.0)
+            .child(el().key(format!("timeline-tick-{index}")).w(if on || hovered { 14.0 } else { 6.0 }).h(1.5).radius(0.75)
                 .fill(t.foreground.alpha(if on || hovered { 0.65 } else { 0.22 })).motion(CONTROL)));
     }
-    Some(col().key("conversation-timeline").w(28.0).pin(Some(4.0), Some(16.0), None, Some(16.0)).justify_center()
+    Some(col().key("conversation-timeline").w(20.0).pin(Some(4.0), Some(16.0), None, Some(16.0)).justify_center()
         .child(marks.max_h(360.0).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false })))
 }
 
@@ -512,11 +514,43 @@ fn brand_of(m: &Message) -> String {
     brands::model_brand(&model, &p)
 }
 
-/// The model's name when this reply came from another model than the reply before it.
-fn handover(messages: &[Message], i: usize) -> Option<String> {
+/// A model's name as the model picker shows it ("Claude Sonnet 5.5"), from
+/// the catalog when it still lists the model; otherwise its own id, or the
+/// provider's name when the reply did not say which model.
+pub(crate) fn model_name(s: &App, provider: &str, model: &str) -> String {
+    let listed = s.catalog.ready().and_then(|list| {
+        list.iter().find(|o| {
+            o.value.split_once(':').map(|(_, m)| m) == Some(model) || (o.value == "hosted" && !o.vendor.is_empty() && o.vendor == provider)
+        })
+    });
+    match listed {
+        Some(o) => o.name.clone(),
+        None if model.is_empty() => brands::brand(provider).0,
+        None => model.to_string(),
+    }
+}
+
+/// The note between two replies written by different models: which model took
+/// over from which, and how much of the conversation it was given (the
+/// server records it with the reply; older messages are summarized to fit).
+pub(crate) fn handover(s: &App, messages: &[Message], i: usize) -> Option<String> {
     let now = model_of(&messages[i])?;
     let before = messages[..i].iter().rev().find_map(model_of)?;
-    (before != now).then(|| if now.1.is_empty() { now.0 } else { now.1 })
+    if before == now {
+        return None;
+    }
+    let (from, to) = (model_name(s, &before.0, &before.1), model_name(s, &now.0, &now.1));
+    let given = match &messages[i].context {
+        Some(c) if c.compacted + c.omitted > 0 => {
+            let full = format!("{} recent message{} in full", c.verbatim, if c.verbatim == 1 { "" } else { "s" });
+            let summarized = (c.compacted > 0).then(|| format!("{} older summarized", c.compacted));
+            let left = (c.omitted > 0).then(|| format!("{} left out to fit", c.omitted));
+            let rest: Vec<String> = [summarized, left].into_iter().flatten().collect();
+            format!("It was given the conversation: {full}, {}.", rest.join(", "))
+        }
+        _ => "It was given the whole conversation so far.".to_string(),
+    };
+    Some(format!("Switched from {from} to {to}. {given}"))
 }
 
 /// A thin rule with a note in the middle.
@@ -827,7 +861,21 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
                 .child(label(note, type_::XS11, t.muted_foreground).wrap()),
         );
     }
-    c.child(body).child(reply_actions(s, t, i, &m.text))
+    // Which model wrote it, always shown, beside the actions that show under the pointer.
+    let mut foot = row().w_full().gap(10.0).center_y();
+    if let Some((provider, model)) = model_of(m) {
+        let name = model_name(s, &provider, &model);
+        foot = foot.child(
+            row()
+                .key(format!("reply-model-{i}"))
+                .gap(5.0)
+                .center_y()
+                .label(format!("Written by {name}"))
+                .child(brands::mark(t, &brand_of(m), 12.0))
+                .child(label(name, type_::XS11, t.muted_foreground)),
+        );
+    }
+    c.child(body).child(foot.child(reply_actions(s, t, i, &m.text)))
 }
 
 /// Under a reply: copy, helpful, not helpful, and (on the latest) ask again.
@@ -923,6 +971,12 @@ fn run_trace(s: &App, t: &Theme, k: &Kit, i: usize, activity: &[Activity], durat
 /// A quiet fold, as Claude Code draws a reply's thinking: a muted line with a
 /// chevron that turns as it opens, and the steps fading in under it.
 fn disclosure(t: &Theme, key: &str, title: &str, open: bool, at: (usize, usize), body: El) -> El {
+    disclosure_with(t, key, title, label(title.to_string(), type_::SM, t.muted_foreground), open, at, body)
+}
+
+/// A disclosure whose visible title is its own element (a rolling count), with
+/// `title` as its spoken label.
+fn disclosure_with(t: &Theme, key: &str, title: &str, shown: El, open: bool, at: (usize, usize), body: El) -> El {
     let chevron = row()
         .key(format!("{key}-chevron"))
         .size(14.0, 14.0)
@@ -945,7 +999,7 @@ fn disclosure(t: &Theme, key: &str, title: &str, open: bool, at: (usize, usize),
         .center_y()
         .radius(6.0)
         .hover(t.hover_tint)
-        .child(label(title.to_string(), type_::SM, t.muted_foreground))
+        .child(shown)
         .child(chevron)
         .on_press(move |s: &mut App| {
             if !s.open_logs.remove(&at) {
@@ -1031,7 +1085,7 @@ fn words_working_status(s: &App, t: &Theme, k: &Kit, column: f32) -> Option<El> 
 /// once a tool runs) and a rolling timer; under it the step under way, which
 /// slides in each time it changes; and the steps already done, folded into one
 /// of Rune's collapsibles.
-fn live_trace(s: &App, t: &Theme, _k: &Kit, p: &Progress, ms: i64, stopping: bool) -> El {
+fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool) -> El {
     let reduce = s.prefs.reduce_motion;
     let working = p.phase != chat::Phase::Thinking || p.trace.iter().any(|a| matches!(a, Activity::Tool { .. }));
     let head = if stopping { "Stopping" } else if working { "Working" } else { "Thinking" };
@@ -1048,7 +1102,14 @@ fn live_trace(s: &App, t: &Theme, _k: &Kit, p: &Progress, ms: i64, stopping: boo
         for (i, a) in p.trace.iter().enumerate() {
             rail = rail.child(step(t, a).key(format!("live-step-{i}")));
         }
-        c = c.child(disclosure(t, "live-trace", &format!("{n} {} so far", if n == 1 { "step" } else { "steps" }), s.open_logs.contains(&at), at, rail));
+        // The count rolls as each step lands, like the timer.
+        let title = format!("{n} {} so far", if n == 1 { "step" } else { "steps" });
+        let shown = row()
+            .gap(4.0)
+            .center_y()
+            .child(rune_kit::RollingText::new("live-steps-count", n.to_string()).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k))
+            .child(label(if n == 1 { "step so far" } else { "steps so far" }, type_::SM, t.muted_foreground));
+        c = c.child(disclosure_with(t, "live-trace", &title, shown, s.open_logs.contains(&at), at, rail));
     }
     let headline = row()
         .key("live-head")
@@ -1058,7 +1119,20 @@ fn live_trace(s: &App, t: &Theme, _k: &Kit, p: &Progress, ms: i64, stopping: boo
         .child(thinking_glyph(t, reduce))
         // Plain words at reading size, as Claude's desktop app says it; the
         // time taken stays in the status's spoken label.
-        .child(label(match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, type_::BASE, t.foreground.alpha(0.82)));
+        .child(label(match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, type_::BASE, t.foreground.alpha(0.82)))
+        // The time taken, its digits rolling as it counts.
+        .child(rune_kit::RollingText::new("live-elapsed", chat::elapsed(ms)).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k));
+    // Which model is working on it, as sent.
+    let headline = match &p.model {
+        Some((brand, name)) => row()
+            .key("live-head-row")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(headline.grow(1.0).min_w(0.0))
+            .child(row().key("live-model").gap(6.0).center_y().help(format!("Sent to {name}")).child(brands::mark(t, brand, 14.0)).child(label(name.clone(), type_::XS11, t.muted_foreground).truncate())),
+        None => headline,
+    };
     // The step under way: each new one slides up into place as the last leaves.
     let now_text = p.live();
     let show_now = !stopping
@@ -2775,3 +2849,52 @@ fn share_dialog(t: &Theme, k: &Kit, sh: &crate::state::ShareChat, layer: &mut Ve
         .build(k, layer);
 }
 
+
+#[cfg(test)]
+mod model_label_tests {
+    use super::{handover, model_name};
+    use crate::api::Message;
+    use crate::chat::{ContextUse, Inference, ModelOption};
+    use crate::state::{App, Load};
+
+    fn reply(provider: &str, model: &str, context: Option<ContextUse>) -> Message {
+        let mut m = Message::user("x");
+        m.role = "agent".into();
+        m.inference = Some(Inference { provider: provider.into(), model: Some(model.into()) });
+        m.context = context;
+        m
+    }
+
+    fn app() -> App {
+        let mut s = App::new();
+        let option = |value: &str, name: &str, vendor: &str| ModelOption {
+            value: value.into(), name: name.into(), provider: "x".into(), instance: None, brand: "x".into(), vendor: vendor.into(), efforts: vec![],
+        };
+        s.catalog = Load::Ready(vec![option("hosted", "Gemini 3 Flash", "gemini"), option("i1:claude-sonnet-5-5", "Claude Sonnet 5.5", "")]);
+        s
+    }
+
+    #[test]
+    fn names_models_as_the_picker_does_and_falls_back_to_the_id() {
+        let s = app();
+        assert_eq!(model_name(&s, "claude", "claude-sonnet-5-5"), "Claude Sonnet 5.5");
+        assert_eq!(model_name(&s, "gemini", "gemini-3-flash"), "Gemini 3 Flash");
+        assert_eq!(model_name(&s, "codex", "gpt-6.1-terra"), "gpt-6.1-terra");
+    }
+
+    #[test]
+    fn a_switch_says_from_which_model_to_which_and_what_it_was_given() {
+        let s = app();
+        let user = Message::user("Next question");
+        let whole = vec![reply("claude", "claude-sonnet-5-5", None), user.clone(), reply("gemini", "gemini-3-flash", None)];
+        assert_eq!(handover(&s, &whole, 2).as_deref(), Some("Switched from Claude Sonnet 5.5 to Gemini 3 Flash. It was given the whole conversation so far."));
+        // The same model again: no note.
+        let same = vec![reply("claude", "claude-sonnet-5-5", None), user.clone(), reply("claude", "claude-sonnet-5-5", None)];
+        assert_eq!(handover(&s, &same, 2), None);
+        // A long chat: what went in full, summarized and left out.
+        let squeezed = ContextUse { history_chars: 90, budget_chars: 100, verbatim: 6, compacted: 4, omitted: 2 };
+        let long = vec![reply("claude", "claude-sonnet-5-5", None), user, reply("codex", "gpt-6.1-terra", Some(squeezed))];
+        assert_eq!(handover(&s, &long, 2).as_deref(),
+            Some("Switched from Claude Sonnet 5.5 to gpt-6.1-terra. It was given the conversation: 6 recent messages in full, 4 older summarized, 2 left out to fit."));
+    }
+}

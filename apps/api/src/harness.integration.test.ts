@@ -342,4 +342,28 @@ suite("user-owned harness bridges (disposable PostgreSQL, no provider calls)", (
     // A finished job accepts no more progress.
     await expect(run(recordHarnessProgress(c.bridge, polled.job!.id, { lease: polled.job!.lease, thought: "late" }))).rejects.toMatchObject({ reason: "CANCELLED" })
   })
+  it("carries a long research turn up to the input limit, and refuses past it as a context limit", async () => {
+    const scope = await fixture(), c = await connect(scope)
+    await run(activateHarness(scope, c.instance.id, true))
+    await run(pollHarnessJobs(c.bridge, [c.status]))
+    const selection = { instanceId: c.instance.id, model: "fixture-model" }
+    // About 16 tool results in: well past the 150,000 bytes the jobs table used
+    // to allow, and under HARNESS_INPUT_LIMIT. It must reach the bridge.
+    const evidence = Array.from({ length: 16 }, (_, i) => ({ role: "user" as const, parts: [{ text: `Tool result ${i}: ${"evidence, \"quoted\": [1, 2, 3]. ".repeat(390)}` }] }))
+    const turn = run(invokeHarness({ ...scope }, selection, { system: "TEST", tools: [], contents: [{ role: "user", parts: [{ text: "Question" }] }, ...evidence] }))
+    let job: { id: string; lease: string } | null = null
+    for (let i = 0; i < 60 && !job; i++) {
+      const polled = await run(pollHarnessJobs(c.bridge, []))
+      if (polled.job) job = polled.job
+      else await new Promise(r => setTimeout(r, 50))
+    }
+    expect(job).not.toBeNull()
+    const stored = (await pool.query("SELECT octet_length(input::text) AS n FROM agent_harness_jobs WHERE id=$1", [job!.id])).rows[0].n as number
+    expect(stored).toBeGreaterThan(150_000)
+    await run(completeHarnessJob(c.bridge, job!.id, { lease: job!.lease, kind: "completed", answer: { kind: "text", text: "Answer" } }))
+    expect(await turn).toMatchObject({ kind: "completed" })
+    // Past the API's own limit: a context limit the agent can act on, not "provider unavailable".
+    const tooLong = Array.from({ length: 40 }, (_, i) => ({ role: "user" as const, parts: [{ text: `Tool result ${i}: ${"x".repeat(8_000)}` }] }))
+    await expect(run(invokeHarness({ ...scope }, selection, { system: "TEST", tools: [], contents: tooLong }))).rejects.toMatchObject({ reason: "CONTEXT_LIMIT" })
+  })
 })

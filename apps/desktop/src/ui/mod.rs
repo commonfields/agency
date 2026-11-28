@@ -2,6 +2,8 @@
 
 mod account_pages;
 mod agent;
+/// The model-switch note between replies, for the web-view transcript too.
+pub(crate) use agent::handover as agent_handover;
 mod artifacts;
 mod answer;
 mod calendar;

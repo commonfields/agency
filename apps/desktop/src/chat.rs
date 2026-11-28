@@ -491,6 +491,9 @@ pub struct Progress {
     pub blanks: Vec<Blank>,
     /// The plan the run is following, as it last showed it.
     pub plan: Option<Plan>,
+    /// The model this turn was sent to, as (brand, name): fixed when it is
+    /// sent, so picking another model mid-turn does not relabel it.
+    pub model: Option<(String, String)>,
 }
 
 /// What the agent will take as given for a message, shown above the chat box
@@ -656,7 +659,7 @@ pub fn sse_events(buffer: &mut String) -> Vec<(String, String)> {
 
 impl Default for Progress {
     fn default() -> Self {
-        Progress { phase: Phase::Thinking, current: None, current_tool: None, thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new(), plan: None }
+        Progress { phase: Phase::Thinking, current: None, current_tool: None, thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new(), plan: None, model: None }
     }
 }
 

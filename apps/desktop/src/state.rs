@@ -1867,6 +1867,11 @@ impl App {
             .or_else(|| list.first())
     }
 
+    /// A new turn's progress, naming the model it goes to.
+    fn sent_progress(&self) -> crate::chat::Progress {
+        crate::chat::Progress { model: self.chosen_model().map(|o| (o.brand.clone(), o.name.clone())), ..Default::default() }
+    }
+
     /// The picked model is gone and another runs in its place: the one running, to say so.
     pub fn model_stand_in(&self) -> Option<&crate::chat::ModelOption> {
         let list = self.catalog.ready()?;
@@ -2722,7 +2727,7 @@ impl App {
         // The live steps' open lines belong to the turn before.
         self.open_logs.retain(|(i, _)| *i != usize::MAX);
         self.home = false;
-        self.turn = Turn::Working { message: text.clone(), request: None, progress: Default::default(), started: std::time::Instant::now(), stopping: false };
+        self.turn = Turn::Working { message: text.clone(), request: None, progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
         let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), style: Some(self.prefs.response_style.key().to_string()), viewing: self.viewing_artifacts() };
         self.attach_error = None;
         self.net.send(business, conversation, out);
@@ -3292,7 +3297,7 @@ impl App {
                 self.synced_at = std::time::Instant::now();
                 if self.chat_scope().as_deref() == Some(business.as_str()) && self.chat_id.as_deref() == Some(conversation.as_str()) && matches!(self.turn, Turn::Idle) {
                     self.open_logs.retain(|(i, _)| *i != usize::MAX);
-                    self.turn = Turn::Working { message, request: Some(request), progress: Default::default(), started: std::time::Instant::now(), stopping: false };
+                    self.turn = Turn::Working { message, request: Some(request), progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
                     // What the chat said before the turn shows while it runs.
                     if self.conversation.ready().is_none_or(|c| c.id != conversation) {
                         self.net.conversation(business, conversation);
@@ -3607,7 +3612,7 @@ impl App {
                             self.home = false;
                             self.conversation = Load::Ready(control.conversation);
                             self.queue_artifact_diff_stats();
-                            self.turn = Turn::Working { message: control.message, request: Some(control.request), progress: Default::default(), started: std::time::Instant::now(), stopping: false };
+                            self.turn = Turn::Working { message: control.message, request: Some(control.request), progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
                             tx.scroll_to_bottom("transcript");
                         }
                         self.net.chats();
