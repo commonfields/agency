@@ -115,6 +115,9 @@ void or_preview_backdrop(double r, double g, double b) {
 // Moves the page to where the app drew its slot this frame (`follow_drawn`), without loading anything.
 void or_preview_place(double x, double y, double w, double h) {
     if (!preview || !previewHost || w <= 0 || h <= 0) return;
+    // Cover subpixel gaps at the right and bottom (light pages showed a dark seam).
+    w += 1.0;
+    h += 1.0;
     NSView *host = previewHost;
     NSView *frameView = host.superview;
     CGFloat top = host.isFlipped ? y : host.bounds.size.height - y - h;
@@ -159,7 +162,8 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         previewBox = [[NSView alloc] initWithFrame:NSZeroRect];
         previewBox.wantsLayer = YES;
         previewBox.layer.cornerRadius = 10.0;
-        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        // Bottom corners too, so the slot clip does not leave a window-coloured hairline.
+        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
         previewBox.layer.masksToBounds = YES;
         if (browserPanel) previewBox.layer.backgroundColor = browserPanel.CGColor;
     }
