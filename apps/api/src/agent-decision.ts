@@ -101,9 +101,9 @@ const RULES: Readonly<Record<Intent, IntentRule>> = {
     prefetch: ["read_ad_performance", "read_search_performance", "read_results", "read_local_profile", "read_business_truth"],
   },
   social: {
-    match: /\b(linkedin|social|posts?|posting|followers?|company page|thought leadership|announce\w*)\b/,
-    tools: ["read_linkedin_posts", "prepare_account_action", "read_marketing_strategy", "read_marketing_campaigns"],
-    prefetch: ["read_linkedin_posts", "read_business_truth", "read_marketing_strategy"],
+    match: /\b(linkedin|social|posts?|posting|followers?|company page|thought leadership|announce\w*|calendar|schedul\w*|this week|next week|cadence)\b/,
+    tools: ["read_linkedin_posts", "read_content_calendar", "prepare_account_action", "read_marketing_strategy", "read_marketing_campaigns"],
+    prefetch: ["read_content_calendar", "read_linkedin_posts", "read_business_truth", "read_marketing_strategy"],
   },
   review: {
     match: /\b(review(er)?|second opinion|check (this|the|my)|approve|approval|proposals?|decisions?|inbox|pending|rejected|outcomes?)\b/,

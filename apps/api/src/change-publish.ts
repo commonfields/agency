@@ -16,9 +16,10 @@ export type ChangePublishPayload = {
 }
 
 /** Queues the publish. Call inside the transaction that moved the change to PUBLISHING. */
-export const enqueueChangePublish = (input: ChangePublishPayload & { readonly userId: string }) =>
+export const enqueueChangePublish = (input: ChangePublishPayload & { readonly userId: string; readonly runAt?: Date | undefined }) =>
   enqueueAgentWork({ accountId: input.accountId, userId: input.userId, businessId: input.businessId, kind: "CHANGE_PUBLISH_WRITE", refId: input.changeId,
-    payload: { system: input.system, accountId: input.accountId, businessId: input.businessId, changeId: input.changeId } satisfies ChangePublishPayload })
+    payload: { system: input.system, accountId: input.accountId, businessId: input.businessId, changeId: input.changeId } satisfies ChangePublishPayload,
+    availableAt: input.runAt })
 
 /**
  * Runs a queued publish now, in this request, under the job's lease. The caller

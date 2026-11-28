@@ -66,10 +66,13 @@ export const enqueueAgentWork = (input: {
   readonly kind: AgentWorkKind
   readonly refId: string
   readonly payload: unknown
+  /** When the job may start; now when left out. A scheduled publish waits for its time. */
+  readonly availableAt?: Date | undefined
 }) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const inserted = yield* sql`INSERT INTO agent_work_jobs(account_id,user_id,business_id,kind,ref_id,payload)
-    VALUES (${input.accountId},${input.userId},${input.businessId},${input.kind},${input.refId},${JSON.stringify(input.payload)}::jsonb)
+  const inserted = yield* sql`INSERT INTO agent_work_jobs(account_id,user_id,business_id,kind,ref_id,payload,available_at)
+    VALUES (${input.accountId},${input.userId},${input.businessId},${input.kind},${input.refId},${JSON.stringify(input.payload)}::jsonb,
+      coalesce(${input.availableAt ? input.availableAt.toISOString() : null}::timestamptz, now()))
     ON CONFLICT DO NOTHING RETURNING job_id`
   return inserted[0] ? String(inserted[0]["job_id"]) : null
 })

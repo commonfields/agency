@@ -458,6 +458,11 @@ pub struct App {
     pub issues: Load<Vec<Issue>>,
     pub channels: Load<Vec<Channel>>,
     pub campaigns: Load<Vec<Campaign>>,
+    /// The content calendar on the Campaigns page, and which week it shows (0 is this one).
+    pub calendar: Load<crate::api::Calendar>,
+    pub calendar_week: i64,
+    /// "Approve the week" is on its way.
+    pub calendar_approving: bool,
     /// The Campaigns page: the status shown ("" for all).
     pub campaign_filter: String,
     /// The Campaigns page's campaign open, by id.
@@ -734,6 +739,9 @@ impl App {
             issues: Load::Idle,
             channels: Load::Idle,
             campaigns: Load::Idle,
+            calendar: Load::Idle,
+            calendar_week: 0,
+            calendar_approving: false,
             campaign_filter: String::new(),
             campaign_open: None,
             campaign_editor: None,
@@ -1170,6 +1178,9 @@ impl App {
         self.channels = Load::Idle;
         self.close_channel();
         self.campaigns = Load::Idle;
+        self.calendar = Load::Idle;
+        self.calendar_week = 0;
+        self.calendar_approving = false;
         self.campaign_withdraw_confirm = None;
         self.campaign_contacts = None;
         self.campaign_run_id = None;
@@ -1455,6 +1466,8 @@ impl App {
             Page::Campaigns => {
                 self.campaigns = keep_or_load(&self.campaigns);
                 self.net.campaigns(id.clone());
+                self.calendar = keep_or_load(&self.calendar);
+                self.net.calendar(id.clone(), crate::format::week_start(crate::format::now(), self.calendar_week));
                 if let Some(campaign) = self.campaign_open.clone() {
                     self.campaign_run_id = Some(campaign.clone());
                     self.campaign_runs = Load::Loading;
@@ -2960,6 +2973,25 @@ impl App {
             Reply::Facts(..) => {}
             Reply::Channels(b, r) if here(self, &b) => self.channels = to_load(self.failed(r)),
             Reply::Campaigns(b, r) if here(self, &b) => self.campaigns = to_load(self.failed(r)),
+            // Only the week still on screen: a reply for one stepped past is dropped.
+            Reply::Calendar(b, start, r) if here(self, &b) && start == crate::format::week_start(crate::format::now(), self.calendar_week) => {
+                self.calendar = to_load(self.failed(r));
+            }
+            Reply::PlannedApproved(b, r) if here(self, &b) => {
+                self.calendar_approving = false;
+                match self.failed(r) {
+                    Ok((approved, skipped)) => {
+                        self.notice = Some(match (approved, skipped) {
+                            (a, 0) => format!("{a} scheduled. Each goes out at its time; cancel any before then from the calendar."),
+                            (a, k) => format!("{a} scheduled, {k} left as they were (already decided, or no longer in the future)."),
+                        });
+                        self.load_calendar();
+                        self.net.decisions();
+                    }
+                    Err(e) if !e.is_empty() => self.notice = Some(e),
+                    Err(_) => {}
+                }
+            }
             Reply::CampaignTimeline(b, id, t) if here(self, &b) => self.campaign_timeline = Some((id, t)),
             Reply::CampaignTimeline(..) => {}
             Reply::CampaignRuns(b, id, r) if here(self, &b) && self.campaign_run_id.as_deref() == Some(id.as_str()) => self.campaign_runs = to_load(self.failed(r)),
@@ -3641,6 +3673,8 @@ impl App {
             | Reply::Issues(..)
             | Reply::Channels(..)
             | Reply::Campaigns(..)
+            | Reply::Calendar(..)
+            | Reply::PlannedApproved(..)
             | Reply::CampaignPublication(..)
             | Reply::CampaignRuns(..)
             | Reply::Conversation(..)
@@ -3648,6 +3682,32 @@ impl App {
             | Reply::RolledBack(..)
             | Reply::TurnQueued { .. } => {}
         }
+    }
+
+    /// Reloads the calendar week on screen.
+    pub fn load_calendar(&mut self) {
+        if let Some(b) = self.active.clone() {
+            self.calendar = keep_or_load(&self.calendar);
+            self.net.calendar(b, crate::format::week_start(crate::format::now(), self.calendar_week));
+        }
+    }
+
+    /// Steps the calendar a week back or forward; 0 returns to this week.
+    pub fn calendar_go(&mut self, week: i64) {
+        self.calendar_week = week;
+        self.calendar = Load::Loading;
+        self.load_calendar();
+    }
+
+    /// Approves every item planned for a time still ahead, in one request.
+    pub fn approve_planned(&mut self) {
+        let Some(b) = self.active.clone() else { return };
+        let ids = self.calendar.ready().map(|c| c.planned(crate::format::now())).unwrap_or_default();
+        if ids.is_empty() || self.calendar_approving {
+            return;
+        }
+        self.calendar_approving = true;
+        self.net.approve_planned(b, ids);
     }
 
     fn enter_workspace(&mut self) {
