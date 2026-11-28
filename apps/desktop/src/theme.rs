@@ -273,6 +273,35 @@ impl Theme {
         }
     }
 
+    /// Tab strip and composer over an artifact page: in dark mode, the same
+    /// contrast theme as before (light chrome on a pale page). In light mode,
+    /// the page's own background tints the strip, tabs, and floating chat box.
+    pub fn artifact_surface(r: u8, g: u8, b: u8, app_dark: bool) -> Self {
+        let page = hex(&format!("#{r:02x}{g:02x}{b:02x}"));
+        let light_page = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 140.0;
+        if app_dark {
+            let mut th = Self::get(!light_page);
+            th.background = page;
+            return th;
+        }
+        if !light_page {
+            let mut th = Self::get(true);
+            th.background = page;
+            return th;
+        }
+        let shade = |scale: f32| {
+            let ch = |c: u8| ((f32::from(c) * scale).round() as u8).min(255);
+            hex(&format!("#{:02x}{:02x}{:02x}", ch(r), ch(g), ch(b)))
+        };
+        let mut th = Self::get(false);
+        th.background = page;
+        th.card = page;
+        th.control = page;
+        th.accent = shade(0.94);
+        th.control_hover = shade(0.97);
+        th
+    }
+
     /// The colour pair a business mark uses, picked from its name as the web
     /// app's `markColor` does: blue, primary navy, or rose.
     pub fn mark(&self, name: &str) -> (Color, Color) {
