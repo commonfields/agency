@@ -210,16 +210,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     } else {
         None
     };
-    let artifact_page = s.artifact_preview_float().then(|| {
-        s.front_artifact()
-            .and_then(|p| p.loaded.ready())
-            .map(|a| {
-                let (r, g, b) = crate::native_preview::page_color(&a.preview_html);
-                crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}"))
-            })
+    let artifact_backdrop = (!t.dark).then(|| {
+        s.front_artifact().and_then(|p| p.loaded.ready()).map(|a| {
+            let (r, g, b) = crate::native_preview::page_color(&a.preview_html);
+            crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}"))
+        })
     }).flatten();
-    let browser_backdrop = if !t.dark && artifact_page.is_some() {
-        artifact_page.unwrap()
+    let browser_backdrop = if let Some(c) = artifact_backdrop {
+        c
     } else {
         match page_light {
             Some(light) => Theme::get(!light).background,

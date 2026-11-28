@@ -80,7 +80,12 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
         // Over an artifact the strip takes the page's own colour and the matching
         // theme, with no rule between them: tabs and page read as one surface.
         let top = if s.artifact_preview_float() { s.front_artifact().and_then(|p| p.loaded.ready()).map(|a| crate::native_preview::page_color(&a.preview_html)) } else { None };
-        let strip_theme = top.map(|(r, g, b)| Theme::artifact_surface(r, g, b, t.dark));
+        let strip_theme = top.map(|(r, g, b)| {
+            let light = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 140.0;
+            let mut th = Theme::get(!light);
+            th.background = crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}"));
+            th
+        });
         let st: &Theme = strip_theme.as_ref().unwrap_or(t);
         let mut panel = col()
             .key("side-panel")
@@ -92,8 +97,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
             .role("complementary")
             .label("Side panel")
             .child(strip(s, st, &tab, lead).fill(st.background))
-            // Same colour behind the native page, so any subpixel gap is not canvas or window.
-            .child(col().w_full().grow(1.0).min_h(0.0).fill(st.background).child(body));
+            .child(col().w_full().grow(1.0).min_h(0.0).child(body));
         if s.artifact_preview_float() {
             let business = s.active_business().map(|b| b.name.clone()).unwrap_or_default();
             let owned;
