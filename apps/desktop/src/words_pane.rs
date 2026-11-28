@@ -143,6 +143,9 @@ fn payload<'a>(s: &'a App, dark: bool) -> Payload<'a> {
             }
             continue;
         }
+        if let Some(note) = crate::ui::agent_handover(s, &messages, i) {
+            out.push(PaneMessage { role: "user", text: String::new(), fresh: false, muted: false, divider: Some(note) });
+        }
         let muted = m.run.as_ref().is_some_and(|r| r.status != "COMPLETED" && !r.status.is_empty());
         let fresh = s.words_revealing(&m.text);
         out.push(PaneMessage { role: "agent", text: m.text.clone(), fresh, muted, divider: None });
