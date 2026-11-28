@@ -33,6 +33,10 @@ pub enum Reply {
     Facts(String, ApiResult<Vec<crate::api::Fact>>),
     Channels(String, ApiResult<Vec<Channel>>),
     Campaigns(String, ApiResult<Vec<Campaign>>),
+    /// A business's content calendar for the week starting at the given local Monday.
+    Calendar(String, i64, ApiResult<crate::api::Calendar>),
+    /// "Approve the week": how many were approved and skipped.
+    PlannedApproved(String, ApiResult<(usize, usize)>),
     CampaignTimeline(String, String, crate::api::CampaignTimeline),
     CampaignRuns(String, String, ApiResult<Vec<crate::api::CampaignRun>>),
     CampaignPublication(String, String, ApiResult<PublicationResult>),
@@ -536,6 +540,20 @@ impl Net {
                 send(Reply::CampaignTimeline(business.clone(), campaign.clone(), t));
             }
             send(Reply::CampaignRuns(business, campaign, result));
+        });
+    }
+
+    pub fn calendar(&self, business: String, start: i64) {
+        self.spawn(move |c, send| {
+            let r = c.calendar(&business, start);
+            send(Reply::Calendar(business, start, r));
+        });
+    }
+
+    pub fn approve_planned(&self, business: String, ids: Vec<String>) {
+        self.spawn(move |c, send| {
+            let r = c.approve_planned(&business, &ids);
+            send(Reply::PlannedApproved(business, r));
         });
     }
 

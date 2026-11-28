@@ -4,6 +4,7 @@ mod account_pages;
 mod agent;
 mod artifacts;
 mod answer;
+mod calendar;
 mod campaign_timeline;
 mod campaigns;
 mod campaign_brief;

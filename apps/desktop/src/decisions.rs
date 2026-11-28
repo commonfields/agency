@@ -604,6 +604,16 @@ pub fn parse(v: &Value) -> Option<Decision> {
                 }
                 _ => d.approve = "Approve and apply".into(),
             }
+            // Planned for later: approving schedules it, and it goes out then.
+            if let Some(at) = a.get("scheduledFor").and_then(Value::as_str).and_then(crate::format::parse_iso).filter(|t| *t > crate::format::now()) {
+                let (day, time) = crate::format::local_day_time(at);
+                let when = format!("{} {} at {time}", crate::format::weekday(&day), crate::format::short_day(&day));
+                d.note = Some(match d.note.take() {
+                    Some(n) => format!("Goes out {when}, once approved. {n}"),
+                    None => format!("Goes out {when}, once approved."),
+                });
+                d.approve = "Approve and schedule".into();
+            }
             d.act = Act::Account;
             d.feedback_title = d.title.clone();
             d.feedback_kind = "ACCOUNT_ACTION";
@@ -768,6 +778,26 @@ mod tests {
         assert!(!d.quick_yes(), "posting publicly is never one key away");
         assert_eq!(d.approve_call(None).0, "/api/businesses/b1/account-actions/p1/approve");
         assert!(card("PROFILE").note.as_deref().unwrap().contains("no results"));
+    }
+
+    #[test]
+    fn a_post_planned_for_later_says_when_it_goes_out() {
+        let later = crate::format::now() + 3 * 86_400;
+        let iso = format!("{}T{}Z", crate::format::iso_date(later), "10:00:00");
+        let d = parse(&item(
+            "ACCOUNT_ACTION",
+            "action",
+            json!({ "id": "p2", "kind": "PUBLISH_POST", "status": "PROPOSED", "rationale": "Weekly cadence", "scheduledFor": iso,
+                    "target": { "author": "urn:li:organization:42", "authorName": "Cueup", "authorKind": "PAGE" }, "before": {}, "after": { "text": "Tip of the week" } }),
+        ))
+        .expect("a planned post is a decision");
+        assert_eq!(d.approve, "Approve and schedule");
+        assert!(d.note.as_deref().unwrap().starts_with("Goes out "));
+        // One planned for a time already past goes out at once, like any other.
+        let mut past = item("ACCOUNT_ACTION", "action", json!({ "id": "p3", "kind": "PUBLISH_POST", "status": "PROPOSED", "rationale": "x", "scheduledFor": "2020-01-01T09:00:00Z",
+            "target": { "authorName": "Cueup", "authorKind": "PAGE" }, "before": {}, "after": { "text": "x" } }));
+        past["action"]["id"] = json!("p3");
+        assert_eq!(parse(&past).unwrap().approve, "Approve and post");
     }
 
     #[test]

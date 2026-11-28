@@ -38,6 +38,9 @@ suite("migration replay over rows that need the newest checks (new disposable da
         VALUES($1,$2,$3,'linkedin','urn:li:person:aB3_x-9','TEST profile',$4) RETURNING id`, [account, business, connection, user])
       await client.query(`INSERT INTO account_actions(business_id,account_id,binding_id,provider,kind,target,before_values,after_values,rationale,status,proposed_by,created_by_user_id,request_key)
         VALUES($1,$2,$3,'linkedin','PUBLISH_POST','{}','{}','{"text":"TEST"}','TEST','PROPOSED','OPERATOR',$4,$5)`, [business, account, binding, user, "b".repeat(64)])
+      // A post scheduled for later (0118), which 0077's status check does not know.
+      await client.query(`INSERT INTO account_actions(business_id,account_id,binding_id,provider,kind,target,before_values,after_values,rationale,status,proposed_by,created_by_user_id,request_key,scheduled_for)
+        VALUES($1,$2,$3,'linkedin','PUBLISH_POST','{}','{}','{"text":"TEST later"}','TEST','SCHEDULED','OPERATOR',$4,$5,now()+interval '1 day')`, [business, account, binding, user, "c".repeat(64)])
 
       // Every kind decision feedback allows today, each added by a later migration than the first.
       for (const kind of ["CAMPAIGN_PUBLICATION", "CAMPAIGN_REVIEW", "MARKETING_STRATEGY", "WEBFLOW_CHANGE", "GITHUB_CHANGE", "ACCOUNT_ACTION"]) {
@@ -47,10 +50,11 @@ suite("migration replay over rows that need the newest checks (new disposable da
       await expect(migrate(url.toString())).resolves.toBeUndefined()
       // The newest checks are still the ones in force.
       const defs = (await client.query("SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = ANY($1)",
-        [["ad_connections_provider_check", "ad_account_bindings_external_id_check", "decision_feedback_kind_check"]])).rows as Array<{ conname: string; def: string }>
+        [["ad_connections_provider_check", "ad_account_bindings_external_id_check", "decision_feedback_kind_check", "account_actions_status_check"]])).rows as Array<{ conname: string; def: string }>
       expect(defs.find(d => d.conname === "ad_connections_provider_check")!.def).toContain("linkedin")
       expect(defs.find(d => d.conname === "ad_account_bindings_external_id_check")!.def).toContain("urn:li")
       expect(defs.find(d => d.conname === "decision_feedback_kind_check")!.def).toContain("GITHUB_CHANGE")
+      expect(defs.find(d => d.conname === "account_actions_status_check")!.def).toContain("SCHEDULED")
     } finally {
       await client.end().catch(() => undefined)
       await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)

@@ -108,7 +108,9 @@ pub fn view(s: &App, t: &Theme) -> El {
                 "No campaigns yet",
                 "Start with a brief: define the goal, audience, offer and decision window. Then prepare, distribute, monitor and learn.",
                 Some(campaign_button(t, "new-campaign", "Create campaign brief", Variant::Primary).on_press(|s: &mut App| s.edit_campaign(None))),
-            ));
+            ))
+            // Posts need no campaign: the calendar shows even before the first brief.
+            .child(super::calendar::panel(s, t));
     }
     let today = today();
     let count = |st: &str| list.iter().filter(|c| c.status == st).count();
@@ -305,7 +307,7 @@ pub fn view(s: &App, t: &Theme) -> El {
 
     // What closed campaigns taught.
     let learned: Vec<&Campaign> = list.iter().filter(|c| c.status == "CLOSED" && !c.learning.trim().is_empty()).take(4).collect();
-    let mut c = col().w_full().gap(16.0).child(row().w_full().gap(16.0).items_start().flex_wrap().child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t))).child(plan_button(t))).child(strip).child(portfolio).child(kit::responsive_cols(s, vec![stage_card, channel_card, queue_card]));
+    let mut c = col().w_full().gap(16.0).child(row().w_full().gap(16.0).items_start().flex_wrap().child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t))).child(plan_button(t))).child(strip).child(super::calendar::panel(s, t)).child(portfolio).child(kit::responsive_cols(s, vec![stage_card, channel_card, queue_card]));
     if !learned.is_empty() {
         let mut l = col().w_full().gap(14.0);
         for (k, cp) in learned.iter().enumerate() {

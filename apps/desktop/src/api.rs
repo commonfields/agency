@@ -463,6 +463,86 @@ pub struct Channel {
     pub active: Vec<String>,
 }
 
+/// One thing on the content calendar: an account action (a LinkedIn post, a
+/// review reply, an ad change) at a time, or a campaign date on a day.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CalendarItem {
+    pub id: String,
+    /// True for an account action; false for a campaign launch, review or deliverable.
+    pub action: bool,
+    pub kind: String,
+    /// The platform for an action (linkedin, google_business, google_ads); a
+    /// deliverable's channel (SOCIAL, EMAIL, ...) for a campaign item.
+    pub channel: String,
+    pub status: String,
+    /// Seconds since the epoch, for an action; None for a campaign date.
+    pub at: Option<i64>,
+    /// The local day (YYYY-MM-DD): an action's own, or a campaign date.
+    pub day: String,
+    pub title: String,
+    pub text: String,
+    pub url: Option<String>,
+    pub failure: Option<String>,
+}
+
+/// One week of the content calendar (`GET /api/businesses/:id/calendar`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Calendar {
+    /// The local Monday this week starts on, in seconds.
+    pub start: i64,
+    pub items: Vec<CalendarItem>,
+    /// Proposed actions with no time yet.
+    pub unscheduled: Vec<CalendarItem>,
+}
+
+impl Calendar {
+    /// Proposed actions planned for a time still ahead: what "Approve the week" approves.
+    pub fn planned(&self, now: i64) -> Vec<String> {
+        self.items.iter().filter(|i| i.action && i.status == "PROPOSED" && i.at.is_some_and(|t| t > now)).map(|i| i.id.clone()).collect()
+    }
+}
+
+fn calendar_action(v: &Value) -> CalendarItem {
+    let at = s(v, &["at"]).and_then(|a| crate::format::parse_iso(&a));
+    CalendarItem {
+        id: s(v, &["id"]).unwrap_or_default(),
+        action: true,
+        kind: s(v, &["kind"]).unwrap_or_default(),
+        channel: s(v, &["channel"]).unwrap_or_default(),
+        status: s(v, &["status"]).unwrap_or_default(),
+        at,
+        day: at.map(|t| crate::format::local_day_time(t).0).unwrap_or_default(),
+        title: s(v, &["title"]).unwrap_or_default(),
+        text: s(v, &["text"]).unwrap_or_default(),
+        url: s(v, &["url"]),
+        failure: s(v, &["failure"]),
+    }
+}
+
+fn calendar_campaign(v: &Value) -> CalendarItem {
+    CalendarItem {
+        id: format!("{}:{}:{}", s(v, &["campaignId"]).unwrap_or_default(), s(v, &["kind"]).unwrap_or_default(), s(v, &["title"]).unwrap_or_default()),
+        action: false,
+        kind: s(v, &["kind"]).unwrap_or_default(),
+        channel: s(v, &["channel"]).unwrap_or_default(),
+        status: s(v, &["status"]).unwrap_or_default(),
+        at: None,
+        day: s(v, &["date"]).unwrap_or_default(),
+        title: s(v, &["title"]).unwrap_or_default(),
+        text: s(v, &["campaignTitle"]).unwrap_or_default(),
+        url: None,
+        failure: None,
+    }
+}
+
+pub fn read_calendar(v: &Value, start: i64) -> Calendar {
+    let list = |k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut items: Vec<CalendarItem> = list("items").iter().map(calendar_action).chain(list("campaignItems").iter().map(calendar_campaign)).collect();
+    // By day, campaign dates first (they have no time), then by time.
+    items.sort_by(|a, b| a.day.cmp(&b.day).then(a.at.is_some().cmp(&b.at.is_some())).then(a.at.cmp(&b.at)));
+    Calendar { start, items, unscheduled: list("unscheduled").iter().map(calendar_action).collect() }
+}
+
 /// A campaign as the list returns it: its saved brief (`CampaignBrief` in
 /// `packages/contracts/src/campaigns.ts`), read field by field so a missing
 /// one is empty rather than a failed list.
@@ -1086,6 +1166,25 @@ impl Client {
         Ok(list.iter().map(campaign).collect())
     }
 
+    /// The content calendar for the local week starting at `start` (a Monday midnight).
+    pub fn calendar(&self, business: &str, start: i64) -> ApiResult<Calendar> {
+        let end = crate::format::week_start(start + 3 * 86_400, 1);
+        let v: Value = self.get(&format!(
+            "/api/businesses/{}/calendar?from={}&to={}",
+            enc(business),
+            enc(&crate::format::local_iso(start)),
+            enc(&crate::format::local_iso(end))
+        ))?;
+        Ok(read_calendar(&v, start))
+    }
+
+    /// Approves the planned items at once; how many were approved and skipped comes back.
+    pub fn approve_planned(&self, business: &str, ids: &[String]) -> ApiResult<(usize, usize)> {
+        let v: Value = self.post(&format!("/api/businesses/{}/calendar/approve", enc(business)), json!({ "actionIds": ids }))?;
+        let n = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        Ok((n("approved"), n("skipped")))
+    }
+
     pub fn decisions(&self) -> ApiResult<Vec<Decision>> {
         let v: Value = self.get("/api/decisions")?;
         let list = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1537,6 +1636,40 @@ pub fn turn_failure(reason: &str) -> Option<&'static str> {
         "QUEUE_EXPIRED" => "The request waited too long to start. Send it again.",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::read_calendar;
+    use serde_json::json;
+
+    #[test]
+    fn reads_a_week_by_day_campaign_dates_first_and_approves_only_planned_items() {
+        let now = crate::format::now();
+        let day = |t: i64| crate::format::local_day_time(t).0;
+        let iso = |t: i64| format!("{}Z", crate::format::iso_date(t) + "T" + &format!("{:02}:{:02}:00", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60));
+        let soon = now + 3600;
+        let later = now + 7200;
+        let v = json!({
+            "items": [
+                { "id": "b", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(later), "title": "Later", "text": "" },
+                { "id": "a", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(soon), "title": "Soon", "text": "" },
+                { "id": "c", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "SCHEDULED", "at": iso(later), "title": "Already", "text": "" },
+                { "id": "d", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(now - 600), "title": "Past", "text": "" }
+            ],
+            "campaignItems": [{ "campaignId": "k", "campaignTitle": "Spring", "kind": "DELIVERABLE", "title": "Write it", "channel": "SOCIAL", "status": "TODO", "date": day(soon) }],
+            "unscheduled": [{ "id": "u", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(now), "title": "No time", "text": "" }]
+        });
+        let cal = read_calendar(&v, crate::format::week_start(now, 0));
+        let same_day: Vec<&str> = cal.items.iter().filter(|i| i.day == day(soon) && i.day == day(later)).map(|i| i.title.as_str()).collect();
+        if day(soon) == day(later) {
+            assert_eq!(same_day.first().copied(), Some("Write it"), "a campaign date comes before timed items on its day");
+        }
+        let mut planned = cal.planned(now);
+        planned.sort();
+        assert_eq!(planned, vec!["a", "b"], "only proposed items with a time still ahead");
+        assert_eq!(cal.unscheduled.len(), 1);
+    }
 }
 
 #[cfg(test)]

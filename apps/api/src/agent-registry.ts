@@ -37,6 +37,7 @@ import { campaignRunDeclarations, dispatchCampaignRun } from "./campaign-engine.
 import { campaignOutcomeDeclarations, dispatchCampaignOutcome } from "./campaign-outcome.js"
 import { campaignRevisionDeclarations, reviseCampaign } from "./campaign-revisions.js"
 import { accountActionDeclarations, dispatchAccountAction } from "./account-actions.js"
+import { calendarDeclarations, dispatchCalendar } from "./content-calendar.js"
 import { artifactDeclarations, dispatchArtifact } from "./artifacts.js"
 
 /** "record" saves unverified internal memory; "delegate" starts a helper turn. */
@@ -138,6 +139,8 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     effect: declaration.name === "prepare_account_action" ? "propose" : "read",
     replay: declaration.name === "prepare_account_action" ? "deduplicated" : "safe", scope: "general",
     run: (ctx, args) => dispatchAccountAction(ctx, declaration.name, args) })),
+  ...calendarDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "read", replay: "safe", scope: "general",
+    run: (ctx, args) => dispatchCalendar(ctx, declaration.name, args) })),
   ...growthProposalDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "propose", replay: "deduplicated", scope: "general",
     run: (ctx, args) => dispatchGrowthProposal(ctx.accountId, ctx.userId, ctx.businessId, args) })),
   ...draftDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "propose", replay: "deduplicated", scope: "general",

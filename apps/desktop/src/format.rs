@@ -118,3 +118,71 @@ mod tests {
         assert_eq!(relative(None, now), "Never");
     }
 }
+
+/// The local UTC offset in seconds at instant `t`, from the system's zone
+/// (daylight saving included); 0 when the system cannot say.
+pub fn local_offset(t: i64) -> i64 {
+    let tt = t as libc::time_t;
+    // SAFETY: localtime_r writes only into the tm it is given.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&tt, &mut tm).is_null() { 0 } else { tm.tm_gmtoff as i64 }
+    }
+}
+
+/// Midnight starting the local Monday `weeks` weeks from the one holding `now`.
+pub fn week_start(now: i64, weeks: i64) -> i64 {
+    let local = now + local_offset(now);
+    let days = local.div_euclid(86_400);
+    // 1970-01-01 was a Thursday: (days + 3) mod 7 is 0 on a Monday.
+    let monday = (days - (days + 3).rem_euclid(7) + weeks * 7) * 86_400;
+    // The offset in force at that midnight, which daylight saving can change.
+    monday - local_offset(monday - local_offset(now))
+}
+
+/// "2026-11-30T00:00:00+07:00": the instant `t` in local time, with its offset.
+pub fn local_iso(t: i64) -> String {
+    let off = local_offset(t);
+    let l = t + off;
+    let (h, m) = (off.abs() / 3600, off.abs() % 3600 / 60);
+    format!("{}T{:02}:{:02}:{:02}{}{h:02}:{m:02}", iso_date(l), l.rem_euclid(86_400) / 3600, l.rem_euclid(3600) / 60, l.rem_euclid(60), if off < 0 { '-' } else { '+' })
+}
+
+/// The local day ("2026-11-30") and time ("09:00") of instant `t`.
+pub fn local_day_time(t: i64) -> (String, String) {
+    let l = t + local_offset(t);
+    (iso_date(l), format!("{:02}:{:02}", l.rem_euclid(86_400) / 3600, l.rem_euclid(3600) / 60))
+}
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// "Mon" for a "2026-11-30" day.
+pub fn weekday(iso: &str) -> &'static str {
+    parse_iso(&format!("{}T00:00:00", iso.get(0..10).unwrap_or(""))).map(|t| WEEKDAYS[(t.div_euclid(86_400) + 3).rem_euclid(7) as usize]).unwrap_or("")
+}
+
+#[cfg(test)]
+mod local_time_tests {
+    use super::*;
+
+    #[test]
+    fn weeks_start_on_a_local_monday_midnight() {
+        let now = parse_iso("2026-12-02T15:30:00").unwrap(); // a Wednesday
+        for weeks in [-1, 0, 1] {
+            let start = week_start(now, weeks);
+            let (day, time) = local_day_time(start);
+            assert_eq!((weekday(&day), time.as_str()), ("Mon", "00:00"), "week {weeks}");
+        }
+        assert_eq!(week_start(now, 1) - week_start(now, 0), 7 * 86_400 + (local_offset(week_start(now, 0)) - local_offset(week_start(now, 1))));
+    }
+
+    #[test]
+    fn local_instants_carry_their_offset() {
+        let t = parse_iso("2026-11-30T00:00:00").unwrap();
+        let s = local_iso(t);
+        assert_eq!(s.len(), 25);
+        assert!(s.ends_with(&{ let o = local_offset(t); format!("{}{:02}:{:02}", if o < 0 { '-' } else { '+' }, o.abs() / 3600, o.abs() % 3600 / 60) }));
+        assert_eq!(weekday("2026-11-30"), "Mon");
+        assert_eq!(weekday("2026-12-06"), "Sun");
+    }
+}

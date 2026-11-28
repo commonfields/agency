@@ -1,0 +1,94 @@
+# Agent quality against a real model.
+#
+# Every pull request already runs the deterministic agent checks in CI
+# (pnpm test): the conversation contract, tool routing recall, and every
+# scenario's grader against a good and a bad answer. This workflow runs the
+# same scenarios (apps/api/src/evals/scenarios.ts) on the hosted model, with
+# fixed evidence and no real business, and fails when the pass rate drops
+# below the bar. Each run is a paid model call per scenario step.
+#
+# Settings (repository Settings, Secrets and variables, Actions):
+#   secret   AGENT_API_KEY     the hosted model's key
+#   variable AGENT_MODEL       the model id
+#     Without both, the run is skipped with a notice, not failed.
+#   variable AGENT_PROVIDER    gemini (default) or cliproxy
+#   variable AGENT_BASE_URL    cliproxy only
+#   variable AGENT_EVAL_MIN    the pass rate the run must reach (default 0.75)
+name: Agent evals
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      min:
+        description: "Pass rate the run must reach (0 to 1)"
+        required: false
+        default: ""
+      repeat:
+        description: "Runs per scenario (1 to 5)"
+        required: false
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-evals
+  cancel-in-progress: false
+
+jobs:
+  live:
+    name: agent scenarios on the hosted model
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+      AGENT_EXTERNAL_PROCESSING_ENABLED: "true"
+      AGENT_PROVIDER: ${{ vars.AGENT_PROVIDER || 'gemini' }}
+      EVAL_MODEL: ${{ vars.AGENT_MODEL }}
+      EVAL_BASE_URL: ${{ vars.AGENT_BASE_URL }}
+      MIN_PASS_RATE: ${{ inputs.min || vars.AGENT_EVAL_MIN || '0.75' }}
+      REPEAT: ${{ inputs.repeat || '1' }}
+    steps:
+      - name: Skip without a model key
+        if: (env.AGENT_API_KEY == '' || env.EVAL_MODEL == '')
+        run: echo "::notice title=Agent evals skipped::Add the AGENT_API_KEY secret and the AGENT_MODEL variable to run the scenarios on the hosted model."
+
+      - name: Check out repository
+        if: env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        if: env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+
+      - name: Set up Node 24
+        if: env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install (frozen lockfile)
+        if: env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the scenarios
+        if: env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        # Unset settings stay unset, so the server's own defaults apply.
+        run: |
+          export AGENT_MODEL="$EVAL_MODEL"
+          if [ -n "$EVAL_BASE_URL" ]; then export AGENT_BASE_URL="$EVAL_BASE_URL"; fi
+          pnpm --filter @openrecord/api eval -- --repeat "$REPEAT" --min "$MIN_PASS_RATE"
+
+      - name: Keep the report
+        if: always() && env.AGENT_API_KEY != '' && env.EVAL_MODEL != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-eval-report
+          path: ~/.openrecord/evals/*.json
+          if-no-files-found: ignore
+          retention-days: 90
