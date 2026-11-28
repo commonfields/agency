@@ -13,8 +13,13 @@
 // Server defaults come from AGENT_DAILY_LIMIT_USD, AGENT_MONTHLY_LIMIT_USD and
 // AGENT_DAILY_LIMIT_TOKENS; an account_agent_limits row overrides them.
 //
-// Only the hosted providers count: a subscription reached through the bridge
-// is the person's own plan, not billed per token by this server. A turn in
+// Only metered hosted providers count. A subscription reached through the
+// bridge is the person's own plan, not billed per token by this server, and
+// is never counted. AGENT_METERED_PROVIDERS (comma-separated, default
+// "gemini,cliproxy") says which hosted providers this server pays for per
+// token: a server whose hosted model is a CLIProxyAPI in front of
+// subscriptions sets it to "gemini" (or leaves it empty), so the proxy is not
+// capped for spending nobody pays per token. A turn in
 // flight is counted when it finishes, so one turn can run past a limit by at
 // most its own step budget; the next step after that is refused.
 import { SqlClient } from "@effect/sql"
@@ -40,7 +45,17 @@ export const serverLimits = (): SpendLimits => ({
   dailyTokens: envNumber("AGENT_DAILY_LIMIT_TOKENS", DEFAULTS.dailyTokens),
 })
 
-export const isHostedProvider = (provider: string) => (AGENT_PROVIDERS as ReadonlyArray<string>).includes(provider)
+/**
+ * The hosted providers billed per token on this server, from
+ * AGENT_METERED_PROVIDERS; unknown names are ignored, and an unset value means
+ * every hosted provider.
+ */
+export const meteredProviders = (raw = process.env["AGENT_METERED_PROVIDERS"]): ReadonlyArray<string> =>
+  raw === undefined ? [...AGENT_PROVIDERS]
+    : [...new Set(raw.split(",").map(x => x.trim().toLowerCase()).filter(x => (AGENT_PROVIDERS as ReadonlyArray<string>).includes(x)))]
+
+/** Whether a step on this provider counts toward the spend limits. */
+export const isMeteredProvider = (provider: string) => meteredProviders().includes(provider)
 
 const startOfUtcDay = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
 const startOfUtcMonth = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
@@ -55,6 +70,8 @@ export interface SpendStatus {
   readonly blocked: SpendBlock | null
   /** When the blocking limit resets (ISO), or null. */
   readonly resetsAt: string | null
+  /** The hosted providers that count toward the limits on this server. */
+  readonly meteredProviders: ReadonlyArray<string>
 }
 
 /** Pure: which limit, if any, the spend has reached. A limit of 0 is off. */
@@ -78,13 +95,14 @@ export const spendStatus = (accountId: string, now = new Date()) => Effect.gen(f
   const limits = { dailyUsd: daily.value, monthlyUsd: monthly.value, dailyTokens: tokens.value,
     source: { dailyUsd: daily.source, monthlyUsd: monthly.source, dailyTokens: tokens.source } }
   const dayStart = startOfUtcDay(now), monthStart = startOfUtcMonth(now)
+  const metered = meteredProviders()
   const rows = yield* sql`SELECT model, created_at >= ${dayStart.toISOString()} AS today,
       sum(prompt_tokens)::bigint AS prompt, sum(output_tokens)::bigint AS output, sum(thought_tokens)::bigint AS thought,
       sum(coalesce(total_tokens, coalesce(prompt_tokens, 0) + coalesce(output_tokens, 0) + coalesce(thought_tokens, 0)))::bigint AS tokens,
       count(*)::int AS turns
     FROM agent_usage
     WHERE account_id = ${accountId} AND created_at >= ${(dayStart < monthStart ? dayStart : monthStart).toISOString()}
-      AND provider IN ${sql.in([...AGENT_PROVIDERS])}
+      AND provider IN ${sql.in(metered.length ? [...metered] : ["(none)"])}
     GROUP BY model, 2`
   const prices = tokenPrices()
   let todayUsd = 0, monthUsd = 0, todayTokens = 0, unpricedTurns = 0
@@ -103,7 +121,8 @@ export const spendStatus = (accountId: string, now = new Date()) => Effect.gen(f
   const blocked = blockOf(limits, today, month)
   const nextDay = new Date(dayStart.getTime() + 86_400_000)
   const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
-  return { limits, today, month, blocked, resetsAt: blocked === null ? null : (blocked === "MONTHLY_USD" ? nextMonth : nextDay).toISOString() } satisfies SpendStatus
+  return { limits, today, month, blocked, resetsAt: blocked === null ? null : (blocked === "MONTHLY_USD" ? nextMonth : nextDay).toISOString(),
+    meteredProviders: metered } satisfies SpendStatus
 })
 
 /**

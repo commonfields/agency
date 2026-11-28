@@ -9,7 +9,7 @@ import { SqlClient } from "@effect/sql"
 import pg from "pg"
 import { handleAgentMessage } from "./agent.js"
 import { AgentModelError } from "./agent-model.js"
-import { assertWithinSpend, blockOf, spendStatus } from "./agent-spend.js"
+import { assertWithinSpend, blockOf, isMeteredProvider, meteredProviders, spendStatus } from "./agent-spend.js"
 
 const url = process.env["TEST_DATABASE_URL"] ?? ""
 const suite = url ? describe : describe.skip
@@ -21,6 +21,14 @@ describe("spend limit arithmetic", () => {
     expect(blockOf(limits, { usd: 10, tokens: 0 }, { usd: 10 })).toBe("DAILY_USD")
     expect(blockOf(limits, { usd: 0, tokens: 1000 }, { usd: 0 })).toBe("DAILY_TOKENS")
     expect(blockOf(limits, { usd: 50, tokens: 5000 }, { usd: 100 })).toBe("MONTHLY_USD")
+  })
+  it("reads which hosted providers are billed per token", () => {
+    expect(meteredProviders(undefined)).toEqual(["gemini", "cliproxy"])
+    expect(meteredProviders("gemini")).toEqual(["gemini"])
+    expect(meteredProviders(" GEMINI , bogus, gemini ")).toEqual(["gemini"])
+    expect(meteredProviders("")).toEqual([])
+    // A bridge subscription is never a hosted provider, whatever the setting says.
+    expect(meteredProviders("codex,claude")).toEqual([])
   })
   it("treats 0 as off", () => {
     expect(blockOf({ dailyUsd: 0, monthlyUsd: 0, dailyTokens: 0 }, { usd: 1e9, tokens: 1e12 }, { usd: 1e9 })).toBeNull()
@@ -114,6 +122,27 @@ suite("spend limits (TEST fixtures)", () => {
     await used(a, 50_000_000, { provider: "codex", model: "gemini-fixture" }) // a bridge subscription, not metered here
     await used(b, 50_000_000)
     expect(await run(Effect.either(assertWithinSpend(a.accountId)) as never)).toMatchObject({ _tag: "Right" })
+  })
+
+  it("counts a CLIProxyAPI hosted model only while it is metered", async () => {
+    const a = await account()
+    await pool.query("INSERT INTO account_agent_limits(account_id,daily_tokens) VALUES($1,1000)", [a.accountId])
+    await used(a, 600, { provider: "cliproxy", model: "claude-sonnet" }) // 1,200 tokens
+    const previous = process.env["AGENT_METERED_PROVIDERS"]
+    try {
+      delete process.env["AGENT_METERED_PROVIDERS"]
+      expect(isMeteredProvider("cliproxy")).toBe(true)
+      expect(await run(spendStatus(a.accountId) as never)).toMatchObject({ blocked: "DAILY_TOKENS", meteredProviders: ["gemini", "cliproxy"] })
+      // The proxy fronts subscriptions: not billed per token, so not capped.
+      process.env["AGENT_METERED_PROVIDERS"] = "gemini"
+      expect(isMeteredProvider("cliproxy")).toBe(false)
+      expect(await run(spendStatus(a.accountId) as never)).toMatchObject({ blocked: null, today: { tokens: 0 }, meteredProviders: ["gemini"] })
+      // Nothing metered: nothing counts, and the query still runs.
+      process.env["AGENT_METERED_PROVIDERS"] = ""
+      expect(await run(spendStatus(a.accountId) as never)).toMatchObject({ blocked: null, meteredProviders: [] })
+    } finally {
+      if (previous === undefined) delete process.env["AGENT_METERED_PROVIDERS"]; else process.env["AGENT_METERED_PROVIDERS"] = previous
+    }
   })
 
   it("bounds unpriced models by tokens", async () => {
