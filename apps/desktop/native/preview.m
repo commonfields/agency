@@ -115,9 +115,6 @@ void or_preview_backdrop(double r, double g, double b) {
 // Moves the page to where the app drew its slot this frame (`follow_drawn`), without loading anything.
 void or_preview_place(double x, double y, double w, double h) {
     if (!preview || !previewHost || w <= 0 || h <= 0) return;
-    // Subpixel layout vs the native box used to leave a 1pt window-colour seam.
-    w += 1.0;
-    h += 1.0;
     NSView *host = previewHost;
     NSView *frameView = host.superview;
     CGFloat top = host.isFlipped ? y : host.bounds.size.height - y - h;
@@ -145,8 +142,6 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         if (candidate.visible && candidate.canBecomeMainWindow) { window = candidate; break; }
     }
     if (!window || w <= 0 || h <= 0) return;
-    w += 1.0;
-    h += 1.0;
     NSView *host = window.contentView;
     if (!preview) {
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -164,9 +159,7 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         previewBox = [[NSView alloc] initWithFrame:NSZeroRect];
         previewBox.wantsLayer = YES;
         previewBox.layer.cornerRadius = 10.0;
-        // Match the side panel's clip on every corner; top-only rounding left dark
-        // hairlines on the right and bottom in light mode.
-        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         previewBox.layer.masksToBounds = YES;
         if (browserPanel) previewBox.layer.backgroundColor = browserPanel.CGColor;
     }
