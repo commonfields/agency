@@ -8,7 +8,7 @@ import {
   TelescopeIcon,
   UsersIcon,
 } from "lucide-react"
-import { toolIcon } from "../lib/agent-tool-icon"
+import { toolIcon } from "../app/lib/agent-tool-icon"
 
 describe("toolIcon", () => {
   it("maps known tools before the generic default", () => {
