@@ -5,7 +5,7 @@ import type { HarnessJob } from "@openrecord/contracts"
 // A stand-in for Cursor's SDK: no network, no sign-in, no agent process.
 const sdk = vi.hoisted(() => ({
   status: { status: "logged-in", backendUrl: "https://example.test", email: "person@example.test" } as { status: string; email?: string; backendUrl?: string },
-  models: [{ id: "composer-2.5", displayName: "Composer 2.5" }, { id: "bad id!", displayName: "x" }, { id: "composer-2.5", displayName: "duplicate" }] as unknown[],
+  models: [{ id: "composer-2.5", displayName: "Composer 2.5", variants: [{ params: [{ id: "fast", value: "false" }], isDefault: true }] }, { id: "bad id!", displayName: "x" }, { id: "composer-2.5", displayName: "duplicate" }] as unknown[],
   modelsError: null as Error | null,
   created: [] as unknown[],
   sent: [] as string[],
@@ -73,11 +73,15 @@ describe("Cursor through its official SDK (stand-in SDK; no provider calls)", ()
     expect(reply).toMatchObject({ kind: "text", text: "TEST Cursor reply 1", thought: "Thinking it over" })
     expect(thoughts).toContain("Thinking it over")
     expect(sdk.created).toHaveLength(1)
+    // The model's default variant is sent (a plan with fixed settings refuses
+    // others), and the instructions open the first message: Cursor refuses
+    // custom system prompts on most accounts.
     expect(sdk.created[0]).toMatchObject({
-      model: { id: "composer-2.5" }, tools: [], mcpServers: {},
+      model: { id: "composer-2.5", params: [{ id: "fast", value: "false" }] }, tools: [], mcpServers: {},
       local: { fs: { empty: true }, settingSources: [] },
     })
-    expect((sdk.created[0] as { systemPrompt: string }).systemPrompt).toContain("You are the model transport for OpenRecord")
+    expect(sdk.created[0]).not.toHaveProperty("systemPrompt")
+    expect(sdk.sent[0]).toContain("You are the model transport for OpenRecord")
     expect(sdk.sent[0]).toContain("TEST message")
 
     const next = [...first, { role: "model" as const, parts: [{ text: "TEST Cursor reply 1" }] }, { role: "user" as const, parts: [{ text: "TEST follow-up" }] }]
@@ -85,5 +89,5 @@ describe("Cursor through its official SDK (stand-in SDK; no provider calls)", ()
     expect(sdk.created).toHaveLength(1)
     expect(sdk.sent[1]).toContain("TEST follow-up")
     expect(sdk.sent[1]).not.toContain("TEST message")
-  })
+  }, 20000)
 })

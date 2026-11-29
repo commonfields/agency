@@ -13,6 +13,11 @@ fn internal_path<'a>(url: &'a str, api: &str) -> Option<&'a str> {
             .then_some(rest)
         })
 }
+/// Whether a link points into the app (the API's or the web app's address).
+pub fn is_internal(url: &str) -> bool {
+    internal_path(url, &crate::state::api_base()).is_some()
+}
+
 impl App {
     pub fn open_link(&mut self, url: &str, tx: &mut rune::Tx) {
         let api = crate::state::api_base();

@@ -6,6 +6,16 @@
 
 use rune::{Color, Shadow, TextStyle, oklch, oklcha};
 
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The theme the window is drawn in this frame (set by `ui::view`), for pages
+/// rendered outside Rune such as an artifact's reading page.
+pub fn set_dark(dark: bool) {
+    DARK.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn is_dark() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn hex(s: &str) -> Color {
     rune::color::hex(s).unwrap_or(Color::BLACK)
 }

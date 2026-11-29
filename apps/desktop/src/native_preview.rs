@@ -291,6 +291,7 @@ unsafe extern "C" {
     fn or_browser_close();
     fn or_browser_command(command: i32);
     fn or_browser_url() -> *const std::ffi::c_char;
+    fn or_browser_progress() -> f64;
     fn or_browser_state() -> i32;
     fn or_browser_keep(rects: *const f64, count: i32);
     fn or_window_background(r: f64, g: f64, b: f64);
@@ -459,6 +460,16 @@ pub fn browser_url() -> Option<String> {
 }
 
 /// Whether it can go back, forward, and whether a page is loading.
+/// How far the page in front has loaded, 0 to 1 (WebKit's estimate).
+pub fn browser_progress() -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        return unsafe { or_browser_progress() } as f32;
+    }
+    #[cfg(not(target_os = "macos"))]
+    0.0
+}
+
 pub fn browser_state() -> (bool, bool, bool) {
     #[cfg(target_os = "macos")]
     {

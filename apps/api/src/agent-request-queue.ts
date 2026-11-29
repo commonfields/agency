@@ -37,7 +37,7 @@ const continueInterrupted = (requestId: string) => Effect.gen(function*() {
   const old = (prev["payload"] ?? {}) as Record<string, unknown>
   const original = typeof old["originalMessage"] === "string" ? old["originalMessage"] : String(old["message"] ?? "")
   const nextId = randomUUID()
-  const carried = Object.fromEntries(["selection", "style", "surfaces", "attachments", "viewing"].flatMap(k => old[k] === undefined ? [] : [[k, old[k]]]))
+  const carried = Object.fromEntries(["selection", "style", "helpers", "surfaces", "attachments", "viewing"].flatMap(k => old[k] === undefined ? [] : [[k, old[k]]]))
   const body = { ...carried, message: continuationMessage(original), requestId: nextId, conversationId: String(prev["conversation_id"]),
     revision: Number(prev["revision"]), originalMessage: original.slice(0, 4000) }
   yield* sql`INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest,continues_request_id,continuation_depth)
@@ -70,7 +70,7 @@ export const reconcileRequestJobs = Effect.gen(function*() {
 export const enqueueAgentRequest = (scope: ConversationScope, raw: unknown) => Effect.gen(function*() {
   const body = yield* Schema.decodeUnknown(AgentMessageRequest, { onExcessProperty: "error" })(raw)
   if (!body.conversationId) return yield* refuse("CONVERSATION_REQUIRED")
-  const digest = createHash("sha256").update(JSON.stringify([body.message,body.conversationId,body.revision,body.selection ?? null,body.style ?? null,body.attachments ?? [],...(body.surfaces ? [body.surfaces] : []),...(body.viewing ? [body.viewing] : [])])).digest("hex")
+  const digest = createHash("sha256").update(JSON.stringify([body.message,body.conversationId,body.revision,body.selection ?? null,body.style ?? null,body.attachments ?? [],...(body.surfaces ? [body.surfaces] : []),...(body.viewing ? [body.viewing] : []),...(body.helpers ? [body.helpers] : [])])).digest("hex")
   const sql = yield* SqlClient.SqlClient
   return yield* sql.withTransaction(Effect.gen(function*() {
     // Serialize account caps and enqueue-versus-cancel ordering across API replicas.

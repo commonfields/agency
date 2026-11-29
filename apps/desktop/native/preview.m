@@ -162,8 +162,10 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         previewBox = [[NSView alloc] initWithFrame:NSZeroRect];
         previewBox.wantsLayer = YES;
         previewBox.layer.cornerRadius = 10.0;
-        // Bottom corners too, so the slot clip does not leave a window-coloured hairline.
-        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        // Bottom corners only: the top runs flush under the tab strip, which
+        // takes the page's colour, so a rounded top left a notch at the header.
+        // The bottom ones keep the slot clip from leaving a window-coloured hairline.
+        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         previewBox.layer.masksToBounds = YES;
         if (browserPanel) previewBox.layer.backgroundColor = browserPanel.CGColor;
     }
@@ -494,7 +496,8 @@ void or_browser_show(const char *url, double x, double y, double w, double h) {
         browser.UIDelegate = browserPolicy;
         browser.allowsBackForwardNavigationGestures = YES;
         browser.wantsLayer = YES;
-        browser.layer.cornerRadius = 10.0;
+        // Square: the page meets the toolbar flat; the box rounds its foot.
+        browser.layer.cornerRadius = 0.0;
         browser.layer.masksToBounds = YES;
         browser.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         if (!browsers) browsers = [NSMutableDictionary new];
@@ -504,7 +507,8 @@ void or_browser_show(const char *url, double x, double y, double w, double h) {
         browserBox = [[NSView alloc] initWithFrame:NSZeroRect];
         browserBox.wantsLayer = YES;
         browserBox.layer.cornerRadius = 10.0;
-        // Unflipped layer: min Y is the foot.
+        // Unflipped layer: min Y is the foot. Only the foot is rounded, to the
+        // panel's corners; the top runs flat under the toolbar.
         browserBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         browserBox.layer.masksToBounds = YES;
     if (browserPanel) {
@@ -554,6 +558,7 @@ const char *or_browser_url(void) {
     return browserURL;
 }
 int or_browser_state(void) { return (browser.canGoBack ? 1 : 0) | (browser.canGoForward ? 2 : 0) | (browser.loading ? 4 : 0); }
+double or_browser_progress(void) { return browser ? browser.estimatedProgress : 0.0; }
 
 // ---- Agent transcript (@pierre/words in a local bundle) ----------------------
 @interface ORWordsPolicy : NSObject <WKNavigationDelegate>

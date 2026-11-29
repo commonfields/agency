@@ -153,6 +153,8 @@ impl ComposerSlot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Menu {
     Model,
+    /// The model picker opened from Settings, for the model helpers run on.
+    HelperModel,
     Reasoning,
     ChatFilter,
     /// The AI answers toolbar's model, fact and sort pickers.
@@ -554,6 +556,8 @@ pub struct App {
     pub syncing: bool,
     /// When the open chat was last looked at in the background.
     pub synced_at: std::time::Instant,
+    /// When the chat list was last asked for while a chat in it works.
+    pub chats_polled_at: std::time::Instant,
     /// The business's agent proposals, for the chat's work pane.
     pub proposals: Load<Vec<crate::api::Proposal>>,
     /// Accepted drafts in the work pane, folded open.
@@ -595,6 +599,8 @@ pub struct App {
     /// Finished replies whose work log is open, and copied messages.
     pub open_logs: std::collections::BTreeSet<(usize, usize)>,
     pub open_sources: std::collections::BTreeSet<usize>,
+    /// The resource opened for inspection in the panel's resources list.
+    pub source_open: Option<usize>,
     pub copied: Option<usize>,
     /// Where updating the app stands (the account menu's update row).
     pub update: crate::update::Update,
@@ -803,6 +809,7 @@ impl App {
             settle_next: false,
             syncing: false,
             synced_at: std::time::Instant::now(),
+            chats_polled_at: std::time::Instant::now(),
             new_chat: None,
             business_picker: None,
             trends: std::collections::HashMap::new(),
@@ -826,6 +833,7 @@ impl App {
             share: None,
             open_logs: Default::default(),
             open_sources: Default::default(),
+            source_open: None,
             copied: None,
             update: crate::update::Update::Unknown,
             visual_tables: Default::default(),
@@ -1941,6 +1949,26 @@ impl App {
         Some(sel)
     }
 
+    /// The helpers' model as a turn sends it: "chat", "hosted", or a selection.
+    /// A pick no longer offered is left out, so the agent chooses instead.
+    pub fn helper_selection(&self) -> Option<serde_json::Value> {
+        let v = self.prefs.helper_model.as_deref()?;
+        if v == "chat" || v == "hosted" {
+            return Some(serde_json::json!(v));
+        }
+        let o = self.catalog.ready()?.iter().find(|o| o.value == v)?;
+        o.selection()
+    }
+
+    /// The helpers' model as Settings names it.
+    pub fn helper_model_name(&self) -> String {
+        match self.prefs.helper_model.as_deref() {
+            None => "Let the agent choose".into(),
+            Some("chat") => "Same as the chat".into(),
+            Some(v) => self.catalog.ready().and_then(|l| l.iter().find(|o| o.value == v)).map_or_else(|| "Not available".into(), |o| o.name.clone()),
+        }
+    }
+
     pub fn choose_agent_model(&mut self, value: String) {
         crate::chat::store_model(&value);
         self.agent_model = Some(value);
@@ -2728,7 +2756,7 @@ impl App {
         self.open_logs.retain(|(i, _)| *i != usize::MAX);
         self.home = false;
         self.turn = Turn::Working { message: text.clone(), request: None, progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
-        let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), style: Some(self.prefs.response_style.key().to_string()), viewing: self.viewing_artifacts() };
+        let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), style: Some(self.prefs.response_style.key().to_string()), helpers: self.helper_selection(), viewing: self.viewing_artifacts() };
         self.attach_error = None;
         self.net.send(business, conversation, out);
         // The sent message and the bottom of the chat land at once, with no glide up.
@@ -2783,6 +2811,7 @@ impl App {
             changed = true;
         }
         self.sync_open_chat(tx);
+        self.poll_working_chats(tx);
         if let Some(text) = self.notice.clone() {
             let reset = self.notice_track.as_ref().is_none_or(|(prev, _)| prev != &text);
             if reset {
@@ -2828,6 +2857,29 @@ impl App {
             }
         }
         changed
+    }
+
+    /// While any chat in the history works (this one or one left running in
+    /// another thread), the list is asked for every 4 seconds, so its
+    /// "Working" mark appears once the server takes the turn and clears when
+    /// the turn ends, whichever chat is open.
+    fn poll_working_chats(&mut self, tx: &mut Tx) {
+        if self.screen != Screen::Workspace {
+            return;
+        }
+        let busy = matches!(self.turn, Turn::Working { .. }) || self.chats.iter().any(|c| c.working);
+        if !busy {
+            return;
+        }
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(4);
+        let since = self.chats_polled_at.elapsed();
+        if since >= EVERY {
+            self.chats_polled_at = std::time::Instant::now();
+            self.net.chats();
+            tx.wake_after(EVERY);
+        } else {
+            tx.wake_after(EVERY - since);
+        }
     }
 
     /// Keeps the open chat current while it sits idle on screen, as the web's

@@ -225,6 +225,8 @@ pub struct Outgoing {
     pub attachments: Vec<Attachment>,
     /// How the person wants answers written (friendly when absent).
     pub style: Option<String>,
+    /// The model helpers run on, from Settings (`AgentMessageRequest.helpers`); None lets the agent choose.
+    pub helpers: Option<Value>,
     /// The artifacts open beside the chat, the one in front first: what a change
     /// asked for in the chat applies to.
     pub viewing: Vec<String>,
@@ -421,37 +423,156 @@ pub fn valid_command(n: &str) -> bool {
     (2..=40).contains(&n.len()) && n.starts_with(|c: char| c.is_ascii_lowercase()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// The tool icon the web draws for a tool (`toolIcon` in `agent-trace.tsx`).
-pub fn tool_icon(tool: &str) -> &'static rune::Icon {
+/// Icon for a finished or running tool step (`toolIcon` in `agent-tool-icon.ts`).
+pub fn step_icon(tool: &str, summary: &str) -> &'static rune::Icon {
     use crate::icons as i;
-    let has = |k: &str| tool.contains(k);
-    if tool == "search_web" {
-        &i::SEARCH
-    } else if tool == "audit_website" {
-        &i::GAUGE
-    } else if tool == "read_web_page" || tool == "read_web_pages" {
-        &i::GLOBE
-    } else if tool == "map_website" {
-        &i::NETWORK
-    } else if tool == "read_proposals" {
-        &i::FILE_TEXT
-    } else if ["session", "task", "delegate", "list_models"].iter().any(|k| has(k)) {
-        &i::USERS
-    } else if tool.starts_with("propose_") || tool.starts_with("draft_") || tool.starts_with("prepare_") {
-        &i::PEN_LINE
-    } else if has("question") {
-        &i::MESSAGE_CIRCLE_QUESTION
-    } else if ["acquisition", "referral", "search_performance", "competitor", "observation", "outcomes"].iter().any(|k| has(k)) {
-        &i::CHART_LINE
-    } else if ["goal", "opportunit", "diagnose"].iter().any(|k| has(k)) {
-        &i::TARGET
-    } else if has("issue") {
-        &i::LIST_CHECKS
-    } else if ["truth", "representation", "scope", "record"].iter().any(|k| has(k)) {
-        &i::FILE_TEXT
-    } else {
-        &i::WRENCH
+    let t = tool.trim().to_ascii_lowercase();
+    let s = summary.to_ascii_lowercase();
+
+    let has = |needle: &str| t.contains(needle);
+    let starts = |p: &str| t.starts_with(p);
+    let exact = |name: &str| t == name;
+
+    if exact("search_web") {
+        return &i::SEARCH;
     }
+    if exact("read_web_page") || exact("read_web_pages") || exact("assess_web_page") {
+        return &i::GLOBE;
+    }
+    if exact("map_website") {
+        return &i::NETWORK;
+    }
+    if exact("audit_website") || exact("measure_web_performance") {
+        return &i::GAUGE;
+    }
+    if exact("find_research_capabilities") || exact("find_capabilities") || exact("tool_feedback") || exact("tool_details") {
+        return &i::RADAR;
+    }
+    if starts("research_") || exact("run_research") || exact("web_research") || exact("ask_ai_assistants") || exact("cross_source_marketing_investigation")
+        || exact("read_research_evidence") || exact("read_research_credit") || exact("research_timeline")
+    {
+        return &i::TELESCOPE;
+    }
+    if has("investigation") {
+        return &i::TELESCOPE;
+    }
+    if matches!(
+        t.as_str(),
+        "delegate_task" | "message_session" | "read_task" | "cancel_task" | "list_sessions" | "read_session" | "list_models"
+    ) {
+        return &i::USERS;
+    }
+    if exact("read_content_calendar") {
+        return &i::CALENDAR_CLOCK;
+    }
+    if exact("read_reviews") || exact("read_ad_campaigns") || exact("read_linkedin_posts") || exact("prepare_account_action") {
+        return &i::BRIEFCASE;
+    }
+    if exact("prepare_page_change") || starts("prepare_wordpress") || starts("prepare_webflow") || starts("read_connected_execution") {
+        return &i::GIT_COMPARE;
+    }
+    if exact("create_artifact") {
+        return &i::PEN_LINE;
+    }
+    if starts("read_marketing_") || starts("record_campaign_") || starts("propose_campaign_") || starts("bind_campaign_") || starts("prepare_campaign_") {
+        return &i::TARGET;
+    }
+    if starts("read_growth_") || exact("diagnose_marketing_problems") || exact("read_marketing_strategy") || exact("propose_marketing_strategy") || starts("propose_growth_") {
+        return &i::TARGET;
+    }
+    if starts("read_acquisition_") || exact("read_competitors") || exact("analyse_prompts") || starts("compare_acquisition_") || starts("discover_buyer_")
+        || starts("propose_acquisition_") || exact("propose_question_set") || starts("read_ai_referral_") || starts("read_buyer_question_")
+    {
+        return &i::CHART_LINE;
+    }
+    if matches!(
+        t.as_str(),
+        "read_search_performance" | "read_revenue" | "read_ad_performance" | "read_results" | "read_local_profile" | "read_record_outcomes"
+    ) {
+        return &i::CHART_COLUMN;
+    }
+    if exact("read_business_truth")
+        || starts("read_representations")
+        || exact("read_discovery_scopes")
+        || exact("read_observation")
+        || exact("read_proposals")
+        || exact("read_decision_feedback")
+        || exact("read_artifact")
+        || starts("read_wordpress_content")
+        || starts("read_webflow_content")
+        || exact("read_app_settings")
+        || exact("remember")
+        || exact("forget_memory")
+        || exact("record_outcome_note")
+        || exact("record_investigation_note")
+    {
+        return &i::FILE_TEXT;
+    }
+    if exact("read_open_issues") || exact("read_issue") || exact("wait_for_decision") || exact("leave_blank") || exact("update_plan") {
+        return &i::LIST_CHECKS;
+    }
+    if starts("propose_") || starts("draft_") || starts("prepare_") {
+        return &i::PEN_LINE;
+    }
+    if has("question") {
+        return &i::MESSAGE_CIRCLE_QUESTION;
+    }
+
+    if !t.is_empty() {
+        if ["acquisition", "referral", "search_performance", "competitor", "observation", "outcomes"].iter().any(|k| has(k)) {
+            return &i::CHART_LINE;
+        }
+        if ["goal", "opportunit", "diagnose", "strategy", "campaign"].iter().any(|k| has(k)) {
+            return &i::TARGET;
+        }
+        if ["truth", "representation", "scope", "record", "proposal", "fact", "memory"].iter().any(|k| has(k)) {
+            return &i::FILE_TEXT;
+        }
+        if ["wordpress", "webflow", "execution", "page_change"].iter().any(|k| has(k)) {
+            return &i::GIT_COMPARE;
+        }
+        if ["session", "task", "delegate", "helper", "model"].iter().any(|k| has(k)) {
+            return &i::USERS;
+        }
+        if has("research") {
+            return &i::TELESCOPE;
+        }
+        if ["issue", "decision", "plan", "blank"].iter().any(|k| has(k)) {
+            return &i::LIST_CHECKS;
+        }
+        if has("capabilit") || has("feedback") {
+            return &i::SPARKLES;
+        }
+    }
+
+    if s.contains("helper") {
+        return &i::USERS;
+    }
+    if s.contains("investigation") || s.contains("research") || s.contains("researched") || s.contains("capabilities") {
+        return &i::TELESCOPE;
+    }
+    if s.contains("competitor") || s.contains("acquisition") || s.contains("measurement") || s.contains("referral") {
+        return &i::CHART_LINE;
+    }
+    if s.contains("fact") || s.contains("facts") || s.contains("proposal") || s.contains("decision") || s.contains("idea") || s.contains("ideas") {
+        return &i::FILE_TEXT;
+    }
+    if s.contains(".com") || s.contains(".io") || s.contains(".net") || s.contains(".org") || (s.contains("read") && s.contains("pages")) {
+        return &i::GLOBE;
+    }
+    if s.contains("goal") || s.contains("positioning") {
+        return &i::TARGET;
+    }
+    if s.contains("search") {
+        return &i::SEARCH;
+    }
+
+    &i::CIRCLE_DOT
+}
+
+/// Backward-compatible alias when only the tool name is known.
+pub fn tool_icon(tool: &str) -> &'static rune::Icon {
+    step_icon(tool, "")
 }
 
 /// "12s", "1m 05s".
@@ -824,6 +945,16 @@ pub fn model_options(catalog: &Value) -> Vec<ModelOption> {
     out
 }
 
+/// Claude Code's "default" row when the same connection also lists the model
+/// it resolves to under its own name: the bridge names both "Opus 5.5", so the
+/// picker shows one. The alias stays in the catalog, so a saved pick and its
+/// replies keep their name.
+pub fn is_alias_twin(o: &ModelOption, options: &[ModelOption]) -> bool {
+    let Some((instance, "default")) = o.value.split_once(':') else { return false };
+    o.provider == "claude"
+        && options.iter().any(|x| x.value != o.value && x.name == o.name && x.value.split_once(':').is_some_and(|(i, _)| i == instance))
+}
+
 /// A reasoning effort as the composer names it.
 pub fn effort_label(e: &str) -> String {
     match e {
@@ -932,6 +1063,24 @@ impl Client {
 }
 
 #[cfg(test)]
+mod alias_tests {
+    use super::{ModelOption, is_alias_twin};
+
+    fn opt(value: &str, name: &str) -> ModelOption {
+        ModelOption { value: value.into(), name: name.into(), provider: "claude".into(), instance: Some("Claude Code".into()), brand: String::new(), vendor: String::new(), efforts: Vec::new() }
+    }
+
+    #[test]
+    fn it_hides_the_default_alias_only_beside_its_twin() {
+        let list = vec![opt("cl:default", "Opus 5.5"), opt("cl:opus", "Opus 5.5"), opt("cl:sonnet", "Sonnet 5.5")];
+        assert!(is_alias_twin(&list[0], &list));
+        assert!(!is_alias_twin(&list[1], &list));
+        let alone = vec![opt("cl:default", "Opus 5.5"), opt("cl:sonnet", "Sonnet 5.5")];
+        assert!(!is_alias_twin(&alone[0], &alone));
+    }
+}
+
+#[cfg(test)]
 mod feedforward_tests {
     use super::{Forward, feedforward};
     use crate::prefs::Style;
@@ -997,6 +1146,23 @@ mod tests {
     fn memory_note() {
         let c = ContextUse { history_chars: 95, budget_chars: 100, verbatim: 1, compacted: 3, omitted: 0 };
         assert_eq!(c.note(), "Chat memory 95% full. 1 recent message go to the model in full; 3 older ones are summarized to make room. Start a new chat for a fresh topic.");
+    }
+
+    #[test]
+    fn step_icons_match_the_tool_or_summary() {
+        use super::{step_icon, tool_icon};
+        use crate::icons::{self as i, CIRCLE_DOT, CHART_LINE, FILE_TEXT, GLOBE, RADAR, TELESCOPE, USERS};
+        assert!(std::ptr::eq(step_icon("find_research_capabilities", ""), &RADAR));
+        assert!(std::ptr::eq(step_icon("research_company", ""), &TELESCOPE));
+        assert!(std::ptr::eq(step_icon("open_investigation", ""), &TELESCOPE));
+        assert!(std::ptr::eq(step_icon("read_business_truth", ""), &FILE_TEXT));
+        assert!(std::ptr::eq(step_icon("read_competitors", ""), &CHART_LINE));
+        assert!(std::ptr::eq(step_icon("delegate_task", ""), &USERS));
+        assert!(std::ptr::eq(step_icon("", "Helper finished comparing competitors"), &USERS));
+        assert!(std::ptr::eq(step_icon("", "8 approved facts read"), &FILE_TEXT));
+        assert!(std::ptr::eq(step_icon("", "Read cueup.io homepage"), &GLOBE));
+        assert!(std::ptr::eq(step_icon("unknown_tool", ""), &CIRCLE_DOT));
+        assert!(std::ptr::eq(tool_icon("search_web"), &i::SEARCH));
     }
 
     #[test]

@@ -113,12 +113,13 @@ fn ahead(r: [f32; 4], last: Option<[f32; 4]>, rest: Option<[f32; 4]>) -> [f32; 4
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    crate::theme::set_dark(s.prefs.dark(cx.system_dark()));
     // The artifact page is loaded here and moved every frame to where its slot
     // is drawn (`follow_drawn`); folding the panel, it rides out with it.
     if s.side_shown() && !s.artifact_visible() { crate::native_preview::clear(); }
     if s.preview_visible() {
         if let (Some(rect), Some(a)) = (s.preview_rect, s.front_artifact().and_then(|p| p.loaded.ready())) {
-            crate::native_preview::show(&a.preview_html, rect, false);
+            crate::native_preview::show(&a.page(), rect, false);
         }
         crate::native_preview::preview_pass_through(s.native_view_clear());
     } else if s.side_shown() {
@@ -187,6 +188,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         if let Some(page) = s.settings {
             layers.extend(settings::view(s, &t, &k, page));
+            if s.menu == Some(crate::state::Menu::HelperModel) {
+                layers.push(agent::model_menu(s, &t));
+            }
         }
         if let Some(note) = &s.notice {
             layers.push(notice_toast(&t, note));
@@ -214,7 +218,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let artifact_backdrop = (!t.dark).then(|| {
         s.front_artifact().and_then(|p| p.loaded.ready()).map(|a| {
-            let (r, g, b) = crate::native_preview::page_color(&a.preview_html);
+            let (r, g, b) = crate::native_preview::page_color(&a.page());
             crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}"))
         })
     }).flatten();
@@ -326,7 +330,9 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
     // The chat keeps the width it will have, and its column clips it while the
     // panel slides: shrinking with the column, its text re-wrapped every frame.
     let share = if s.side_shown() { (s.split_w * s.prefs.helper() / 100.0).round() } else { 0.0 };
-    let chat_w = (s.split_w - share - if s.sidebar_open || wide { 0.0 } else { inset }).max(0.0);
+    // Less the column's own padding: the left inset with the sidebar folded, and
+    // the right one when no card sits beside it (the card carries its own).
+    let chat_w = (s.split_w - share - if s.sidebar_open || wide { 0.0 } else { inset } - if s.side_shown() { 0.0 } else { inset }).max(0.0);
     let panel = if s.split_w > 0.0 && chat_w > 0.0 { panel.w(chat_w).min_w(chat_w) } else { panel };
     let panel = col()
         .key("panel-column")

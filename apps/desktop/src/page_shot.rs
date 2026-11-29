@@ -80,7 +80,7 @@ impl App {
     fn page_color(&self) -> Option<(String, rune::Color)> {
         let p = self.front_artifact()?;
         let a = p.loaded.ready()?;
-        let (r, g, b) = crate::native_preview::page_color(&a.preview_html);
+        let (r, g, b) = crate::native_preview::page_color(&a.page());
         Some((p.id.clone(), crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}"))))
     }
 

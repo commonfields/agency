@@ -15,9 +15,11 @@ describe("restored local inference recovery", () => {
   it.each(["UNAVAILABLE", "TIMEOUT", "MALFORMED", "CONTEXT_LIMIT"] as const)("recovers %s once without replaying tools", async reason => {
     let requests = 0, dispatches = 0
     const { journal, events } = memoryJournal()
+    // A bad or dropped reply is asked again once, with tools, before recovery.
+    const failures = reason === "UNAVAILABLE" || reason === "MALFORMED" ? 2 : 1
     const model: AgentModel = input => {
       if (++requests === 1) return Effect.succeed(call)
-      if (requests === 2) return Effect.fail(new AgentModelError({ reason }))
+      if (requests <= 1 + failures) return Effect.fail(new AgentModelError({ reason }))
       expect(input.tools).toEqual([])
       expect(JSON.stringify(input.contents)).toContain("Saturday hours")
       expect(modelRequestBytes(input)).toBeLessThan(EXECUTION_LIMITS.requestBytes)
@@ -26,20 +28,34 @@ describe("restored local inference recovery", () => {
     const answer = await Effect.runPromise(runConversation({ message: "Review", history: [], model, journal, dispatch: () => { dispatches++; return Effect.succeed(result) } }))
     expect(answer.outcome).toBe("ANSWERED_WITH_GAPS")
     expect(answer.citations).toEqual(result.citations)
-    expect(requests).toBe(3); expect(dispatches).toBe(1)
+    expect(requests).toBe(2 + failures); expect(dispatches).toBe(1)
     expect(events.some(e => e.payload["action"] === "ANSWER_RECOVERED")).toBe(true)
+    expect(events.some(e => e.payload["action"] === "MODEL_RETRIED")).toBe(failures === 2)
+  })
+  it.each(["UNAVAILABLE", "MALFORMED", "RATE_LIMITED"] as const)("keeps researching after one %s reply", async reason => {
+    let requests = 0, dispatches = 0
+    const model: AgentModel = input => {
+      ++requests
+      if (requests === 1) return Effect.succeed(call)
+      if (requests === 2) return Effect.fail(new AgentModelError({ reason }))
+      expect(input.tools.length).toBeGreaterThan(0)
+      return Effect.succeed(requests === 3 ? call : text("Correct the Saturday hours."))
+    }
+    const answer = await Effect.runPromise(runConversation({ message: "Review", history: [], model, rateLimitWaitMs: 0, dispatch: () => { dispatches++; return Effect.succeed(result) } }))
+    expect(answer.gaps).toEqual([])
+    expect(dispatches).toBe(2); expect(requests).toBe(4)
   })
   it.each(["RATE_LIMITED", "exhausted", "recovery-tool", "recovery-down"] as const)("returns honest partial findings for %s", async failure => {
     let requests = 0, dispatches = 0
-    const model: AgentModel = () => ++requests === 1 || (requests === 3 && failure === "recovery-tool") ? Effect.succeed(call)
+    const model: AgentModel = () => ++requests === 1 || (requests === 4 && failure === "recovery-tool") ? Effect.succeed(call)
       : Effect.fail(new AgentModelError({ reason: failure === "RATE_LIMITED" ? "RATE_LIMITED" : "UNAVAILABLE" }))
-    const answer = await Effect.runPromise(runConversation({ message: "Review", history: [], model,
+    const answer = await Effect.runPromise(runConversation({ message: "Review", history: [], model, rateLimitWaitMs: 0,
       budget: { modelSteps: failure === "exhausted" ? 2 : 5, toolCalls: 5 }, dispatch: () => { dispatches++; return Effect.succeed(result) } }))
     expect(answer.reply).toContain("full conclusion is still missing")
     expect(answer.reply).toContain(result.summary)
     expect(answer.outcome).toBe("ANSWERED_WITH_GAPS")
     expect(dispatches).toBe(1)
-    expect(requests).toBe(failure === "RATE_LIMITED" || failure === "exhausted" ? 2 : 3)
+    expect(requests).toBe(failure === "RATE_LIMITED" || failure === "exhausted" ? 3 : 4)
   })
   it.each(["CANCELLED", "UNCONFIGURED"] as const)("never masks %s", async reason => {
     let requests = 0

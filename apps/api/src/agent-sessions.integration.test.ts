@@ -92,6 +92,22 @@ suite("sessions that work together (disposable PostgreSQL, scripted model, no li
     expect(list._tag === "Right" && list.right.filter(c => c.parentSessionId === r["conversationId"]).map(c => c.title).sort()).toEqual(["AI answers check", "Search check"])
   })
 
+  it("runs helpers on the model chosen in settings, over the model the agent asked for", async () => {
+    const bogus = { instanceId: randomUUID(), model: "TEST-missing" }
+    const script = base(input => Effect.succeed(
+      said(input, "TASK-R") ? text("Reviewed.")
+      : answered(input) ? text("Done.")
+      : calls(["delegate_task", { title: "Review", role: "reviewer", task: "TASK-R review it", model: bogus }])))
+    // Without a setting the agent's own pick decides, and a missing model is refused.
+    const plain = await fixture()
+    expect((await run(createSessions(script).sendTurn(plain.scope, { message: "Review", requestId: randomUUID(), revision: 0 })))._tag).toBe("Right")
+    expect(await tasks(plain.scope.businessId)).toEqual([])
+    // "Same as the chat" in settings overrides it: the helper runs on the turn's model.
+    const set = await fixture()
+    expect((await run(createSessions(script).sendTurn(set.scope, { message: "Review", requestId: randomUUID(), revision: 0, helpers: "chat" })))._tag).toBe("Right")
+    expect((await tasks(set.scope.businessId)).map(t => [t.role, t.status, t.selection])).toEqual([["reviewer", "COMPLETED", null]])
+  })
+
   it("posts async results into the session and continues it once every task has finished", async () => {
     const { scope } = await fixture()
     const sessions = createSessions(base(input => Effect.succeed(

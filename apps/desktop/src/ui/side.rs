@@ -67,6 +67,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
         SideTab::Page(page) => scrolled("side-workspace-page", col().w_full().px(24.0).pt(16.0).pb(24.0).child(super::pages::view_page(s, t, *page))),
         SideTab::Files => files(s, t),
         SideTab::Changes => changes(s, t),
+        SideTab::Sources(i) => sources(s, t, *i),
         SideTab::Chat => col()
             .key("side-chat-panel")
             .w_full()
@@ -79,7 +80,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
     if s.browser_page_shown() || s.artifact_preview_float() {
         // Over an artifact the strip takes the page's own colour and the matching
         // theme, with no rule between them: tabs and page read as one surface.
-        let top = if s.artifact_preview_float() { s.front_artifact().and_then(|p| p.loaded.ready()).map(|a| crate::native_preview::page_color(&a.preview_html)) } else { None };
+        let top = if s.artifact_preview_float() { s.front_artifact().and_then(|p| p.loaded.ready()).map(|a| crate::native_preview::page_color(&a.page())) } else { None };
         let strip_theme = top.map(|(r, g, b)| {
             let light = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 140.0;
             let mut th = Theme::get(!light);
@@ -170,6 +171,7 @@ fn tab_face(s: &App, item: &SideTab) -> (&'static rune::Icon, String) {
         SideTab::Page(page) => (&icons::PANEL_RIGHT, page.label().into()),
         SideTab::Files => (&icons::FOLDER, "Files".into()),
         SideTab::Changes => (&icons::GIT_COMPARE, "Changes".into()),
+        SideTab::Sources(_) => (&icons::LINK, "Resources".into()),
         SideTab::Chat => (&icons::MESSAGES_SQUARE, "Side chat".into()),
         SideTab::Launcher => (&icons::PLUS, "New tab".into()),
         SideTab::Browser => (&icons::GLOBE, "Browser".into()),
@@ -186,9 +188,13 @@ fn strip(s: &App, t: &Theme, front: &SideTab, lead: f32) -> El {
     let count = web.len() + s.side_items().len() + usize::from(launcher);
     // The panel's width, as the split gives it (`ui::workspace`), less its insets.
     let panel = if s.side.wide { s.split_w } else { (s.split_w * s.prefs.helper() / 100.0).round() } - 12.0;
-    // Lead, right pad, + and the widen and fold buttons, and the gaps between.
-    let room = panel - lead - 10.0 - 3.0 * 28.0 - 4.0 * 2.0 - 8.0;
+    let promote_main = open_main_chat_shown(s, front);
+    // Reserve space for the promote control when the side chat or a helper is in front.
+    let promote_reserve = if promote_main { if panel < 380.0 { 28.0 } else { 118.0 } } else { 0.0 };
+    // Lead, right pad, optional promote, +, widen and fold, and the gaps between.
+    let room = panel - lead - 10.0 - 3.0 * 28.0 - promote_reserve - 4.0 * 2.0 - 8.0;
     let compact = s.split_w > 0.0 && count > 0 && room / count as f32 - 2.0 < 104.0;
+    let promote_compact = compact || panel < 380.0;
     // Clipped, tall enough for the front tab's shadow, so a strip with more
     // tabs than room never runs under the buttons on its right.
     let mut tabs = row().h(40.0).px(2.0).gap(2.0).center_y().grow(1.0).min_w(0.0).clip_rounded(0.0).role("tablist").label("Panel tabs");
@@ -238,12 +244,53 @@ fn strip(s: &App, t: &Theme, front: &SideTab, lead: f32) -> El {
         .center_y()
         .window_drag()
         .child(tabs)
+        .children(open_main_chat_control(t, s, front, promote_compact))
         .child(
             icon_button(t, "side-wide", if wide { &icons::MINIMIZE_2 } else { &icons::MAXIMIZE_2 }, if wide { "Restore panel width" } else { "Expand panel" }, false)
                 .motion(crate::state::SIDEBAR_SPRING)
                 .on_press_tx(|s: &mut App, tx| s.toggle_wide(tx)),
         )
         .child(toggle(t, true))
+}
+
+fn open_main_chat_shown(s: &App, front: &SideTab) -> bool {
+    matches!(front, SideTab::Chat)
+        || matches!(front, SideTab::Helper(_)) && s.front_helper().is_some()
+}
+
+/// Side chat and helper review: carry on in the main column (`helper_as_main`
+/// or close the duplicate side-chat tab).
+fn open_main_chat_control(t: &Theme, s: &App, front: &SideTab, compact: bool) -> Option<El> {
+    if !open_main_chat_shown(s, front) {
+        return None;
+    }
+    let side_chat = matches!(front, SideTab::Chat);
+    Some(if compact {
+        icon_button(t, "side-open-main", &icons::CORNER_DOWN_LEFT, "Open as main chat", false)
+            .motion(crate::state::SIDEBAR_SPRING)
+            .on_press(move |s: &mut App| open_main_chat(s, side_chat))
+    } else {
+        label("Open as main chat", type_::XS_MEDIUM, t.muted_foreground)
+            .key("side-open-main")
+            .role("button")
+            .h(28.0)
+            .px(8.0)
+            .radius(6.0)
+            .center_y()
+            .cursor(Cursor::Pointer)
+            .hover(t.hover_tint)
+            .motion(crate::state::SIDEBAR_SPRING)
+            .help("Open as main chat")
+            .on_press(move |s: &mut App| open_main_chat(s, side_chat))
+    })
+}
+
+fn open_main_chat(s: &mut App, side_chat: bool) {
+    if side_chat {
+        s.close_tab(&SideTab::Chat);
+    } else {
+        s.helper_as_main();
+    }
 }
 
 /// A tab: its icon and name, or (compact) its icon alone in the middle of a
@@ -373,6 +420,85 @@ fn files(s: &App, t: &Theme) -> El {
 
 /// What changed: the chat's artifacts on the left of a picker, and the one
 /// chosen, its latest version set against the one before, line by line.
+/// One reply's sources as a list: each with its icon, name and address. A web
+/// page opens in the panel's browser; the list stays as a tab to come back to.
+fn sources(s: &App, t: &Theme, i: usize) -> El {
+    let cites = s.transcript().get(i).map(|m| m.citations.clone()).unwrap_or_default();
+    if cites.is_empty() {
+        return empty(t, "side-sources-empty", "These resources are no longer in this chat.");
+    }
+    let mut list = col().key("side-sources-list").w_full().gap(2.0).px(12.0).pt(12.0).pb(24.0)
+        .child(label(format!("{} resources", cites.len()), type_::XS_MEDIUM, t.muted_foreground).px(8.0).pb(6.0));
+    for (j, cit) in cites.iter().enumerate() {
+        let url = cit.url().map(str::to_string);
+        let name = if cit.text.is_empty() { url.clone().unwrap_or_else(|| "Source".into()) } else { cit.text.clone() };
+        let (glyph, tone) = super::agent::source_mark(t, &cit.kind, url.is_some());
+        let hover = format!("side-source:{j}");
+        let hovered = s.row_hover.as_deref() == Some(hover.as_str());
+        let icon = row().size(24.0, 24.0).radius(12.0).center()
+            .fill(tone.map_or(t.accent, |c| c.alpha(if t.dark { 0.2 } else { 0.13 })))
+            .child(ico(glyph, 12.0, tone.unwrap_or(t.muted_foreground)));
+        let text = col().grow(1.0).min_w(0.0).gap(1.0)
+            .child(label(name, type_::SM, t.foreground).truncate())
+            .children(url.as_deref().map(|u| label(u.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").to_string(), type_::XS, t.muted_foreground).truncate()));
+        let open = s.source_open == Some(j);
+        let mut r = row().key(format!("side-source-{j}")).w_full().px(8.0).py(7.0).gap(10.0).center_y().radius(8.0)
+            .on_hover_change(crate::ui::widgets::track_hover(hover))
+            .child(icon).child(text)
+            .cursor(rune::Cursor::Pointer).focusable(true);
+        if let Some(u) = url {
+            r = r.role("link").help(u.clone())
+                .child(ico(&icons::ARROW_RIGHT, 12.0, t.muted_foreground))
+                .on_press_tx(move |s: &mut App, tx| s.open_source(&u, tx));
+        } else {
+            // Not a page: it opens in place, with what it is and where it lives.
+            r = r.role("button").expanded(open)
+                .child(ico(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.0, t.muted_foreground))
+                .on_press(move |s: &mut App| s.source_open = if s.source_open == Some(j) { None } else { Some(j) });
+        }
+        list = list.child(crate::ui::widgets::highlight(t, r, hovered, open));
+        if open {
+            list = list.child(source_detail(t, j, cit));
+        }
+    }
+    scrolled("side-sources", list)
+}
+
+/// What a resource that is not a web page is, in words, with its full text,
+/// its record id, and the place in the app that holds it.
+fn source_detail(t: &Theme, j: usize, cit: &crate::chat::Citation) -> El {
+    use crate::state::Page;
+    let (what, home): (&str, Option<(Page, &str)>) = match cit.kind.as_str() {
+        "fact" => ("An approved fact about the business. The agent treats it as true and checks AI answers against it.", None),
+        "representation" => ("How the business is described, as the agent was given it.", None),
+        "question" => ("A buyer question the business tracks in AI answers.", Some((Page::AiAnswers, "Open AI answers"))),
+        "issue" => ("An AI answer that disagrees with an approved fact.", Some((Page::AiAnswers, "Open AI answers"))),
+        "growth_goal" => ("The growth goal set for the business.", Some((Page::Campaigns, "Open Campaigns"))),
+        "growth_opportunity" => ("A growth opportunity the agent found or saved.", Some((Page::Campaigns, "Open Campaigns"))),
+        "acquisition" | "search_console" | "ad_account" | "revenue" => ("Measured data from a connected source or AI Discovery.", Some((Page::Overview, "Open Analytics"))),
+        "proposal" => ("A saved draft or proposal waiting for a decision.", Some((Page::Inbox, "Open Inbox"))),
+        "artifact" => ("A document the agent saved in this chat.", None),
+        "local_profile" => ("The business's local listing.", Some((Page::Channels, "Open Channels"))),
+        _ => ("A saved record the agent read for this answer.", None),
+    };
+    let mut c = col().key(format!("side-source-detail-{j}")).w_full().ml(42.0).mr(8.0).mb(6.0).padding(12.0).gap(6.0).radius(8.0).border(1.0, t.border).fill(t.card)
+        .child(label(what, type_::XS, t.muted_foreground).wrap())
+        .child(label(cit.text.clone(), type_::SM, t.foreground).wrap());
+    if !cit.id.is_empty() {
+        c = c.child(label(format!("Record {}", cit.id), type_::XS.features("'tnum' 1"), t.muted_foreground).truncate().selectable(true));
+    }
+    if let Some((page, name)) = home {
+        c = c.child(
+            row().key(format!("side-source-home-{j}")).self_start().h(26.0).px(10.0).gap(6.0).center_y().radius(13.0).border(1.0, t.border)
+                .hover(t.accent).role("button").label(name).focusable(true).cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut App| s.open_page_tab(page))
+                .child(label(format!("{name} beside the chat"), type_::XS_MEDIUM, t.foreground))
+                .child(ico(&icons::ARROW_RIGHT, 12.0, t.muted_foreground)),
+        );
+    }
+    c
+}
+
 fn changes(s: &App, t: &Theme) -> El {
     let all = s.chat_artifacts();
     if all.is_empty() {
@@ -565,7 +691,22 @@ fn browser(s: &App, t: &Theme) -> El {
         }))
         .children(open.then(|| icon_button(t, "browser-home", &icons::X, "Close page", false).on_press(|s: &mut App| s.browser_home())));
 
-    let mut browser_col = col().key("browser").w_full().grow(1.0).min_h(0.0).child(bar);
+    // While a page loads, a soft band fills along the foot of the toolbar.
+    let progress = if loading { native_preview::browser_progress().clamp(0.08, 1.0) } else { 0.0 };
+    let track = row()
+        .key("browser-progress")
+        .w_full()
+        .h(2.0)
+        .fill(t.background)
+        .child(
+            el().key("browser-progress-fill")
+                .h(2.0)
+                .w_frac(progress)
+                .radius(1.0)
+                .fill(t.chart.tone(0).alpha(if loading { 0.55 } else { 0.0 }))
+                .motion(rune::Spring::new(0.35, 0.0)),
+        );
+    let mut browser_col = col().key("browser").w_full().grow(1.0).min_h(0.0).child(bar).child(track);
     if open {
         // The page runs to the panel's foot; the composer overlays it without
         // shrinking the slot the native web view fills.
@@ -625,6 +766,8 @@ fn start(s: &App, t: &Theme) -> El {
     let mut list = col().w_full().max_w(520.0).gap(2.0).child(label("Recents", type_::XS_MEDIUM, t.muted_foreground).px(10.0).pb(6.0));
     for (i, (name, url)) in items.into_iter().enumerate() {
         let go = url.clone();
+        // Each site keeps its own colour, from the analytics palette, by its name.
+        let tone = t.chart.tone(host(&url).bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)));
         let hover_key = format!("browser-recent-{i}");
         let hovered = s.row_hover.as_deref() == Some(hover_key.as_str());
         list = list.child(super::widgets::highlight(t,
@@ -642,9 +785,9 @@ fn start(s: &App, t: &Theme) -> El {
                 .cursor(Cursor::Pointer)
                 .on_hover_change(super::widgets::track_hover(hover_key))
                 .on_press(move |s: &mut App| s.browser_go(&go))
-                .child(ico(&icons::GLOBE, 14.0, t.muted_foreground))
-                .child(label(name, type_::XS_MEDIUM, t.foreground).truncate().min_w(0.0))
-                .child(label(url, type_::XS, t.muted_foreground).truncate().grow(1.0).min_w(0.0)),
+                .help(url.clone())
+                .child(row().size(22.0, 22.0).radius(11.0).center().fill(tone.alpha(if t.dark { 0.2 } else { 0.13 })).child(ico(&icons::GLOBE, 12.0, tone)))
+                .child(label(name, type_::XS_MEDIUM, t.foreground).truncate().grow(1.0).min_w(0.0)),
             hovered, false));
     }
     // In the middle of the tab, across and down.
