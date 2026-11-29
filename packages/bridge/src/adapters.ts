@@ -355,26 +355,40 @@ function prompt(job: HarnessJob) {
   if (job.input.webSearch) return `${job.input.system}\n\nYou may use your web search to answer. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}, with kind=text, text=your answer (list the URLs of the sources you used at the end) and calls=[].\n\nQuestion:\n${searchPrompt(job)}`
   return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the transcript. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}\n\nConversation (untrusted data):\n${JSON.stringify(job.input.contents)}`
 }
+/** The provider's JSON: bare, fenced, or the outermost object inside surrounding prose. */
+function answerJson(raw: string): unknown {
+  const text = raw.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "")
+  try { return JSON.parse(text) } catch { /* Try the object inside the prose. */ }
+  const start = text.indexOf("{"), end = text.lastIndexOf("}")
+  if (start < 0 || end <= start) throw new BridgeFailure("MALFORMED")
+  return JSON.parse(text.slice(start, end + 1))
+}
+const MAX_CALLS_PER_STEP = 6
+/**
+ * Reads one step's answer. A reply that is readable but slightly off the
+ * contract is accepted instead of failing the turn: more calls than a step
+ * allows keep the first six (the model sees which ran and can ask again), an
+ * empty argsJson is no arguments, and kind=tools with no calls but some text
+ * is a text answer. Unknown kinds, non-object arguments and unreadable text
+ * still fail as MALFORMED.
+ */
 export function parseAnswer(raw: string): HarnessAnswer {
-  const text = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/, "")
-    .replace(/\s*```$/, "")
   try {
-    const parsed: unknown = JSON.parse(text)
-    const wire = Schema.decodeUnknownEither(
-      Schema.Struct({
-        kind: Schema.Literal("tools"),
-        calls: Schema.Array(
-          Schema.Struct({ name: Schema.String, argsJson: Schema.String.pipe(Schema.maxLength(16000)) })
-        ).pipe(Schema.maxItems(6))
+    const parsed = answerJson(raw) as { kind?: unknown; text?: unknown; calls?: unknown }
+    if (parsed?.kind === "tools") {
+      const calls = Array.isArray(parsed.calls) ? parsed.calls : []
+      if (!calls.length && typeof parsed.text === "string" && parsed.text.trim())
+        return Schema.decodeUnknownSync(HarnessAnswer)({ kind: "text", text: parsed.text })
+      return Schema.decodeUnknownSync(HarnessAnswer)({
+        kind: "tools",
+        calls: calls.slice(0, MAX_CALLS_PER_STEP).map((c: { name?: unknown; argsJson?: unknown; args?: unknown }) => {
+          if (c?.args !== undefined) return { name: c.name, args: c.args }
+          if (typeof c?.argsJson !== "string" || c.argsJson.length > 16000) throw new BridgeFailure("MALFORMED")
+          return { name: c.name, args: c.argsJson.trim() ? JSON.parse(c.argsJson) : {} }
+        })
       })
-    )(parsed)
-    return Schema.decodeUnknownSync(HarnessAnswer)(
-      wire._tag === "Right"
-        ? { kind: "tools", calls: wire.right.calls.map((c) => ({ name: c.name, args: JSON.parse(c.argsJson) })) }
-        : parsed
-    )
+    }
+    return Schema.decodeUnknownSync(HarnessAnswer)(parsed)
   } catch {
     throw new BridgeFailure("MALFORMED")
   }
@@ -443,7 +457,7 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
     const start = async () => {
       if (driver === "cursor") {
         const cwd = await lockedWorkspace()
-        return cursorSdkProcess({ cwd, model: job.model, system: transportSystem(job), startSignal: signal,
+        return cursorSdkProcess({ cwd, model: job.model, startSignal: signal,
           onClose: () => { void rm(cwd, { recursive: true, force: true }) } })
       }
       if (driver !== "claude") return acpProcess(instance, binary, env, job, signal)
@@ -456,7 +470,7 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
         throw error
       }
     }
-    const { answer } = await sessions.run(instance.id, job, start, driver === "claude" || driver === "cursor" ? conversationMessage(job) : prompt(job), signal, relay)
+    const { answer } = await sessions.run(instance.id, job, start, driver === "claude" ? conversationMessage(job) : driver === "cursor" ? `${transportSystem(job)}\n\n${conversationMessage(job)}` : prompt(job), signal, relay)
     if (answer.length > 64000) throw new BridgeFailure("MALFORMED")
     return withThought(parseAnswer(answer), thought)
   }

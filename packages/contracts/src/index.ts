@@ -348,6 +348,10 @@ export const AgentMessageRequest = Schema.Struct({
   selection: Schema.optional(HarnessSelection),
   /** How the person wants answers written; friendly when absent. */
   style: Schema.optional(Schema.Literal("friendly", "concise", "detailed")),
+  /** The model helpers (delegate_task) run on, set in the app's settings: "chat"
+   * for this turn's own model, "hosted", or one connected model. Absent, the
+   * agent picks for each helper. */
+  helpers: Schema.optional(Schema.Union(Schema.Literal("chat", "hosted"), HarnessSelection)),
   /** At most three files, 80,000 characters together. */
   attachments: Schema.optional(Schema.Array(AgentAttachment).pipe(Schema.maxItems(3),
     Schema.filter(files => files.reduce((n, f) => n + f.text.length, 0) <= MAX_ATTACHMENT_CHARS))),

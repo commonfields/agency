@@ -156,7 +156,7 @@ describe("deterministic conversational contract evaluations (not live model accu
     expect(huge.citations).toEqual(result.citations)
     expect(shortened[1]).toContain('"partial":true')
     expect(shortened[1]!.length).toBeLessThan(6000)
-    const empty = await Effect.runPromise(Effect.either(runConversation({ message: "x", history: [], model: fixture([text("")]), dispatch: () => Effect.succeed(result) })))
+    const empty = await Effect.runPromise(Effect.either(runConversation({ message: "x", history: [], model: fixture([text(""), text(""), text("")]), dispatch: () => Effect.succeed(result) })))
     expect(empty._tag).toBe("Left")
   })
   it("returns unconfigured instead of simulating language-model reasoning", async () => {

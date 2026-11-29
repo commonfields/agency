@@ -10,6 +10,8 @@ export class BridgeFailure extends Error {
       operation: string
       code?: number
       category?: "FREE_TIER_UNAVAILABLE" | "MODEL_UNAVAILABLE" | "PROVIDER_ERROR"
+      /** The provider's own words, kept for this computer's log only (never sent to the server). */
+      message?: string
     }
   ) {
     super(reason)

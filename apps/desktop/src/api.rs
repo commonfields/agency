@@ -946,6 +946,9 @@ impl Client {
         if let Some(style) = &out.style {
             body["style"] = json!(style);
         }
+        if let Some(h) = &out.helpers {
+            body["helpers"] = h.clone();
+        }
         if !out.viewing.is_empty() {
             body["viewing"] = json!({ "artifacts": out.viewing });
         }

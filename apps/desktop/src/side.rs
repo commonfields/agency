@@ -27,6 +27,8 @@ pub enum SideTab {
     Changes,
     /// The same agent chat as the main column, in the right panel alone.
     Chat,
+    /// Every source of one reply (its index in the open chat), as a list.
+    Sources(usize),
 }
 
 /// What can be opened from the list, in its order.
@@ -76,6 +78,8 @@ pub struct SidePanel {
     pub seen_url: Option<String>,
     /// Whether that page was light, to redraw the chat box over it when it changes.
     pub seen_light: Option<bool>,
+    /// The page's loading progress in twentieths when last drawn (-1 when not loading).
+    pub seen_progress: i32,
     /// The chat this panel belongs to (`App::side_key`), and the other chats' panels.
     pub owner: String,
     pub stash: std::collections::HashMap<String, SideState>,
@@ -134,6 +138,7 @@ impl Default for SidePanel {
             composer: TextEdit::default(),
             seen_url: None,
             seen_light: None,
+            seen_progress: -1,
             owner: String::new(),
             stash: Default::default(),
             web_ids: 0,
@@ -443,6 +448,28 @@ impl App {
         new
     }
 
+    /// Opens one reply's sources as a tab; one sources tab at a time.
+    pub fn open_sources(&mut self, message: usize) {
+        let tab = SideTab::Sources(message);
+        self.side.items.retain(|x| !matches!(x, SideTab::Sources(_)) || *x == tab);
+        if !self.side.items.contains(&tab) { self.side.items.push(tab.clone()); }
+        self.side.wide = false;
+        self.show_side_item(tab);
+    }
+
+    /// Opens a source: a page on the web in the panel's browser, beside the
+    /// chat; a link into the app where it belongs.
+    pub fn open_source(&mut self, url: &str, tx: &mut Tx) {
+        let web = url.starts_with("http://") || url.starts_with("https://");
+        if !web || crate::navigation::is_internal(url) {
+            self.open_link(url, tx);
+            return;
+        }
+        self.show_browser_tab();
+        self.side.wide = false;
+        self.browser_go(url);
+    }
+
     /// Adds a helper session's tab, or brings it forward. True when it is new.
     pub fn add_helper_tab(&mut self, id: &str, load: crate::state::Load<crate::api::Conversation>) -> bool {
         let tab = SideTab::Helper(id.to_string());
@@ -592,7 +619,14 @@ impl App {
                 self.side.seen_light = light;
                 changed = true;
             }
-            tx.wake_after(std::time::Duration::from_millis(400));
+            // While a page loads, its progress band moves: look more often.
+            let (_, _, loading) = native_preview::browser_state();
+            let progress = if loading { (native_preview::browser_progress() * 20.0).round() as i32 } else { -1 };
+            if progress != self.side.seen_progress {
+                self.side.seen_progress = progress;
+                changed = true;
+            }
+            tx.wake_after(std::time::Duration::from_millis(if loading { 120 } else { 400 }));
         }
         changed
     }

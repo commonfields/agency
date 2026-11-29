@@ -5,11 +5,9 @@
 // to the same rows. Everything shown is the model's own reasoning or the
 // server's run journal; nothing extra is generated.
 import { useEffect, useState, type ReactNode } from "react"
-import {
-  ChartLineIcon, ChevronRightIcon, FileTextIcon, GaugeIcon, GlobeIcon, ListChecksIcon, MessageCircleQuestionIcon, NetworkIcon,
-  PenLineIcon, SearchIcon, TargetIcon, UsersIcon, WrenchIcon, XIcon, type LucideIcon,
-} from "lucide-react"
+import { ChevronRightIcon, XIcon } from "lucide-react"
 import type { AgentActivity, AgentRunEvent } from "@/lib/api"
+import { toolIcon } from "@/lib/agent-tool-icon"
 import { cn } from "@/lib/utils"
 
 export type Progress = {
@@ -52,22 +50,7 @@ export const elapsed = (ms: number) => {
   return m === 0 ? `${s}s` : `${m}m ${String(s % 60).padStart(2, "0")}s`
 }
 
-/** An icon for each tool by what it touches: the web, records, questions, measurements, helpers or proposals. */
-export function toolIcon(tool: string): LucideIcon {
-  if (tool === "search_web") return SearchIcon
-  if (tool === "audit_website") return GaugeIcon
-  if (tool === "read_web_page" || tool === "read_web_pages") return GlobeIcon
-  if (tool === "map_website") return NetworkIcon
-  if (tool === "read_proposals") return FileTextIcon
-  if (/session|task|delegate|list_models/.test(tool)) return UsersIcon
-  if (/^propose_|^draft_|^prepare_/.test(tool)) return PenLineIcon
-  if (/question/.test(tool)) return MessageCircleQuestionIcon
-  if (/acquisition|referral|search_performance|competitor|observation|outcomes/.test(tool)) return ChartLineIcon
-  if (/goal|opportunit|diagnose/.test(tool)) return TargetIcon
-  if (/issue/.test(tool)) return ListChecksIcon
-  if (/truth|representation|scope|record/.test(tool)) return FileTextIcon
-  return WrenchIcon
-}
+export { toolIcon } from "@/lib/agent-tool-icon"
 
 // Thinking, the way Claude Code shows it: one glyph that grows and settles
 // (· ✢ ✳ ✶ ✻ ✽ and back) in the brand's periwinkle. Still when motion is
@@ -88,8 +71,7 @@ export function ThinkingGlyph({ live = true }: { live?: boolean }) {
 function LogRow({ icon, children, wrap, node = false, className }: { icon: ReactNode; children: ReactNode; wrap?: boolean; node?: boolean; className?: string | undefined }) {
   return (
     <li className={cn("relative flex min-h-7 min-w-0 gap-2 py-0.5 text-sm leading-relaxed text-muted-foreground", wrap ? "items-start" : "items-center", className)}>
-      <span className={cn("relative z-10 flex size-6 shrink-0 items-center justify-center [&_svg]:size-3.5",
-        node && "rounded-full bg-background text-foreground/70 shadow-(--control-shadow)")}>{icon}</span>
+      <span className={cn("relative z-10 flex size-5 shrink-0 items-center justify-center", node && "size-6 rounded-full bg-background text-foreground/70 shadow-(--control-shadow)")}>{icon}</span>
       <span className={cn("min-w-0 flex-1", wrap ? "pt-0.5" : "truncate")}>{children}</span>
     </li>
   )
@@ -103,9 +85,9 @@ function Step({ item, animate = false }: { item: AgentActivity; animate?: boolea
       <span className="line-clamp-4 whitespace-pre-wrap text-muted-foreground/80 italic">{item.text}</span>
     </LogRow>
   )
-  const Icon = toolIcon(item.tool)
+  const Icon = toolIcon(item.tool, item.text)
   return (
-    <LogRow node icon={item.failed ? <XIcon className="text-wrong" aria-label="Not completed" /> : <Icon aria-hidden />} className={animate ? "step-in" : undefined}>
+    <LogRow icon={item.failed ? <XIcon className="size-3 text-wrong" aria-label="Not completed" /> : <Icon className="size-3 shrink-0 text-muted-foreground/85" aria-hidden />} className={animate ? "step-in" : undefined}>
       <span className={item.failed ? "text-wrong/80" : "text-foreground/80"}>{item.text}</span>
     </LogRow>
   )
@@ -127,7 +109,7 @@ const lastLine = (text: string) => text.trim().split("\n").filter(Boolean).at(-1
 export function LiveTrace({ progress }: { progress: Progress }) {
   const now = useNow(true)
   const working = progress.phase !== "thinking" || progress.trace.some(t => t.kind === "tool")
-  const LiveIcon = progress.phase === "working" && progress.currentTool ? toolIcon(progress.currentTool) : null
+  const LiveIcon = progress.phase === "working" && progress.currentTool ? toolIcon(progress.currentTool, progress.current ?? "") : null
   const live = progress.phase === "working" ? progress.current ?? "Working" : progress.phase === "checking" ? "Checking the answer is complete" : lastLine(progress.thought) || "Thinking"
   return (
     <div className="w-full" role="status" aria-live="polite">
@@ -138,8 +120,8 @@ export function LiveTrace({ progress }: { progress: Progress }) {
         {/* Finished steps stay mounted, so only the newest one slides in. */}
         {progress.trace.map((item, i) => <Step key={i} item={item} animate />)}
         {/* The step under way re-enters whenever the agent moves to another tool. */}
-        <LogRow key={`live:${progress.trace.length}:${progress.currentTool ?? progress.phase}`} className="step-in" node={!!LiveIcon}
-          icon={LiveIcon ? <span className="live-ring flex size-6 items-center justify-center rounded-full"><LiveIcon aria-hidden /></span> : <ThinkingGlyph />}>
+        <LogRow key={`live:${progress.trace.length}:${progress.currentTool ?? progress.phase}`} className="step-in"
+          icon={LiveIcon ? <LiveIcon className="size-3 shrink-0 text-muted-foreground/85" aria-hidden /> : <ThinkingGlyph />}>
           <span className="thinking">{live}</span>
         </LogRow>
       </ul>
@@ -162,7 +144,7 @@ export function RunTrace({ activity, durationMs }: { activity: ReadonlyArray<Age
   const label = `${worked ? "Worked" : "Thought"}${durationMs !== undefined ? ` for ${elapsed(durationMs)}` : ""}`
   const tools = activity.filter(a => a.kind === "tool")
   // Up to four distinct tool icons, so the folded row says what kind of work it was.
-  const kinds = [...new Map(tools.map(t => [toolIcon(t.kind === "tool" ? t.tool : ""), t])).keys()].slice(0, 4)
+  const kinds = [...new Map(tools.map(t => [toolIcon(t.kind === "tool" ? t.tool : "", t.kind === "tool" ? t.text : ""), t])).keys()].slice(0, 4)
   return (
     <div className="w-full">
       <button type="button" onClick={toggle} aria-expanded={open}

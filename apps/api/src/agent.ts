@@ -43,6 +43,9 @@ const NO_TOOLS: ReadonlySet<string> = new Set()
 // Long enough to hold a whole internal identifier (a UUID is 36 characters) until it can be recognised.
 const ANSWER_HOLDBACK_CHARS = 48
 const ANSWER_PIECES_PER_STEP = 400
+// How many times a turn asks a failed step again before answering from what it has.
+const MODEL_STEP_RETRIES = 2
+const RATE_LIMIT_WAIT_MS = 10_000
 export interface AgentReply {
   readonly title?: string
   readonly reply: string
@@ -160,6 +163,8 @@ export const runConversation = (input: {
   /** False declares every tool whole: a workflow's closed tool set is small and is its own contract. */
   readonly cards?: boolean | undefined
   readonly deadline?: number
+  /** How long a rate-limited step waits before it is asked once more (tests pass 0). */
+  readonly rateLimitWaitMs?: number
   /** The request envelope for this run's transport; the default is the small one fixtures use. */
   readonly limits?: RequestLimits
   /** The decision engine's choice (`decideTurn`): the tools declared up front (every other
@@ -258,7 +263,7 @@ export const runConversation = (input: {
     if (!calls && !text) return Effect.fail(new AgentModelError({ reason: "MALFORMED", detail: "EMPTY_REPLY" }))
     return Effect.succeed(response)
   }))
-  let calls = 0, finalStep = false, reminded = false, pieceReminded = false, searches = 0
+  let calls = 0, finalStep = false, reminded = false, pieceReminded = false, searches = 0, stepRetries = 0
   for (let step = 1; step <= budget.modelSteps; step++) {
     if (deadline - Date.now() <= EXECUTION_LIMITS.answerReserveMs) {
       finalStep = true
@@ -314,14 +319,34 @@ export const runConversation = (input: {
     else yield* journal.record("MODEL_REQUESTED", { step, requestBytes, toolCount: requestTools.length, contextFits, limitBytes: limits.requestBytes, ...(narrowed ? { toolsNarrowed: narrowed } : {}) })
     if (requestBytes < beforeBytes) yield* journal.record("VERIFICATION", { action: "CONTEXT_COMPACTED", step, beforeBytes, requestBytes,
       note: "Partial evidence projections retain available identifiers and numbers; omitted details require scoped reads, not write replay." })
-    const response: ModelResponse = prefetched ? prefetchResponse(prefetch) : yield* (contextFits ? checkedModel({ contents, tools: requestTools, system, onThought, onText }) : Effect.fail(new AgentModelError({ reason: "CONTEXT_LIMIT", detail: "LOCAL_CONTEXT_LIMIT" }))).pipe(Effect.catchAll(error => Effect.gen(function*() {
+    const stepRequest = { contents, tools: requestTools, system, onThought, onText }
+    const response: ModelResponse = prefetched ? prefetchResponse(prefetch) : yield* (contextFits ? checkedModel(stepRequest) : Effect.fail(new AgentModelError({ reason: "CONTEXT_LIMIT", detail: "LOCAL_CONTEXT_LIMIT" }))).pipe(Effect.catchAll(first => Effect.gen(function*() {
+      let error = first
       yield* journal.record("VERIFICATION", { passed: false, action: "MODEL_FAILED", reason: error.reason, detail: error.detail ?? null, httpStatus: error.httpStatus ?? null, step })
+      // One unreadable or dropped reply is usually a one-off: ask the same
+      // step again, tools included, before settling for a partial answer.
+      // Nothing ran for the failed reply, so nothing is replayed.
+      // A rate limit is often a short burst cap (shared free models), so that
+      // step waits a moment first; a subscription's usage cap fails again fast.
+      const wait = error.reason === "RATE_LIMITED" ? (input.rateLimitWaitMs ?? RATE_LIMIT_WAIT_MS) : 0
+      if (stepRetries < MODEL_STEP_RETRIES && (error.reason === "MALFORMED" || error.reason === "UNAVAILABLE" || error.reason === "RATE_LIMITED")
+        && deadline - Date.now() > EXECUTION_LIMITS.answerReserveMs + 15000 + wait) {
+        stepRetries++
+        yield* journal.record("VERIFICATION", { action: "MODEL_RETRIED", step, reason: error.reason, waitMs: wait })
+        if (wait) yield* Effect.sleep(wait)
+        const again = yield* checkedModel(stepRequest).pipe(Effect.either)
+        if (again._tag === "Right") return again.right
+        error = again.left
+        yield* journal.record("VERIFICATION", { passed: false, action: "MODEL_FAILED", reason: error.reason, detail: error.detail ?? null, httpStatus: error.httpStatus ?? null, step, retry: true })
+      }
       if (!completedSummaries.length || !["UNAVAILABLE", "TIMEOUT", "MALFORMED", "RATE_LIMITED", "CONTEXT_LIMIT"].includes(error.reason)) return yield* Effect.fail(error)
       // Recover inference only: never replay a completed tool or external effect.
       answerOnly = true; finalStep = true
       gaps.push(error.reason === "CONTEXT_LIMIT" && error.detail?.startsWith("LOCAL_")
         ? "Answered from shortened research notes, so some details may be missing"
-        : "The provider stopped after research; this answer may be incomplete")
+        : error.reason === "TIMEOUT" ? "The model ran out of time partway through, so this answer uses only the research finished before then"
+        : error.reason === "RATE_LIMITED" ? "The model's provider kept turning requests away (a rate or usage limit) partway through, so this answer uses only the research finished before then"
+        : "The model stopped replying partway through, so this answer uses only the research finished before then")
       if (step < budget.modelSteps && error.reason !== "RATE_LIMITED" && deadline - Date.now() > 1000) {
         requestStep = step + 1
         const recoveryRequest: Parameters<AgentModel>[0] = { contents: [{ role: "user", parts: [{ text: input.message.slice(0, 4000) },
@@ -339,7 +364,12 @@ export const runConversation = (input: {
         if (!["UNAVAILABLE", "TIMEOUT", "MALFORMED", "RATE_LIMITED", "CONTEXT_LIMIT"].includes(recovery.left.reason)) return yield* Effect.fail(recovery.left)
         yield* journal.record("VERIFICATION", { action: "ANSWER_RECOVERY_FAILED", reason: recovery.left.reason, detail: recovery.left.detail ?? null, httpStatus: recovery.left.httpStatus ?? null, step: requestStep })
       }
-      const lines = ["I couldn’t finish the full analysis within the available inference limits. These are partial findings from the work that completed:",
+      const why = error.reason === "RATE_LIMITED" ? "the model's provider kept turning requests away (a rate or usage limit)"
+        : error.reason === "TIMEOUT" ? "the model ran out of time"
+        : error.reason === "CONTEXT_LIMIT" ? "the research grew too large for the model to read in one go"
+        : error.reason === "MALFORMED" ? "the model's replies couldn't be read"
+        : "the model stopped answering (it was unavailable or refused the request)"
+      const lines = [`I couldn’t finish the full analysis because ${why}. These are partial findings from the work that completed:`,
         ...completedSummaries.slice(-8).map(item => `- ${item.effect === "record" ? "Saved working notes (unverified): " : item.effect === "propose" ? "Prepared for review (not executed): " : ""}${item.summary.slice(0, 500)}`),
         "The full conclusion is still missing. Completed work is saved; no failed tool or publication was automatically replayed."]
       yield* journal.record("VERIFICATION", { action: "PARTIAL_FINDINGS_RETURNED", step: requestStep, reason: error.reason })

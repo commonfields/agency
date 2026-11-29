@@ -54,8 +54,22 @@ const lockdown = (cwd: string, binary: string, env: NodeJS.ProcessEnv, abortCont
 
 const ModelRow = Schema.Struct({
   value: Schema.String, displayName: Schema.String,
+  resolvedModel: Schema.optional(Schema.String), description: Schema.optional(Schema.String),
   supportedEffortLevels: Schema.optional(Schema.Array(Schema.String)),
 })
+/**
+ * Claude Code's "default" row is an alias ("Default (recommended)"), not a
+ * model. It is named after the model it resolves to (another row with the same
+ * resolved model, else its description's "Opus 5.5 · ..." prefix), so replies
+ * and the picker show the real model. The id stays "default": saved choices
+ * keep working and follow Claude Code when its default changes.
+ */
+function aliasName(m: typeof ModelRow.Type, rows: ReadonlyArray<typeof ModelRow.Type>) {
+  if (m.value !== "default") return m.displayName
+  const same = m.resolvedModel ? rows.find(r => r !== m && r.resolvedModel === m.resolvedModel) : undefined
+  const described = m.description?.split(" · ")[0]?.trim()
+  return same?.displayName ?? (described && described.length <= 60 && /\d/.test(described) ? described : m.displayName)
+}
 /** The account's models as the SDK lists them, with the reasoning levels OpenRecord can pass on. */
 export function claudeModels(rows: unknown): HarnessModel[] {
   const decoded = Schema.decodeUnknownEither(Schema.Array(ModelRow))(rows)
@@ -65,7 +79,7 @@ export function claudeModels(rows: unknown): HarnessModel[] {
     if (seen.has(m.value) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.value)) return []
     seen.add(m.value)
     const efforts = [...new Set((m.supportedEffortLevels ?? []).filter(Schema.is(HarnessReasoningEffort)))].slice(0, 8)
-    return [{ id: m.value, name: m.displayName.slice(0, 200), ...(efforts.length ? { reasoningEfforts: efforts } : {}) }]
+    return [{ id: m.value, name: aliasName(m, decoded.right).slice(0, 200), ...(efforts.length ? { reasoningEfforts: efforts } : {}) }]
   })
 }
 

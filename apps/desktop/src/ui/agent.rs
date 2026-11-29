@@ -398,27 +398,9 @@ fn draft_card(s: &App, t: &Theme, p: &crate::api::Proposal) -> El {
 
 /// A helper session opened from the conversation, to review (`HelperPane`): its
 /// own card beside the panel, as an artifact opens, sliding in from the right.
-/// Read-only; "Open as main chat" is where to reply. Escape or the close button
-/// slides it away.
+/// Read-only; "Open as main chat" lives on the panel strip, beside widen. Escape
+/// or the close button slides it away.
 pub fn helper_pane(s: &App, t: &Theme, k: &Kit, id: &str, load: &Load<crate::api::Conversation>) -> El {
-    // The tab names the helper; this row only offers to carry on with it.
-    let head = row()
-        .w_full()
-        .h(40.0)
-        .px(16.0)
-        .center_y()
-        .child(el().grow(1.0))
-        .child(
-            label("Open as main chat", type_::XS_MEDIUM, t.muted_foreground)
-                .key("helper-main")
-                .role("button")
-                .px(8.0)
-                .py(4.0)
-                .radius(6.0)
-                .cursor(Cursor::Pointer)
-                .hover(t.hover_tint)
-                .on_press(|s: &mut App| s.helper_as_main()),
-        );
     let body = match load {
         Load::Ready(c) => {
             let statuses = task_statuses(&c.messages);
@@ -442,7 +424,6 @@ pub fn helper_pane(s: &App, t: &Theme, k: &Kit, id: &str, load: &Load<crate::api
         .fill(t.background)
         .role("complementary")
         .label("Helper session")
-        .child(head)
         .child(col().w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: true }))
 }
 
@@ -590,7 +571,9 @@ pub(crate) fn reply_body(s: &App, t: &Theme, k: &Kit, key: &str, text_: &str) ->
 
 /// Agent prose with Pierre syntax colouring (same stack as `@pierre/words` / highlights on web).
 fn words_markdown(md: &str, t: &Theme, k: &Kit) -> Markdown {
-    Markdown::new(md).style(prose(t, k)).highlighter(crate::ui::words::highlighter(k))
+    // A link in a reply opens its page beside the chat (the panel's browser),
+    // or its place in the app.
+    Markdown::new(md).style(prose(t, k)).highlighter(crate::ui::words::highlighter(k)).on_link_tx(|s: &mut App, url: &str, tx: &mut rune::Tx| s.open_source(url, tx))
 }
 
 /// A reply's prose, as Rune's chat sets it: 14 point Inter on a 22.4 line,
@@ -956,10 +939,9 @@ fn run_trace(s: &App, t: &Theme, k: &Kit, i: usize, activity: &[Activity], durat
     let at = (i, 0);
     let open = s.open_logs.contains(&at);
     let title = if ms > 0 { format!("Thought for {}", chat::elapsed(ms)) } else { "Thought".to_string() };
-    let line = el().pin(Some(11.5), Some(12.0), None, Some(12.0)).w(1.0).fill(t.border);
-    let mut rail = col().key(format!("trace-{i}-rail")).w_full().pt(2.0).pb(6.0).child(line);
+    let mut rail = col().key(format!("trace-{i}-rail")).w_full().pt(2.0).pb(6.0);
     for (j, a) in activity.iter().enumerate() {
-        rail = rail.child(step(t, a).key(format!("trace-{i}-step-{j}")));
+        rail = rail.child(step(t, a, j == 0, j + 1 == activity.len()).key(format!("trace-{i}-step-{j}")));
     }
     if activity.is_empty() {
         rail = rail.child(label("No steps were recorded for this reply.", type_::XS, t.muted_foreground));
@@ -1017,18 +999,125 @@ fn disclosure_with(t: &Theme, key: &str, title: &str, shown: El, open: bool, at:
 
 /// Thinking and working: a ring of eight grey dots with a light running round
 /// it, as Claude's desktop app draws it. Still when motion is reduced.
-fn thinking_glyph(t: &Theme, reduce: bool) -> El {
-    const DOTS: usize = 8;
-    const PERIOD: f64 = 0.96;
-    let mut ring = el().size(18.0, 18.0);
-    for i in 0..DOTS {
-        let a = i as f32 / DOTS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let (x, y) = (9.0 + 6.5 * a.cos() - 1.25, 9.0 + 6.5 * a.sin() - 1.25);
-        let dot = el().key(format!("thinking-dot-{i}")).pin(Some(x), Some(y), None, None).size(2.5, 2.5).radius(1.25).fill(t.muted_foreground);
-        // Each dot brightens a beat after the one before it, so the light travels clockwise.
-        ring = ring.child(if reduce { dot.opacity(0.6) } else { dot.looping(rune::LoopSpec::opacity(PERIOD, PERIOD * i as f64 / DOTS as f64, 0.25, 1.0)) });
+/// Status words with a slow light passing over them, left to right: each
+/// letter brightens a beat after the one before it, so a soft band travels
+/// across and starts again. Under Reduce Motion the words are plain.
+fn shimmer(t: &Theme, text: &str, reduce: bool) -> El {
+    let style = type_::SM_MEDIUM;
+    if reduce {
+        return label(text.to_string(), style, t.foreground.alpha(0.82));
     }
-    row().size(24.0, 24.0).center().a11y_hidden().child(ring)
+    // Letters with their trailing space, so spacing survives the split.
+    let mut parts: Vec<String> = Vec::new();
+    for ch in text.chars() {
+        match parts.last_mut() {
+            Some(last) if ch == ' ' => last.push(ch),
+            _ => parts.push(ch.to_string()),
+        }
+    }
+    const PERIOD: f64 = 2.4;
+    let step = 0.9 / parts.len().max(1) as f64;
+    let mut r = row().key(format!("shimmer-{text}")).center_y().role("text").label(text.to_string());
+    for (i, p) in parts.into_iter().enumerate() {
+        r = r.child(
+            label(p, style, t.foreground)
+                .key(format!("shimmer-{i}"))
+                .a11y_hidden()
+                .looping(rune::LoopSpec::opacity(PERIOD, i as f64 * step, 0.5, 1.0)),
+        );
+    }
+    r
+}
+
+/// A small deterministic hash: the same moves for the same moment, on every redraw.
+fn mix(n: u64) -> u64 {
+    let mut x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^ (x >> 29)
+}
+
+const GLYPH: f32 = 20.0;
+
+/// Thinking: two soft glass rings of light drifting round each other, with a
+/// faint lavender glow breathing behind them and a bright glint where they
+/// overlap. The rings move on the poll's beat and spring between, so the
+/// motion stays smooth without a redraw every frame.
+fn thinking_glyph(t: &Theme, ms: i64, reduce: bool) -> El {
+    const RING: f32 = 11.0;
+    let secs = if reduce { 0.0 } else { ms as f32 / 1000.0 };
+    let c = GLYPH / 2.0;
+    // Light rings on dark; on a light page the same shapes in ink.
+    let (light, glow) = if t.dark { (rune::Color::WHITE, crate::theme::hex("#b9a8ff")) } else { (t.foreground, crate::theme::hex("#7d6bd6")) };
+    // Each ring circles the centre on its own slow orbit, half a turn apart.
+    let orbit = |phase: f32, speed: f32, r: f32| {
+        let a = secs * speed + phase;
+        (c + r * a.cos() - RING / 2.0, c + r * (a * 0.9).sin() - RING / 2.0)
+    };
+    let ring = |key: &str, (x, y): (f32, f32), alpha: f32| {
+        el().key(key.to_string())
+            .pin(Some(x), Some(y), None, None)
+            .size(RING, RING)
+            .radius(RING / 2.0)
+            .fill(light.alpha(alpha * 0.16))
+            .border(1.0, light.alpha(alpha * 0.7))
+            .motion(rune::Spring::new(0.4, 0.0))
+    };
+    let a = orbit(0.0, 1.7, 2.6);
+    let b = orbit(std::f32::consts::PI, 1.7, 2.6);
+    let glint = ((a.0 + b.0) / 2.0 + RING / 2.0 - 1.5, (a.1 + b.1) / 2.0 + RING / 2.0 - 1.5);
+    let halo = el().key("think-halo").pin(Some(0.0), Some(0.0), None, None).size(GLYPH, GLYPH).radius(GLYPH / 2.0).fill(glow.alpha(if t.dark { 0.16 } else { 0.12 }));
+    let halo = if reduce { halo } else { halo.looping(rune::LoopSpec::opacity(2.6, 0.0, 0.35, 1.0)) };
+    let spark = el().key("think-glint").pin(Some(glint.0), Some(glint.1), None, None).size(3.0, 3.0).radius(1.5).fill(light.alpha(0.95)).motion(rune::Spring::new(0.4, 0.0));
+    let spark = if reduce { spark } else { spark.looping(rune::LoopSpec::opacity(1.4, 0.3, 0.4, 1.0)) };
+    let orb = el().key("think-orb").size(GLYPH, GLYPH)
+        .child(halo)
+        .child(ring("think-ring-a", a, 1.0))
+        .child(ring("think-ring-b", b, 0.75))
+        .child(spark);
+    row().size(GLYPH, GLYPH).center().a11y_hidden().child(orb)
+}
+
+/// Working: a neuron firing. Six spokes of different lengths reach out from a
+/// centre to violet and blue nodes; each spoke stretches and eases back on its
+/// own rhythm, the nodes pulse in turn, and the whole cell slowly turns.
+fn working_glyph(t: &Theme, ms: i64, reduce: bool) -> El {
+    const SPOKES: usize = 6;
+    let c = GLYPH / 2.0;
+    let secs = if reduce { 0.0 } else { ms as f32 / 1000.0 };
+    let tones: [&str; 4] = if t.dark { ["#a594f9", "#7c8cf8", "#8f7ff0", "#6f9bff"] } else { ["#4a2fb0", "#3b4fd8", "#2f1e7a", "#3d6ef0"] };
+    let wire = t.foreground.alpha(if t.dark { 0.42 } else { 0.55 });
+    let mut cell = el().key("work-cell").size(GLYPH, GLYPH).rotate(secs * 0.55).rotate_motion(rune::Spring::new(0.3, 0.0));
+    for i in 0..SPOKES {
+        let r = mix(i as u64 + 17);
+        // A fixed spread of angles, each nudged, as in a drawn neuron.
+        let angle = i as f32 / SPOKES as f32 * std::f32::consts::TAU + ((r % 100) as f32 / 100.0 - 0.5) * 0.5;
+        let base = 5.6 + ((r >> 8) % 100) as f32 / 100.0 * 2.6;
+        let speed = 1.6 + ((r >> 16) % 100) as f32 / 100.0 * 1.8;
+        let len = base * (1.0 + 0.22 * (secs * speed + i as f32).sin());
+        let node = if i % 2 == 0 { 2.8 } else { 2.3 };
+        let tone = crate::theme::hex(tones[i % tones.len()]);
+        // The spoke lies along +x inside a square turned to its angle.
+        let arm = el()
+            .key(format!("work-arm-{i}"))
+            .pin(Some(0.0), Some(0.0), None, None)
+            .size(GLYPH, GLYPH)
+            .rotate(angle)
+            .child(el().key(format!("work-wire-{i}")).pin(Some(c), Some(c - 0.4), None, None).size(len, 0.8).fill(wire).motion(rune::Spring::new(0.24, 0.0)))
+            .child({
+                let dot = el()
+                    .key(format!("work-node-{i}"))
+                    .pin(Some(c + len - node / 2.0), Some(c - node / 2.0), None, None)
+                    .size(node, node)
+                    .radius(node / 2.0)
+                    .fill(tone)
+                    .motion(rune::Spring::new(0.24, 0.0));
+                if reduce { dot } else { dot.looping(rune::LoopSpec::opacity(1.3, i as f64 * 0.12, 0.45, 1.0)) }
+            });
+        cell = cell.child(arm);
+    }
+    cell = cell.child(el().key("work-hub").pin(Some(c - 1.3), Some(c - 1.3), None, None).size(2.6, 2.6).radius(1.3).fill(t.foreground.alpha(0.8)));
+    row().size(GLYPH, GLYPH).center().a11y_hidden().child(cell)
 }
 
 /// A finished thought's mark, as Claude Code sets one: a quiet "∴".
@@ -1037,22 +1126,65 @@ fn thought_mark(t: &Theme) -> El {
 }
 
 /// One line on the rail: a node and its text. Tool steps sit in a small round
-/// node; reasoning is a lighter aside with its glyph.
-fn log_row(t: &Theme, node: El, body: El, boxed: bool, wrap: bool) -> El {
+/// node; reasoning is a lighter aside with its glyph. The rail runs between
+/// nodes in short pieces that stop 4 points short of each icon, so no line
+/// touches one.
+fn log_row(t: &Theme, node: El, body: El, boxed: bool, wrap: bool, first: bool, last: bool) -> El {
     let mut n = row().size(24.0, 24.0).center().child(node);
     if boxed {
         n = shadows(n.radius(12.0).fill(t.background), &t.control_shadow);
     }
-    let r = row().w_full().min_h(28.0).py(2.0).gap(8.0).child(n).child(col().grow(1.0).min_w(0.0).child(body));
+    // The icon spans 8 to 20 points down the row (a 12-point glyph centred in
+    // a 24-point node under 2 points of padding).
+    let wire = |key: &str, top: f32, bottom: Option<f32>, h: Option<f32>| {
+        let w = el().key(key.to_string()).pin(Some(11.5), Some(top), None, bottom).w(1.0).fill(t.border);
+        match h { Some(h) => w.h(h), None => w }
+    };
+    let mut r = row().w_full().min_h(28.0).py(2.0).gap(8.0);
+    if !first {
+        r = r.child(wire("rail-in", 0.0, None, Some(4.0)));
+    }
+    if !last {
+        r = r.child(wire("rail-out", 24.0, Some(0.0), None));
+    }
+    let r = r.child(n).child(col().grow(1.0).min_w(0.0).child(body));
     if wrap { r.items_start() } else { r.center_y() }
 }
 
-fn step(t: &Theme, a: &Activity) -> El {
+/// A step's icon colour, from the same calm palette as the resources: web
+/// pages blue, site and analytics checks teal, goals amber, research and
+/// helpers violet, drafts and changes rose, facts and checks green.
+fn step_tone(t: &Theme, icon: &'static rune::Icon) -> rune::Color {
+    let is = |other: &'static rune::Icon| std::ptr::eq(icon, other);
+    let tone = |i: usize| t.chart.tone(i);
+    if is(&icons::GLOBE) || is(&icons::SEARCH) || is(&icons::FILE_TEXT) {
+        tone(0)
+    } else if is(&icons::GAUGE) || is(&icons::NETWORK) || is(&icons::CHART_LINE) || is(&icons::CHART_COLUMN) {
+        tone(1)
+    } else if is(&icons::TARGET) || is(&icons::BRIEFCASE) || is(&icons::CALENDAR_CLOCK) {
+        tone(2)
+    } else if is(&icons::TELESCOPE) || is(&icons::RADAR) || is(&icons::USERS) || is(&icons::SPARKLES) || is(&icons::MESSAGE_CIRCLE_QUESTION) {
+        tone(3)
+    } else if is(&icons::GIT_COMPARE) || is(&icons::PEN_LINE) {
+        tone(4)
+    } else if is(&icons::LIST_CHECKS) || is(&icons::BOOK_CHECK) || is(&icons::FILE_CHECK) {
+        tone(5)
+    } else {
+        t.muted_foreground.alpha(0.88)
+    }
+}
+
+fn step(t: &Theme, a: &Activity, first: bool, last: bool) -> El {
     match a {
-        Activity::Thought { text: x, .. } => log_row(t, thought_mark(t), label(x.clone(), type_::SM.italic(), t.muted_foreground.alpha(0.8)).wrap().max_lines(4).pt(2.0), false, true),
+        Activity::Thought { text: x, .. } => log_row(t, thought_mark(t), label(x.clone(), type_::SM.italic(), t.muted_foreground.alpha(0.8)).wrap().max_lines(4).pt(2.0), false, true, first, last),
         Activity::Tool { tool, text: x, failed } => {
-            let icon = if *failed { ico(&icons::X, 14.0, t.wrong) } else { ico(chat::tool_icon(tool), 14.0, t.foreground.alpha(0.7)) };
-            log_row(t, icon, label(x.clone(), type_::SM, if *failed { t.wrong.alpha(0.8) } else { t.foreground.alpha(0.8) }).truncate(), true, false)
+            let icon = if *failed {
+                ico(&icons::X, 12.0, t.wrong)
+            } else {
+                let glyph = chat::step_icon(tool, x);
+                ico(glyph, 12.0, step_tone(t, glyph))
+            };
+            log_row(t, icon, label(x.clone(), type_::SM, if *failed { t.wrong.alpha(0.8) } else { t.foreground.alpha(0.8) }).truncate(), false, false, first, last)
         }
     }
 }
@@ -1087,7 +1219,10 @@ fn words_working_status(s: &App, t: &Theme, k: &Kit, column: f32) -> Option<El> 
 /// of Rune's collapsibles.
 fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool) -> El {
     let reduce = s.prefs.reduce_motion;
-    let working = p.phase != chat::Phase::Thinking || p.trace.iter().any(|a| matches!(a, Activity::Tool { .. }));
+    // What it is doing now: thinking between tools reads as thinking, a tool
+    // under way as working, so the headline never says one and the line under
+    // it the other.
+    let working = p.phase != chat::Phase::Thinking;
     let head = if stopping { "Stopping" } else if working { "Working" } else { "Thinking" };
     let tool = match (p.phase, &p.current_tool) {
         (chat::Phase::Working, Some(tool)) => Some(tool.clone()),
@@ -1097,14 +1232,14 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
     if !p.trace.is_empty() {
         let at = (usize::MAX, 0);
         let n = p.trace.len();
-        let line = el().pin(Some(11.5), Some(12.0), None, Some(12.0)).w(1.0).fill(t.border);
-        let mut rail = col().key("live-steps").w_full().pt(2.0).pb(4.0).child(line);
+        let mut rail = col().key("live-steps").w_full().pt(2.0).pb(4.0);
         for (i, a) in p.trace.iter().enumerate() {
-            rail = rail.child(step(t, a).key(format!("live-step-{i}")));
+            rail = rail.child(step(t, a, i == 0, i + 1 == n).key(format!("live-step-{i}")));
         }
         // The count rolls as each step lands, like the timer.
         let title = format!("{n} {} so far", if n == 1 { "step" } else { "steps" });
         let shown = row()
+            .key("live-steps-shown")
             .gap(4.0)
             .center_y()
             .child(rune_kit::RollingText::new("live-steps-count", n.to_string()).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k))
@@ -1113,13 +1248,13 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
     }
     let headline = row()
         .key("live-head")
-        .h(28.0)
+        .h(24.0)
         .gap(6.0)
         .center_y()
-        .child(thinking_glyph(t, reduce))
-        // Plain words at reading size, as Claude's desktop app says it; the
-        // time taken stays in the status's spoken label.
-        .child(label(match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, type_::BASE, t.foreground.alpha(0.82)))
+        .child(if head == "Thinking" { thinking_glyph(t, ms, reduce) } else { working_glyph(t, ms, reduce) })
+        // Plain words at the chat's own size; the time taken stays in the
+        // status's spoken label.
+        .child(shimmer(t, match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, reduce))
         // The time taken, its digits rolling as it counts.
         .child(rune_kit::RollingText::new("live-elapsed", chat::elapsed(ms)).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k));
     // Which model is working on it, as sent.
@@ -1145,12 +1280,12 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
         .key(format!("live-now:{}", now_text))
         .w_full()
         .min_h(22.0)
-        .pl(30.0)
+        .pl(26.0)
         .gap(8.0)
         .center_y()
         .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity()));
     if let Some(tool) = &tool {
-        now = now.child(ico(chat::tool_icon(tool), 13.0, t.muted_foreground));
+        now = now.child(ico(chat::step_icon(tool, &now_text), 12.0, t.muted_foreground.alpha(0.88)));
     }
     now = now.child(label(now_text, if tool.is_some() { type_::SM_13 } else { type_::SM_13.italic() }, t.muted_foreground).truncate().grow(1.0).min_w(0.0));
     if show_now {
@@ -1200,6 +1335,27 @@ fn helper_banner(t: &Theme, info: &chat::SessionInfo, parent: String) -> El {
 
 // ---- What a reply points to -------------------------------------------------
 
+/// A source's icon and colour by what it is, so a list of them reads at a
+/// glance: web pages blue, approved facts green, goals and opportunities
+/// amber, issues rose, analytics teal, questions and drafts violet. Colours
+/// are the analytics palette's calm tones; unknown kinds stay grey.
+pub(crate) fn source_mark(t: &Theme, kind: &str, web: bool) -> (&'static rune::Icon, Option<rune::Color>) {
+    let tone = |i: usize| Some(t.chart.tone(i));
+    match kind {
+        "web" => (&icons::GLOBE, tone(0)),
+        "fact" | "representation" => (&icons::BOOK_CHECK, tone(5)),
+        "growth_goal" | "growth_opportunity" | "discovery_scope" => (&icons::TARGET, tone(2)),
+        "issue" => (&icons::CIRCLE_ALERT, tone(4)),
+        "acquisition" | "search_console" | "ad_account" | "revenue" => (&icons::CHART_LINE, tone(1)),
+        "question" => (&icons::MESSAGE_CIRCLE_QUESTION, tone(3)),
+        "proposal" => (&icons::FILE_CHECK, tone(3)),
+        "local_profile" => (&icons::BUILDING, tone(1)),
+        "artifact" | "record" | "observation" => (&icons::FILE_TEXT, tone(0)),
+        _ if web => (&icons::GLOBE, tone(0)),
+        _ => (&icons::FILE_TEXT, None),
+    }
+}
+
 fn resources(s: &App, t: &Theme, i: usize, m: &Message) -> El {
     let open = s.open_sources.contains(&i);
     let toggle = label(format!("Resources ({})", m.citations.len()), type_::XS_MEDIUM, t.muted_foreground)
@@ -1218,17 +1374,22 @@ fn resources(s: &App, t: &Theme, i: usize, m: &Message) -> El {
     let mut c = col().w_full().pt(2.0).gap(8.0).child(toggle);
     if open {
         let mut chips = row().gap(8.0).flex_wrap();
-        for (j, cit) in m.citations.iter().enumerate() {
+        // A helper's reply (keyed from 100,000 in its own pane) lists them all:
+        // the resources tab reads the main chat.
+        let helper = i >= 100_000;
+        let shown_n = if helper { usize::MAX } else { 7 };
+        for (j, cit) in m.citations.iter().take(shown_n).enumerate() {
             let url = cit.url().map(str::to_string);
             let name = if cit.text.is_empty() { url.clone().unwrap_or_else(|| "Open source".into()) } else { cit.text.clone() };
             // The chat box's shape at a smaller size: a pill on the card
             // colour with a hairline border, its icon in a round frame.
+            let (glyph, tone) = source_mark(t, &cit.kind, url.is_some());
             let icon = row()
                 .size(20.0, 20.0)
                 .radius(10.0)
                 .center()
-                .fill(t.accent)
-                .child(ico(if url.is_some() { &icons::GLOBE } else { &icons::FILE_TEXT }, 11.0, t.muted_foreground).group_color(t.foreground));
+                .fill(tone.map_or(t.accent, |c| c.alpha(if t.dark { 0.2 } else { 0.13 })))
+                .child(ico(glyph, 11.0, tone.unwrap_or(t.muted_foreground)));
             let mut chip = row()
                 .key(format!("source-{i}-{j}"))
                 .h(28.0)
@@ -1247,10 +1408,31 @@ fn resources(s: &App, t: &Theme, i: usize, m: &Message) -> El {
                 .child(label(name, type_::XS, t.muted_foreground).group_color(t.foreground).truncate());
             if let Some(u) = url {
                 chip = chip.role("link").help(u.clone()).cursor(Cursor::Pointer).on_press_tx(move |s: &mut App, tx| {
-                    s.open_link(&u, tx);
+                    s.open_source(&u, tx);
                 });
             }
             chips = chips.child(chip_in(chip, j));
+        }
+        // Past seven, the rest are one press away, as a list beside the chat.
+        if m.citations.len() > shown_n {
+            let all = row()
+                .key(format!("sources-all-{i}"))
+                .h(28.0)
+                .px(12.0)
+                .gap(6.0)
+                .center_y()
+                .radius(14.0)
+                .border(1.0, t.border)
+                .fill(t.card)
+                .hover(t.accent.alpha(0.5))
+                .role("button")
+                .label("View all resources")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .on_press(move |s: &mut App| s.open_sources(i))
+                .child(label(format!("View all {}", m.citations.len()), type_::XS_MEDIUM, t.foreground))
+                .child(ico(&icons::PANEL_RIGHT, 12.0, t.muted_foreground));
+            chips = chips.child(chip_in(all, shown_n));
         }
         c = c.child(chips);
     }
@@ -1534,17 +1716,19 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
         crate::ui::widgets::highlight(t, b, hovered, chosen)
     };
     let mut actions = row().gap(4.0).center_y().self_end();
-    if working {
-        if has_text {
-            let can = !blocked;
-            actions = actions.child(
-                circle("queue", "Queue message", "Queue it. It sends when the agent finishes.", t.accent)
-                    .disabled(!can)
-                    .opacity(if can { 1.0 } else { 0.5 })
-                    .on_press_tx(move |s: &mut App, tx| s.send_from(slot, tx))
-                    .child(ico(&icons::ARROW_UP, 16.0, t.foreground)),
-            );
-        }
+    if working && has_text {
+        // One control while the agent works: with a follow-up typed, stop
+        // becomes send; once it is sent (the box empties) it is stop again.
+        let can = !blocked;
+        actions = actions.child(
+            circle("stop", "Send follow-up", "Send the follow-up. It goes to the agent when this step finishes.", action_fill)
+                .disabled(!can)
+                .opacity(if can { 1.0 } else { 0.5 })
+                .hover(action_hover)
+                .on_press_tx(move |s: &mut App, tx| s.send_from(slot, tx))
+                .child(ico(&icons::CORNER_DOWN_LEFT, 15.0, action_ink)),
+        );
+    } else if working {
         let stopping = matches!(s.turn, Turn::Working { stopping: true, .. });
         actions = actions.child(
             circle("stop", "Stop the agent", "Stop the agent", action_fill)
@@ -2059,7 +2243,9 @@ fn hover_key(key: String) -> impl Fn(&mut App, bool, &mut rune::Tx) + 'static {
 /// then each model with its logo and the connection it runs on.
 pub fn model_menu(s: &App, t: &Theme) -> El {
     let options = s.catalog.ready().cloned().unwrap_or_default();
-    let chosen = s.chosen_model().map(|o| o.value.clone());
+    // Opened from Settings, it picks the model helpers run on instead.
+    let helper = s.menu == Some(crate::state::Menu::HelperModel);
+    let chosen = if helper { s.prefs.helper_model.clone() } else { s.chosen_model().map(|o| o.value.clone()) };
     let mut providers: Vec<String> = Vec::new();
     for o in &options {
         if !providers.contains(&o.provider) {
@@ -2137,8 +2323,42 @@ pub fn model_menu(s: &App, t: &Theme) -> El {
         .iter()
         .filter(|o| searching || filter.as_deref().is_none_or(|f| f == o.provider))
         .filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query) || o.instance.as_deref().is_some_and(|i| i.to_lowercase().contains(&query)))
+        .filter(|o| chosen.as_deref() == Some(o.value.as_str()) || !crate::chat::is_alias_twin(o, &options))
         .collect();
     let mut list = col().w_full().gap(1.0).focus_group().role("listbox").label("Models");
+    if helper && query.is_empty() {
+        // The two choices that are not one model.
+        for (value, name, note) in [(None, "Let the agent choose", "It picks a model for each helper"), (Some("chat"), "Same as the chat", "Helpers use the chat's own model")] {
+            let on = chosen.as_deref() == value;
+            let key = format!("helper-choice:{}", value.unwrap_or("agent"));
+            let mut r = row()
+                .key(key.clone())
+                .w_full()
+                .px(8.0)
+                .py(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(6.0)
+                .role("option")
+                .label(name)
+                .checked(on)
+                .focusable(true)
+                .focus_highlight(t.accent)
+                .cursor(Cursor::Pointer)
+                .on_hover_change(hover_key(key.clone()))
+                .on_press(move |s: &mut App| {
+                    s.set_pref(|p| p.helper_model = value.map(str::to_string));
+                    s.menu = None;
+                })
+                .child(row().size(16.0, 16.0).center().child(ico(&icons::USERS, 14.0, t.muted_foreground)))
+                .child(col().grow(1.0).min_w(0.0).child(label(name, type_::SM, t.foreground).truncate()).child(label(note, type_::XS, t.muted_foreground).truncate()));
+            if on {
+                r = r.child(ico(&icons::CHECK, 16.0, secondary(t)));
+            }
+            let hovered = s.row_hover.as_deref() == Some(key.as_str());
+            list = list.child(crate::ui::widgets::highlight(t, r, hovered, on));
+        }
+    }
     for o in &visible {
         let on = chosen.as_deref() == Some(o.value.as_str());
         let value = o.value.clone();
@@ -2158,7 +2378,15 @@ pub fn model_menu(s: &App, t: &Theme) -> El {
             .focus_highlight(t.accent)
             .cursor(Cursor::Pointer)
             .on_hover_change(hover_key(format!("model:{}", o.value)))
-            .on_press(move |s: &mut App| s.choose_agent_model(value.clone()))
+            .on_press(move |s: &mut App| {
+                if helper {
+                    let v = value.clone();
+                    s.set_pref(|p| p.helper_model = Some(v));
+                    s.menu = None;
+                } else {
+                    s.choose_agent_model(value.clone());
+                }
+            })
             .child(brands::mark(t, &o.brand, 16.0))
             // The web's row: the model's name, and the computer it runs on under it.
             .child(
@@ -2201,10 +2429,14 @@ pub fn model_menu(s: &App, t: &Theme) -> El {
     if let Some(st) = status {
         m = m.child(label(st, type_::XS, t.muted_foreground).px(8.0).py(12.0).wrap());
     }
-    if s.model_unavailable() {
+    if helper {
+    } else if s.model_unavailable() {
         m = m.child(label("No model is available right now. Connect one under Manage.", type_::XS, t.wrong).px(8.0).py(8.0).wrap());
     } else if let Some(note) = stand_in_note(s) {
         m = m.child(label(note, type_::XS, t.muted_foreground).px(8.0).py(8.0).wrap());
+    }
+    if helper {
+        return m.role("dialog").label("Choose the helpers' model").anchored("settings-helper-model".to_string(), Side::Bottom, Align::End, 6.0).modal(true, |s: &mut App| s.menu = None);
     }
     m.child(el().w_full().h(1.0).mt(6.0).mb(4.0).fill(t.border))
         .child(manage)

@@ -26,6 +26,28 @@ export const cursorSdk = () => (loaded ??= import("@cursor/sdk"))
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/
 
+type Param = { id: string; value: string }
+/**
+ * Each model's default variant, as the catalog lists it. A run must send these
+ * parameters: given only an id, the SDK picks settings of its own (Composer in
+ * fast mode), and a plan that includes the model only "with fixed settings"
+ * (Cursor Plus) refuses the run as "Model unavailable on Plus".
+ */
+const defaults = new Map<string, Param[]>()
+export function defaultParams(rows: unknown): Map<string, Param[]> {
+  const out = new Map<string, Param[]>()
+  if (!Array.isArray(rows)) return out
+  for (const row of rows) {
+    const m = (row ?? {}) as { id?: unknown; variants?: unknown }
+    if (typeof m.id !== "string" || !Array.isArray(m.variants)) continue
+    const v = (m.variants as Array<{ isDefault?: unknown; params?: unknown }>).find(v => v?.isDefault === true) ?? m.variants[0] as { params?: unknown } | undefined
+    const params = Array.isArray(v?.params) ? (v.params as Array<{ id?: unknown; value?: unknown }>).flatMap(p => typeof p?.id === "string" && typeof p?.value === "string" ? [{ id: p.id, value: p.value }] : []) : []
+    if (params.length) out.set(m.id, params)
+  }
+  return out
+}
+const remember = (rows: unknown) => { for (const [id, p] of defaultParams(rows)) defaults.set(id, p) }
+
 /** The account's models as `Cursor.models.list()` returns them. */
 export function cursorModels(rows: unknown): HarnessModel[] {
   if (!Array.isArray(rows)) return []
@@ -58,6 +80,7 @@ export async function cursorCatalog(signal: AbortSignal): Promise<CursorCatalog>
   const status = keyed ? null : await bounded(Cursor.auth.status())
   if (status && status.status !== "logged-in") return { signedIn: false }
   const [models, me] = await Promise.all([bounded(Cursor.models.list()), bounded(Cursor.me()).catch(() => null)])
+  remember(models)
   const label = status?.status === "logged-in" && status.email ? status.email : me?.apiKeyName ?? null
   return { signedIn: true, accountLabel: label, models: cursorModels(models) }
 }
@@ -67,15 +90,19 @@ const MAX_STEP_OUTPUT = 512000
 
 /** One warm Cursor agent for a turn. `system` is fixed for the agent; each step is one message. */
 export async function cursorSdkProcess(opts: {
-  cwd: string; model: string; system: string; startSignal: AbortSignal; onClose: () => void
+  cwd: string; model: string; startSignal: AbortSignal; onClose: () => void
 }): Promise<WarmProcess> {
   opts.startSignal.throwIfAborted()
   let agent: SDKAgent
   try {
-    const { Agent, emptyFs } = await cursorSdk()
+    const { Agent, Cursor, emptyFs } = await cursorSdk()
+    if (!defaults.has(opts.model)) remember(await Cursor.models.list().catch(() => []))
+    const params = defaults.get(opts.model)
     agent = await Agent.create({
-      model: { id: opts.model },
-      systemPrompt: opts.system,
+      model: { id: opts.model, ...(params ? { params } : {}) },
+      // No systemPrompt: Cursor refuses custom system prompts unless support
+      // enables them for the account. OpenRecord's instructions open the
+      // first message instead (adapters.ts), and the warm agent keeps them.
       tools: [],
       mcpServers: {},
       local: { cwd: opts.cwd, fs: emptyFs(), reportedWorkspacePath: "/", settingSources: [] },
@@ -116,7 +143,10 @@ export async function cursorSdkProcess(opts: {
         }
         if (stopped) throw stopped
         const result = await run.wait()
-        if (result.status !== "finished") throw new BridgeFailure(failureReason(JSON.stringify(result.error ?? result.status)))
+        if (result.status !== "finished") {
+          const said = JSON.stringify(result.error ?? result.status)
+          throw new BridgeFailure(failureReason(said), { operation: "run", category: "PROVIDER_ERROR", message: said.slice(0, 400) })
+        }
         return result.result ?? answer
       } catch (error) {
         close()

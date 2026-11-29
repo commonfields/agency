@@ -109,6 +109,11 @@ pub struct Prefs {
     /// What Home shows behind the composer while idle, dithered (`backdrop`).
     #[serde(default)]
     pub home_background: crate::backdrop::HomeBackground,
+    /// The model helpers run on: None lets the agent choose, "chat" uses the
+    /// chat's own model, otherwise a model picker value ("hosted" or
+    /// "instanceId:model").
+    #[serde(default)]
+    pub helper_model: Option<String>,
 }
 
 fn default_words_webview() -> bool {
@@ -154,6 +159,7 @@ impl Default for Prefs {
             chat_groups_list_expanded: Vec::new(),
             words_webview: default_words_webview(),
             home_background: Default::default(),
+            helper_model: None,
         }
     }
 }

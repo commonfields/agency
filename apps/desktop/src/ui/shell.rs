@@ -630,7 +630,9 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
     let chat = c.clone();
     let title = c.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "New chat".into());
     let when = format::relative(c.updated_at.as_deref(), now);
-    let sub = if c.working {
+    // The open chat's own turn counts at once, before the server has taken it.
+    let working = c.working || (active && matches!(s.turn, crate::state::Turn::Working { .. }));
+    let sub = if working {
         row().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.working)).child(label("Working", type_::XS2.lh(16.0), t.working))
     } else if grouped {
         label(when, type_::XS2.lh(16.0), t.muted_foreground).truncate()
@@ -1108,6 +1110,8 @@ pub fn menus(s: &App, t: &Theme) -> Option<El> {
     let side = if s.sidebar_full() { Side::Bottom } else { Side::Right };
     match s.menu? {
         Menu::Model => Some(crate::ui::agent::model_menu(s, t)),
+        // Drawn over Settings, which opened it (`ui::view`).
+        Menu::HelperModel => None,
         Menu::Reasoning => Some(crate::ui::agent::reasoning_menu(s, t)),
         Menu::ChatFilter => Some(chat_filter_menu(s, t)),
         Menu::IssueModel | Menu::IssueFact | Menu::IssueSort => crate::ui::issues::menu(s, t, s.menu?),

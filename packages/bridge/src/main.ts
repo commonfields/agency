@@ -245,8 +245,16 @@ async function run(config: Config, releaseLock?: () => Promise<void>) {
             } catch (e) {
               const reason = e instanceof BridgeFailure ? e.reason : "UNAVAILABLE"
               result = { lease: job.lease, kind: "failed", reason }
-              if (reason === "RATE_LIMITED") limits.hit(job.localId)
-              if (reason === "RATE_LIMITED" || reason === "UNAUTHENTICATED")
+              // What the provider said stays on this computer, in the bridge's log.
+              const said = e instanceof BridgeFailure ? e.diagnostic?.message : undefined
+              log(`${job.driver} run failed (${reason})${said ? `: ${said}` : ""}`)
+              // OpenCode and CLIProxyAPI reach many providers, and a free
+              // model's burst cap is that model's, not the connection's: only
+              // the call fails. A subscription (Claude Code, Codex, Cursor)
+              // has one limit for every model, so the connection is held.
+              const oneLimit = job.driver !== "opencode" && job.driver !== "cliproxy"
+              if (reason === "RATE_LIMITED" && oneLimit) limits.hit(job.localId)
+              if ((reason === "RATE_LIMITED" && oneLimit) || reason === "UNAUTHENTICATED")
                 reports = reports.map((report) =>
                   report.localId === job.localId
                     ? {

@@ -38,7 +38,7 @@ pub fn view(s: &App, t: &Theme) -> El {
     // panel would end rather than where it was. The picture holds its size,
     // centred from the top as the page centres its text, on the page's own colour.
     let shot = s.page_shot.as_ref().filter(|shot| shot.phase != ShotPhase::Asked && shot.artifact == p.id);
-    let color = s.front_artifact().and_then(|a| a.loaded.ready()).map(|a| crate::native_preview::page_color(&a.preview_html)).map(|(r, g, b)| crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}")));
+    let color = s.front_artifact().and_then(|a| a.loaded.ready()).map(|a| crate::native_preview::page_color(&a.page())).map(|(r, g, b)| crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}")));
     // Both sides set: with only one, the picture's aspect ratio sized it, and
     // the slot beside it showed the window.
     let mut cover = el().key("artifact-shot").w_full().h_full().min_h(0.0);

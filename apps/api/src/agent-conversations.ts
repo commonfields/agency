@@ -4,7 +4,7 @@ import { Cause, Data, Effect, Schema } from "effect"
 import { agentWorkflow, DEFAULT_RUN_BUDGET, handleAgentMessage, type AgentHistory, type RunBudget } from "./agent.js"
 import { finishRun, settleRuns, startRun, type RunJournal, type RunOutcome } from "./agent-run.js"
 import type { HarnessSelection } from "@openrecord/contracts"
-import { HarnessReasoningEffort, type AgentAttachment, type AgentResponseStyle } from "@openrecord/contracts"
+import { HarnessReasoningEffort, type AgentAttachment, type AgentMessageRequest, type AgentResponseStyle } from "@openrecord/contracts"
 import { AgentModelError } from "./agent-model.js"
 import { ArtifactRefSchema } from "./artifacts.js"
 import { markResumed, savePause } from "./agent-pause.js"
@@ -136,7 +136,8 @@ export type ConversationSummary = {
 export const listConversations = (scope: { readonly accountId: string; readonly userId: string }, archived = false) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const rows = yield* sql`SELECT c.id, c.business_id, b.name, (rp.business_id IS NOT NULL) AS is_client, c.updated_at, c.last_reply->>'title' AS generated_title, c.last_reply ? 'title' AS has_title_metadata,
-      c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now()) AS working, c.user_archived_at,
+      c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now() OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
+        AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now()))) AS working, c.user_archived_at,
       jsonb_array_length(c.messages) AS message_count,
       (SELECT m->>'text' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i) WHERE m->>'role' = 'user' ORDER BY i LIMIT 1) AS first_message,
       (SELECT m->'inference'->>'provider' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i)
@@ -226,6 +227,8 @@ export interface TurnContext {
   readonly style?: AgentResponseStyle | undefined
   /** What the client draws beyond Markdown (`AgentMessageRequest.surfaces`). */
   readonly surfaces?: ReadonlyArray<"ui"> | undefined
+  /** The model helpers run on, from the person's settings (`AgentMessageRequest.helpers`). */
+  readonly helpers?: AgentMessageRequest["helpers"]
   /** The turn may pause for the owner's decision on cards it saves (top-level chats only). */
   readonly pausable?: boolean
   /** A paused turn's own model conversation, ending with the decisions, to continue from. */
@@ -268,6 +271,7 @@ export const TURN_LIMIT_MS = 540000
 export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof handleAgentMessage>>>(scope: ConversationScope, body: {
   readonly message: string; readonly requestId: string; readonly conversationId?: string | undefined; readonly revision: number; readonly selection?: HarnessSelection | undefined
   readonly style?: AgentResponseStyle | undefined
+  readonly helpers?: AgentMessageRequest["helpers"]
   readonly surfaces?: ReadonlyArray<"ui"> | undefined
   readonly attachments?: ReadonlyArray<AgentAttachment> | undefined
   readonly viewing?: { readonly artifacts: ReadonlyArray<string> } | undefined
@@ -339,7 +343,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
     const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withViewing(withAttachments(body.message, body.attachments), body.viewing), history, body.selection, assertActive, journal,
       { conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
         // The operator's first turn in a top-level chat also asks for a topic title.
-        generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces,
+        generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces, helpers: body.helpers,
         // Only a top-level chat pauses: a helper's turn answers the session that started it.
         pausable: conversation.depth === 0, resume: body.resume?.contents })
     const run = { id: runId, status: "COMPLETED" as const, outcome: reply.outcome ?? "ANSWERED", gaps: reply.gaps ?? [] }

@@ -140,14 +140,19 @@ const report = (task: TaskRow, deliver: boolean) => Effect.gen(function*() {
 
 // --- tools ---------------------------------------------------------------
 
-const pickSelection = (scope: BusinessScope, turn: TurnContext, model: typeof DelegateTaskInput.Type["model"]) => Effect.gen(function*() {
+const pickSelection = (scope: BusinessScope, turn: TurnContext, asked: typeof DelegateTaskInput.Type["model"]) => Effect.gen(function*() {
+  // The person's setting for helpers decides over the model the agent asked for.
+  const setting = turn.helpers
+  if (setting === "chat") return { ok: true as const, selection: turn.selection }
+  const model = setting ?? asked
   if (model === undefined) return { ok: true as const, selection: turn.selection }
   if (model === "hosted") {
     const hosted = yield* configuredAgentModel.pipe(Effect.either)
     return hosted._tag === "Right" ? { ok: true as const, selection: undefined } : { ok: false as const }
   }
   const resolved = yield* resolveHarness(scope, model).pipe(Effect.either)
-  return resolved._tag === "Right" ? { ok: true as const, selection: { instanceId: model.instanceId, model: model.model } } : { ok: false as const }
+  const effort = setting !== undefined && setting !== "hosted" ? setting.reasoningEffort : undefined
+  return resolved._tag === "Right" ? { ok: true as const, selection: { instanceId: model.instanceId, model: model.model, ...(effort ? { reasoningEffort: effort } : {}) } } : { ok: false as const }
 })
 
 const listSessions = (scope: BusinessScope, turn: TurnContext, limit: number) => Effect.gen(function*() {
@@ -375,7 +380,9 @@ export const createSessions = (base: BaseResponder = handleAgentMessage) => {
         case "delegate_task": {
           const input = yield* decode(DelegateTaskInput, args)
           const picked = yield* pickSelection(scope, turn, input.model)
-          if (!picked.ok) return refused("Not started: that model is not available", "MODEL_UNAVAILABLE", "Call list_models and choose an available model, or omit model.")
+          if (!picked.ok) return turn.helpers !== undefined
+            ? refused("Not started: the helper model chosen in Settings is not available", "MODEL_UNAVAILABLE", "Tell the person the helper model set in Settings is offline or signed out, and do the work yourself.")
+            : refused("Not started: that model is not available", "MODEL_UNAVAILABLE", "Call list_models and choose an available model, or omit model.")
           return yield* delegate(scope, turn, assertActive, { waitSeconds: input.waitSeconds, start: { kind: "NEW", role: input.role ?? "general", title: input.title, task: input.task,
             mode: input.mode ?? "wait", selection: picked.selection, clientRequestId: input.clientRequestId ?? randomUUID() } })
         }

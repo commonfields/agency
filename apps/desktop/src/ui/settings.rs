@@ -555,6 +555,13 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 ),
             ],
         ))
+        .child(group(
+            t,
+            "helpers",
+            "Helpers",
+            Some("The agent can hand part of a task to a helper, such as an independent reviewer, and reads its result before answering."),
+            vec![setting(t, "Helper model", Some(helper_model_note(s)), Some(helper_model_button(s, t)))],
+        ))
         .children(s.active_business().map(|b| memory(s, t, k, &b.name)))
         .children(s.active_business().map(|b| research_spending(s, t, &b.name)))
         .child(connection(s, t))
@@ -569,6 +576,48 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 setting(t, "Provider selection", Some("Remembered in this app only, never a credential, and checked by the server on every turn.".into()), None),
             ],
         ))
+}
+
+/// What the helper model setting does with the current choice.
+fn helper_model_note(s: &App) -> String {
+    match s.prefs.helper_model.as_deref() {
+        None => "The agent picks a model for each helper. Choose one to always use it, for example a different model for an independent review.".into(),
+        Some("chat") => "Helpers use the same model as the chat that started them.".into(),
+        Some(_) if s.helper_selection().is_none() && s.catalog.ready().is_some() => "That model isn't available right now, so the agent picks one until it is back.".into(),
+        Some(_) => "Every helper runs on this model, whatever the agent would pick.".into(),
+    }
+}
+
+/// The button that opens the model picker for helpers, beside its setting.
+fn helper_model_button(s: &App, t: &Theme) -> El {
+    let open = s.menu == Some(crate::state::Menu::HelperModel);
+    row()
+        .key("settings-helper-model")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, t.border)
+        .fill(if open { t.accent } else { t.card })
+        .hover(t.accent)
+        .role("button")
+        .label("Helper model")
+        .expanded(open)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .max_w(240.0)
+        .on_press(|s: &mut App| {
+            s.menu = if s.menu == Some(crate::state::Menu::HelperModel) { None } else { Some(crate::state::Menu::HelperModel) };
+            s.model_query = None;
+            s.model_filter = None;
+            if s.catalog.ready().is_none() {
+                s.open_model_menu();
+                s.menu = Some(crate::state::Menu::HelperModel);
+            }
+        })
+        .child(label(s.helper_model_name(), type_::SM_13, t.foreground).truncate())
+        .child(ico(&icons::CHEVRONS_UP_DOWN, 12.0, t.muted_foreground))
 }
 
 /// What the agent remembers about the business on screen.
