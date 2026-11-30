@@ -39,6 +39,17 @@ impl ApiError {
             _ => "Something went wrong. Check your connection and try again.".into(),
         }
     }
+
+    /// Like [`message`](Self::message), but names the server when the API could not be reached.
+    pub fn message_for_server(&self, server: &str) -> String {
+        match self {
+            ApiError::Offline(_) => format!(
+                "OpenRecord's server can't be reached at {server}. \
+                 On this Mac, start it with scripts/dev-up.sh (or point the account menu at the server that is running), then try again."
+            ),
+            _ => self.message(),
+        }
+    }
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -1688,6 +1699,11 @@ mod turn_failure_tests {
         }
         // Anything else keeps the general message.
         assert_eq!(ApiError::Status(500, "boom".into()).message(), "The server could not complete the request. Try again shortly.");
+        assert!(
+            ApiError::Offline("refused".into())
+                .message_for_server("http://localhost:3001")
+                .contains("localhost:3001")
+        );
     }
 }
 

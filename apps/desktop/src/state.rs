@@ -3065,22 +3065,31 @@ impl App {
             Reply::CampaignSaved { business, id, result } => {
                 if matches!(result, Err(ApiError::Unauthorized)) {
                     self.signed_out(Some(ApiError::Unauthorized.message()));
-                } else if here(self, &business) && self.campaign_editor.as_ref().is_some_and(|e| e.id == id && e.business == business) {
-                    match result {
-                        Ok(saved) => {
-                            if let Load::Ready(list) = &mut self.campaigns {
-                                if let Some(c) = list.iter_mut().find(|c| c.id == id) { *c = saved; }
-                                else { list.insert(0, saved); }
+                }
+                let server = api_base();
+                let editor_open = self
+                    .campaign_editor
+                    .as_ref()
+                    .is_some_and(|e| e.id == id && e.business == business);
+                if let Some(editor) = self.campaign_editor.as_mut().filter(|e| e.id == id && e.business == business) {
+                    editor.busy = false;
+                    if let Err(e) = &result {
+                        editor.error = Some(crate::campaign_edit::save_error(e, &server));
+                    }
+                }
+                if editor_open && here(self, &business) {
+                    if let Ok(saved) = result {
+                        if let Load::Ready(list) = &mut self.campaigns {
+                            if let Some(c) = list.iter_mut().find(|c| c.id == id) {
+                                *c = saved;
+                            } else {
+                                list.insert(0, saved);
                             }
-                            self.open_campaign(&id);
-                            self.campaign_editor = None;
-                            self.close_tab(&crate::side::SideTab::CampaignBrief);
-                            self.net.campaigns(business);
                         }
-                        Err(e) => if let Some(editor) = &mut self.campaign_editor {
-                            editor.busy = false;
-                            editor.error = Some(crate::campaign_edit::save_error(&e));
-                        },
+                        self.open_campaign(&id);
+                        self.campaign_editor = None;
+                        self.close_tab(&crate::side::SideTab::CampaignBrief);
+                        self.net.campaigns(business);
                     }
                 }
             }
@@ -3098,6 +3107,7 @@ impl App {
                         },
                         Err(ApiError::Status(503, _)) => "The agent couldn't be reached. Pick a model in the chat, or fill in the lines yourself.".into(),
                         Err(ApiError::Status(404, _)) => "This server can't fill in briefs yet. Fill in the lines yourself.".into(),
+                        Err(ApiError::Offline(_)) => ApiError::Offline(String::new()).message_for_server(&api_base()),
                         Err(_) => "The agent's answer couldn't be read. Try again, or fill in the lines yourself.".into(),
                     });
                 }
