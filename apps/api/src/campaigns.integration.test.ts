@@ -163,6 +163,8 @@ suite("campaign API isolation, concurrency and audit", () => {
     expect((await run("read_campaign_runs", { campaignId: id })).data.runs[0]!.status).toBe("CANCELLED")
     await expect(run("record_campaign_delivery", { ...link, runId: latestId })).rejects.toThrow()
     expect((await pool.query("SELECT status FROM wordpress_changes WHERE id=$1", [wordpressChangeId])).rows[0].status).toBe("PUBLISHED")
+    const missing = await Effect.runPromise(Effect.flip(dispatchCampaignRun(ctx, "record_campaign_delivery", { runId: latestId, taskId }).pipe(Effect.provide(repos))))
+    expect((missing as { reason?: string }).reason).toBe("DeliveryReferenceRequired")
     const oversized = { ...brief, tasks: Array.from({ length: 31 }, () => ({ ...brief.tasks[0]!, id: randomUUID() })) }
     const largeId = randomUUID()
     expect((await call("POST", cookie, { id: largeId, revision: 0, brief: oversized })).status).toBe(200)

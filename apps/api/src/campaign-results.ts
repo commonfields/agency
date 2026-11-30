@@ -17,6 +17,7 @@ import { BusinessRepository, type Session } from "@openrecord/db"
 import { decodeRouteId } from "@openrecord/contracts"
 import { Data, Effect, JSONSchema, Schema } from "effect"
 import { AgentNotInScope } from "./agent-tool-errors.js"
+import { readCampaignRuns } from "./campaign-engine.js"
 import type { ToolContext, ToolDeclaration } from "./agent-registry.js"
 import { json, operatorSessionFor, type WithSession } from "./record-routes.js"
 
@@ -70,6 +71,7 @@ const LIMITS = [
   "Inquiries are recorded form submissions, not qualified leads, revenue or lift.",
   "Prelaunch test views and inquiries are excluded.",
   "Nothing here shows the campaign caused a change; other traffic and timing can explain it.",
+  "A site publish receipt is not proof of signups or revenue; read_campaign_outcome reads bound GA4 goal metrics after delivery.",
 ]
 
 const scoped = (accountId: string, businessId: string) => Effect.gen(function*() {
@@ -111,8 +113,21 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
   const target = targetNumber(brief.target ?? "")
   const latest = (yield* sql`SELECT id, verdict, summary, next_hypothesis, next_change, status, created_at, decided_at FROM campaign_reviews
     WHERE campaign_id=${campaignId} AND business_id=${ctx.businessId} ORDER BY created_at DESC LIMIT 1`)[0]
+  // Where the campaign's website work stands, and which outcome sources can be read.
+  const latestRun = (yield* readCampaignRuns(ctx, campaignId, 1)).data.runs[0]
+  const ga4 = (yield* sql`SELECT 1 FROM growth_ga4_bindings WHERE business_id=${ctx.businessId} LIMIT 1`)[0]
+  const stripe = (yield* sql`SELECT 1 FROM revenue_connections WHERE business_id=${ctx.businessId} AND provider='stripe' AND status='ACTIVE' LIMIT 1`)[0]
+  const bindings = yield* sql`SELECT task_id,opportunity_id,plan_id FROM marketing_campaign_measurement_bindings
+    WHERE business_id=${ctx.businessId} AND campaign_id=${campaignId} AND dissolved_at IS NULL ORDER BY bound_at DESC`
   return {
     campaignId, asOf: new Date().toISOString(), metric: brief.metric ?? "", target: brief.target ?? "", reviewDate: brief.reviewDate ?? "",
+    site: {
+      runStatus: latestRun?.status ?? null,
+      deliverables: (latestRun?.tasks ?? []).filter(t => t.channel === "WEBSITE").map(t => ({
+        taskId: t.taskId, title: t.title, state: t.state, adapter: t.adapter, wordpressChangeId: t.wordpressChangeId, githubOperationId: t.githubOperationId })),
+    },
+    connections: { ga4: ga4 ? "READY" : "NOT_CONNECTED", stripe: stripe ? "READY" : "NOT_CONNECTED" },
+    measurementBindings: bindings.map(b => ({ taskId: String(b["task_id"]), opportunityId: String(b["opportunity_id"]), planId: String(b["plan_id"]) })),
     pages, totals: { views: pages.reduce((n, p) => n + p.views, 0), inquiries },
     againstTarget: target === null ? null : { target, recordedInquiries: inquiries, note: "Recorded inquiries are compared with the stated target; the target may count qualified requests, which are not recorded here." },
     sufficiency: sufficiencyOf(pages), limitations: LIMITS,
@@ -141,7 +156,7 @@ export const proposeCampaignReview = (ctx: ToolContext, raw: unknown) => Effect.
 })
 
 export const campaignResultsDeclarations: ReadonlyArray<ToolDeclaration> = [
-  { name: "read_campaign_results", description: "Read a campaign's live page views and recorded inquiries. It gives views and inquiries since live, the last 7 days against the 7 before, the stated target, whether the evidence is enough to judge (at least 7 days live and 100 views), and its limits. Inquiries are recorded submissions, not qualified leads, revenue or lift. Read-only.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
+  { name: "read_campaign_results", description: "Read a campaign's results: site delivery state, GA4 and Stripe connection, hosted-page views and inquiries. For hosted pages it gives views and inquiries since live, the last 7 days against the 7 before, the stated target, whether the evidence is enough to judge (at least 7 days live and 100 views), and its limits. Inquiries are recorded submissions, not qualified leads, revenue or lift. Read-only.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
   { name: "propose_campaign_review", description: "Propose a campaign verdict for the owner to decide. Give KEEP, CHANGE, STOP or INCONCLUSIVE, a short summary of what the evidence shows and what it cannot, and the next experiment (hypothesis and the one change to make). Read read_campaign_results first. Any verdict but INCONCLUSIVE is refused while the evidence is not enough. The server stores its own reading as the evidence. Never claims the campaign caused a result.", parametersJsonSchema: JSONSchema.make(ReviewInput) },
 ]
 export const dispatchCampaignResults = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {
