@@ -431,11 +431,11 @@ fn valid_date(d: &str) -> bool {
     };
     y > 0 && day > 0 && day <= days
 }
-pub fn save_error(e: &ApiError) -> String {
+pub fn save_error(e: &ApiError, server: &str) -> String {
     match e {
         ApiError::Status(409, _) => "This campaign changed, or an earlier save already completed. Your edits are retained. Copy anything you need, then discard this edit and refresh before editing the latest revision.".into(),
         ApiError::Status(422, _) => "The server refused this brief. Active campaigns need all required brief fields and completed deliverables. Closing requires results, a decision, learning and a next move. Check the fields and dates.".into(),
-        _ => e.message(),
+        _ => e.message_for_server(server),
     }
 }
 impl App {
@@ -467,6 +467,10 @@ impl App {
             return;
         };
         if e.busy || self.active.as_deref() != Some(e.business.as_str()) {
+            return;
+        }
+        if !self.net.live() {
+            e.error = Some("This window is not connected to a server.".into());
             return;
         }
         match e.validate() {
