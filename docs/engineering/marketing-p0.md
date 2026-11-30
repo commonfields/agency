@@ -1,9 +1,13 @@
 # Marketing P0 acceptance contract
 
-The first complete delivery path is an OpenRecord-hosted campaign page with an
-inquiry form. It is an optional destination, not a replacement for a business's
-website. Research and drafting require neither a repository nor a publishing
-connection. Existing WordPress, Webflow and GitHub paths remain available.
+The **primary** delivery path is the business's own site: WordPress, Webflow, or
+a connected repository (GitHub pull request). Product priority and dogfood order
+are in [campaign-wedge-v1.md](../product/campaign-wedge-v1.md).
+
+The **hosted** path (OpenRecord campaign page with an inquiry form) is a
+bootstrap/fallback when nothing is connected—not the default GTM story. It is
+not a replacement for the business website. Research and drafting require
+neither a repository nor a publishing connection.
 
 The alternative was to make the first complete path depend on a customer's CMS
 credentials. That reuses delivery but leaves setup, conversion capture and
