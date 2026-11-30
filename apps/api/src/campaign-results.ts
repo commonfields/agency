@@ -13,11 +13,14 @@
 import { createHash } from "node:crypto"
 import { HttpRouter } from "@effect/platform"
 import { SqlClient } from "@effect/sql"
-import { BusinessRepository, type Session } from "@openrecord/db"
-import { decodeRouteId } from "@openrecord/contracts"
+import { BusinessRepository, GrowthGa4Repository, type Session } from "@openrecord/db"
+import { campaignTraffic } from "@openrecord/ga4"
+import { campaignTag, campaignTrackedUrl, CampaignBrief, decodeRouteId } from "@openrecord/contracts"
 import { Data, Effect, JSONSchema, Schema } from "effect"
 import { AgentNotInScope } from "./agent-tool-errors.js"
 import { readCampaignRuns } from "./campaign-engine.js"
+import { providerConfig, read as readGoogle } from "./growth-ga4-routes.js"
+import { isDemoBusiness } from "./demo-data.js"
 import type { ToolContext, ToolDeclaration } from "./agent-registry.js"
 import { json, operatorSessionFor, type WithSession } from "./record-routes.js"
 
@@ -72,11 +75,38 @@ const LIMITS = [
   "Prelaunch test views and inquiries are excluded.",
   "Nothing here shows the campaign caused a change; other traffic and timing can explain it.",
   "A site publish receipt is not proof of signups or revenue; read_campaign_outcome reads bound GA4 goal metrics after delivery.",
+  "Traffic counts GA4 sessions tagged with this campaign and the key events in them: visits through its links, not lift. Untagged visits are not counted.",
 ]
 
 const scoped = (accountId: string, businessId: string) => Effect.gen(function*() {
   if (!(yield* (yield* BusinessRepository).getScoped(accountId, businessId))) return yield* Effect.fail(new AgentNotInScope())
 })
+
+type TrafficReading =
+  | { readonly status: "NOT_CONNECTED" | "NOT_STARTED"; readonly campaignTag: string }
+  | { readonly status: "UNAVAILABLE"; readonly campaignTag: string; readonly reason: string }
+  | ({ readonly status: "READ"; readonly property: string } & import("@openrecord/ga4").CampaignTraffic)
+
+/**
+ * Visits and key events GA4 attributes to the campaign's tag since it started.
+ * Best effort: no Google set-up, no bound property or a provider failure is a
+ * status, never an error that hides the rest of the results.
+ */
+const campaignTrafficReading = (ctx: Pick<ToolContext, "accountId" | "businessId">, campaignId: string, start: string): Effect.Effect<TrafficReading, never, SqlClient.SqlClient> => Effect.gen(function*() {
+  const tag = campaignTag(campaignId), today = new Date().toISOString().slice(0, 10)
+  if (start > today) return { status: "NOT_STARTED", campaignTag: tag } as const
+  const config = yield* providerConfig
+  const repo = yield* Effect.serviceOption(GrowthGa4Repository)
+  if (!config.configured || repo._tag === "None" || isDemoBusiness(ctx.businessId)) return { status: "NOT_CONNECTED", campaignTag: tag } as const
+  const bound = (yield* repo.value.bindings(ctx.accountId, ctx.businessId)).find(b => b.active)
+  if (!bound) return { status: "NOT_CONNECTED", campaignTag: tag } as const
+  const parsed = yield* readGoogle(config, ctx.accountId, bound.connectionId, token => campaignTraffic(config.api, token, bound.property, tag, start, today))
+  return parsed.ok ? { status: "READ", property: bound.property, ...parsed.traffic } as const : { status: "UNAVAILABLE", campaignTag: tag, reason: parsed.reason } as const
+}).pipe(
+  Effect.provideServiceEffect(GrowthGa4Repository, Effect.flatMap(Effect.serviceOption(GrowthGa4Repository), o => o._tag === "Some" ? Effect.succeed(o.value) : Effect.die("unreachable"))),
+  Effect.catchAll(e => Effect.succeed({ status: "UNAVAILABLE", campaignTag: campaignTag(campaignId), reason: typeof e === "object" && e !== null && "reason" in e ? String((e as { reason: unknown }).reason) : "ProviderUnavailable" } as const)),
+  Effect.catchAllDefect(() => Effect.succeed({ status: "NOT_CONNECTED", campaignTag: campaignTag(campaignId) } as const)),
+)
 
 /** The server's reading of a campaign's live pages, as of now. */
 export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId">, campaignId: string) => Effect.gen(function*() {
@@ -117,6 +147,17 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
   const latestRun = (yield* readCampaignRuns(ctx, campaignId, 1)).data.runs[0]
   const ga4 = (yield* sql`SELECT 1 FROM growth_ga4_bindings WHERE business_id=${ctx.businessId} LIMIT 1`)[0]
   const stripe = (yield* sql`SELECT 1 FROM revenue_connections WHERE business_id=${ctx.businessId} AND provider='stripe' AND status='ACTIVE' LIMIT 1`)[0]
+  // Where the campaign sends people: its live repository page, the planned destination, or the hosted page.
+  const repoPage = (yield* sql`SELECT o.live_url FROM marketing_campaign_github_deliveries d JOIN marketing_campaign_runs r ON r.id=d.run_id
+    JOIN growth_execution_operations o ON o.id=d.github_operation_id WHERE r.campaign_id=${campaignId} AND d.business_id=${ctx.businessId}
+    ORDER BY d.created_at DESC LIMIT 1`)[0]?.["live_url"]
+  const fullBrief = Schema.decodeUnknownOption(CampaignBrief)(campaign["brief"])
+  const destination = [repoPage, fullBrief._tag === "Some" ? fullBrief.value.distribution?.destination : undefined, pages[0]?.liveUrl]
+    .map(v => typeof v === "string" ? v.trim() : "").find(v => /^https?:\/\//i.test(v)) ?? null
+  const runStart = (yield* sql`SELECT to_char(min(created_at),'YYYY-MM-DD') AS d FROM marketing_campaign_runs WHERE campaign_id=${campaignId}`)[0]?.["d"]
+  const launch = fullBrief._tag === "Some" && /^\d{4}-\d{2}-\d{2}$/.test(fullBrief.value.launchDate) ? fullBrief.value.launchDate : null
+  const start = launch ?? (typeof runStart === "string" ? runStart : new Date(Date.now() - 27 * 86_400_000).toISOString().slice(0, 10))
+  const traffic = yield* campaignTrafficReading(ctx, campaignId, start)
   const bindings = yield* sql`SELECT task_id,opportunity_id,plan_id FROM marketing_campaign_measurement_bindings
     WHERE business_id=${ctx.businessId} AND campaign_id=${campaignId} AND dissolved_at IS NULL ORDER BY bound_at DESC`
   return {
@@ -127,6 +168,13 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
         taskId: t.taskId, title: t.title, state: t.state, adapter: t.adapter, wordpressChangeId: t.wordpressChangeId, githubOperationId: t.githubOperationId })),
     },
     connections: { ga4: ga4 ? "READY" : "NOT_CONNECTED", stripe: stripe ? "READY" : "NOT_CONNECTED" },
+    // Put each link in its email, post or ad so GA4 counts the visit for this campaign and source.
+    tracking: {
+      campaignTag: campaignTag(campaignId), destination,
+      links: fullBrief._tag === "Some" && destination ? fullBrief.value.tasks.filter(t => t.channel !== "WEBSITE")
+        .map(t => ({ taskId: t.id, title: t.title, channel: t.channel, url: campaignTrackedUrl(destination, campaignId, t) })) : [],
+    },
+    traffic,
     measurementBindings: bindings.map(b => ({ taskId: String(b["task_id"]), opportunityId: String(b["opportunity_id"]), planId: String(b["plan_id"]) })),
     pages, totals: { views: pages.reduce((n, p) => n + p.views, 0), inquiries },
     againstTarget: target === null ? null : { target, recordedInquiries: inquiries, note: "Recorded inquiries are compared with the stated target; the target may count qualified requests, which are not recorded here." },

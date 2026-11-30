@@ -217,6 +217,7 @@ export const classifyToolFailure = (e: unknown): ToolFailure => {
       PathNotPermitted: "The page is outside the connected repository's allowed paths. Ask the operator to review the connection.",
       NotApplicable: "The supported noindex change cannot be safely applied to this file. Do not guess another change.",
       ExecutionAlreadyOpen: "A connected change is already open. Read its current state before proposing another.",
+      PageAlreadyExists: "A file already exists at that path. CREATE_PAGE never overwrites: choose a new path, or edit the existing page with another kind.",
     }
     return { ...toolFailure("REFUSED"), guidance: guidance[reason ?? ""] ?? toolFailure("REFUSED").guidance }
   }

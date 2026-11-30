@@ -38,6 +38,7 @@ pub enum Reply {
     /// "Approve the week": how many were approved and skipped.
     PlannedApproved(String, ApiResult<(usize, usize)>),
     CampaignTimeline(String, String, crate::api::CampaignTimeline),
+    CampaignResults(String, String, crate::api::CampaignResults),
     CampaignRuns(String, String, ApiResult<Vec<crate::api::CampaignRun>>),
     CampaignPublication(String, String, ApiResult<PublicationResult>),
     CampaignSaved { business: String, id: String, result: ApiResult<Campaign> },
@@ -538,6 +539,10 @@ impl Net {
             let timeline = c.campaign_timeline(&business, &campaign).ok();
             if let Some(t) = timeline {
                 send(Reply::CampaignTimeline(business.clone(), campaign.clone(), t));
+            }
+            // Best effort too: traffic from the campaign's links, when the server can read it.
+            if let Ok(r) = c.campaign_results(&business, &campaign) {
+                send(Reply::CampaignResults(business.clone(), campaign.clone(), r));
             }
             send(Reply::CampaignRuns(business, campaign, result));
         });

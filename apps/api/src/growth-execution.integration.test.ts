@@ -155,6 +155,27 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     expect(s.provider.fixture.writes).toEqual([])
   })
 
+  it("lets the agent prepare a new landing page only where no file exists", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const provider = fixtureGitHubLayer(s.provider.fixture, (owner, repo, account) => account === s.a.accountId && owner === s.provider.owner && repo === s.provider.repo)
+    const layer = Layer.provideMerge(provider, repos)
+    const ctx = { accountId: s.a.accountId, userId: s.a.userId, businessId: s.businessId }
+    const run = (args: unknown) => Effect.runPromise(Effect.either(dispatchToolSpec(ctx, "prepare_page_change", args).pipe(Effect.provide(layer))))
+    const reason = (r: Awaited<ReturnType<typeof run>>) => r._tag === "Left" ? (r.left as { reason?: string }).reason : "accepted"
+    const content = "---\ntitle: Spring colour offer\n---\n\n# Book your spring colour\n"
+    const base = { opportunityId: oid, targetId: t.id, siteFindingId: null, actionKind: "CREATE_PAGE", rationale: "TEST campaign landing page" }
+    expect(reason(await run({ ...base, filePath: PAGE, liveUrl: LIVE, value: { content: "<html><title>New</title></html>" } }))).toBe("PageAlreadyExists")
+    expect(reason(await run({ ...base, filePath: "outside/spring.md", liveUrl: "https://salon.test/spring", value: { content } }))).toBe("PathNotPermitted")
+    const made = await run({ ...base, filePath: "pages/spring.md", liveUrl: "https://salon.test/spring", value: { content } })
+    expect(made._tag).toBe("Right")
+    if (made._tag !== "Right") throw new Error("New page preparation failed")
+    const data = made.right.data as { operationId: string; diff: string }
+    expect(data.diff).toContain("+# Book your spring colour")
+    const operation = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "GET", `${s.base}/connected-executions/${data.operationId}`))).operation
+    expect(operation).toMatchObject({ state: "PREPARED", actionKind: "CREATE_PAGE", filePath: "pages/spring.md", afterSha256: sha256Text(content) })
+    expect(s.provider.fixture.writes).toEqual([])
+  })
+
   it("links a prepared repository change to a campaign's website deliverable and follows it through approval", async () => {
     const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
     const provider = fixtureGitHubLayer(s.provider.fixture, (owner, repo, account) => account === s.a.accountId && owner === s.provider.owner && repo === s.provider.repo)
@@ -189,6 +210,9 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     expect(reason(await run("record_campaign_delivery", { runId: other.runId, taskId: other.taskId, githubOperationId: operationId }))).toBe("ChangeAlreadyLinked")
     const results = await right("read_campaign_results", { campaignId: c.campaignId })
     expect(results.site.deliverables[0]).toMatchObject({ adapter: "github", state: "WAITING_FOR_APPROVAL", githubOperationId: operationId })
+    // Links for posts and emails point at the repository page, tagged with this campaign; GA4 is not bound here.
+    expect(results.tracking).toMatchObject({ campaignTag: `or-${c.campaignId.replaceAll("-", "").slice(0, 8)}`, destination: LIVE })
+    expect(results.traffic).toMatchObject({ status: "NOT_CONNECTED" })
     // The person approves the exact patch; the campaign then waits for merge and the live check.
     const operation = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "GET", `${s.base}/connected-executions/${operationId}`))).operation
     await s.ok(s.call(s.a, "POST", `${s.base}/connected-executions/${operationId}/authorize`, {

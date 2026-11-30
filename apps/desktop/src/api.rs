@@ -643,6 +643,60 @@ pub struct TimelineDay {
     pub inquiries: f64,
 }
 
+/// What a campaign's own tagged links brought in, read by the server from GA4, and the links to share.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct CampaignResults {
+    #[serde(default)]
+    pub traffic: CampaignTraffic,
+    #[serde(default)]
+    pub tracking: CampaignTracking,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignTraffic {
+    /// READ, NOT_CONNECTED, NOT_STARTED or UNAVAILABLE.
+    pub status: String,
+    #[serde(default)]
+    pub campaign_tag: String,
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default)]
+    pub key_events: u64,
+    #[serde(default)]
+    pub date_start: String,
+    #[serde(default)]
+    pub thresholded: bool,
+    #[serde(default)]
+    pub sources: Vec<TrafficSource>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficSource {
+    pub source: String,
+    pub medium: String,
+    pub sessions: u64,
+    pub key_events: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignTracking {
+    #[serde(default)]
+    pub campaign_tag: String,
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub links: Vec<TrackedLink>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct TrackedLink {
+    pub title: String,
+    pub channel: String,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct CampaignTimeline {
     pub tasks: Vec<TaskTimes>,
@@ -1140,6 +1194,10 @@ impl Client {
                     web: d.channel.as_deref().unwrap_or("WEBSITE") == "WEBSITE", task_id: Some(d.task_id), tracked_link: d.tracked_link, handoff: d.handoff.map(|h| h.status) }).collect() });
         }
         Ok(runs)
+    }
+
+    pub fn campaign_results(&self, business: &str, campaign: &str) -> ApiResult<CampaignResults> {
+        self.get(&format!("/api/businesses/{}/campaign-results/{}", enc(business), enc(campaign)))
     }
 
     pub fn campaign_timeline(&self, business: &str, campaign: &str) -> ApiResult<CampaignTimeline> {
