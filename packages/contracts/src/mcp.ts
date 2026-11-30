@@ -51,6 +51,12 @@ export const MCP_TOOLS: ReadonlyArray<McpToolContract> = [
     description: "Whether a proposed initiative was approved, declined or is still waiting, and who decided. Read-only." },
   { name: "get_results", permission: "results:read", effect: "read", backedBy: "GET /api/growth/clients/:id/metrics/:defId/series, growth reports",
     description: "Measured series, verification receipts and published reports, with what remains unknown. A before/after comparison is not causation." },
+  { name: "read_marketing_campaigns", permission: "work:read", effect: "read", backedBy: "read_marketing_campaigns",
+    description: "Saved campaigns for this business: brief, deliverables and status. Read-only." },
+  { name: "read_campaign_runs", permission: "evidence:read", effect: "read", backedBy: "read_campaign_runs",
+    description: "Durable campaign preparation runs with per-deliverable adapter states (WordPress or GitHub). Read-only." },
+  { name: "read_campaign_results", permission: "results:read", effect: "read", backedBy: "read_campaign_results",
+    description: "A campaign's website deliverables and their publish state, whether GA4 and Stripe are connected, measurement bindings, and hosted-page views and inquiries if that fallback is used. Not causation. Read-only." },
 ]
 
 /** Capabilities no OpenRecord MCP tool may ever expose. */

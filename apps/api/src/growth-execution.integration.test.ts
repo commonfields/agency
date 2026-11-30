@@ -155,6 +155,49 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     expect(s.provider.fixture.writes).toEqual([])
   })
 
+  it("links a prepared repository change to a campaign's website deliverable and follows it through approval", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const provider = fixtureGitHubLayer(s.provider.fixture, (owner, repo, account) => account === s.a.accountId && owner === s.provider.owner && repo === s.provider.repo)
+    const layer = Layer.provideMerge(provider, repos)
+    const ctx = { accountId: s.a.accountId, userId: s.a.userId, businessId: s.businessId }
+    const run = (name: string, args: unknown) => Effect.runPromise(Effect.either(dispatchToolSpec(ctx, name, args).pipe(Effect.provide(layer))))
+    const right = async (name: string, args: unknown) => { const r = await run(name, args); if (r._tag !== "Right") throw new Error(`${name} failed: ${JSON.stringify(r.left)}`); return r.right.data as any }
+    const reason = (r: Awaited<ReturnType<typeof run>>) => r._tag === "Left" ? (r.left as { reason?: string }).reason : "accepted"
+    const prepareTitle = async (filePath: string, liveUrl: string, title: string) =>
+      (await right("prepare_page_change", { opportunityId: oid, targetId: t.id, filePath, liveUrl, siteFindingId: null, actionKind: "SET_TITLE", value: { title }, rationale: "TEST campaign landing title" })).operationId as string
+    // Prepared before the campaign run exists: it cannot become this run's deliverable.
+    const early = await prepareTitle("plain.html", "https://salon.test/plain.html", "Plain page for the campaign")
+    const draft = async (title: string) => {
+      const campaignId = (await right("record_campaign_draft", { title, deliverables: [{ title: "Landing page", channel: "WEBSITE", content: "Draft" }] })).campaignId as string
+      const runs = await right("record_campaign_run", { campaignId })
+      return { campaignId, runId: String(runs.runs[0].id), taskId: runs.runs[0].tasks[0].taskId as string }
+    }
+    const c = await draft("TEST salon pricing launch")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, githubOperationId: early }))).toBe("ChangePreparedBeforeRun")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId }))).toBe("DeliveryReferenceRequired")
+    const operationId = await prepareTitle(PAGE, LIVE, "Salon prices and packages")
+    const link = { runId: c.runId, taskId: c.taskId, githubOperationId: operationId }
+    const linked = await right("record_campaign_delivery", link)
+    expect(linked.runs[0].tasks[0]).toMatchObject({ state: "WAITING_FOR_APPROVAL", adapter: "github", githubOperationId: operationId, wordpressChangeId: null })
+    await right("record_campaign_delivery", link)
+    // One deliverable, one destination: neither a WordPress change nor another campaign can take it.
+    const wordpressChangeId = (await pool.query(`INSERT INTO wordpress_changes(business_id,account_id,kind,post_type,post_id,target_title,before_values,after_values,rationale,status,proposed_by,created_by_user_id,request_key,objective_goal_id)
+      VALUES($1,$2,'UPDATE_COPY','pages',1,'Landing page','{}','{"content":"Draft"}','TEST','PROPOSED','ASSISTANT',$3,$4,$5) RETURNING id`,
+      [s.businessId, s.a.accountId, s.a.userId, randomUUID().replaceAll("-", "").repeat(2), s.goalId])).rows[0].id
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, wordpressChangeId }))).toBe("DeliverableAlreadyLinked")
+    const other = await draft("TEST second salon campaign")
+    expect(reason(await run("record_campaign_delivery", { runId: other.runId, taskId: other.taskId, githubOperationId: operationId }))).toBe("ChangeAlreadyLinked")
+    const results = await right("read_campaign_results", { campaignId: c.campaignId })
+    expect(results.site.deliverables[0]).toMatchObject({ adapter: "github", state: "WAITING_FOR_APPROVAL", githubOperationId: operationId })
+    // The person approves the exact patch; the campaign then waits for merge and the live check.
+    const operation = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "GET", `${s.base}/connected-executions/${operationId}`))).operation
+    await s.ok(s.call(s.a, "POST", `${s.base}/connected-executions/${operationId}/authorize`, {
+      reviewedPatchSha256: operation.patchSha256, expectedRevision: operation.revision, reason: "TEST reviewed campaign change", idempotencyKey: randomUUID() }))
+    expect((await right("read_campaign_runs", { campaignId: c.campaignId })).runs[0].tasks[0].state).toBe("VERIFYING")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, githubOperationId: early }))).toBe("DeliverableAlreadyLinked")
+    expect(s.provider.fixture.writes).toEqual([])
+  })
+
   it("prepares exactly the deterministic change, binds it to a patch hash and never exposes file bytes or credentials", async () => {
     const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
     const body = prepareBody(t)
