@@ -9,7 +9,10 @@ $$ LANGUAGE sql IMMUTABLE;
 
 ALTER TABLE growth_execution_operations DROP CONSTRAINT IF EXISTS growth_execution_operations_action_kind_check;
 ALTER TABLE growth_execution_operations ADD CONSTRAINT growth_execution_operations_action_kind_check
-  CHECK (action_kind IN ('REMOVE_NOINDEX_META','SET_TITLE','SET_META_DESCRIPTION','SET_CANONICAL','ADD_JSON_LD','SET_IMAGE_ALT','REPLACE_MARKDOWN'));
+  CHECK (action_kind IN ('REMOVE_NOINDEX_META','SET_TITLE','SET_META_DESCRIPTION','SET_CANONICAL','ADD_JSON_LD','SET_IMAGE_ALT','REPLACE_MARKDOWN','CREATE_PAGE'));
 ALTER TABLE growth_execution_operations DROP CONSTRAINT IF EXISTS growth_execution_kind_path_check;
 ALTER TABLE growth_execution_operations ADD CONSTRAINT growth_execution_kind_path_check
-  CHECK ((action_kind='REPLACE_MARKDOWN' AND file_path ~* '\.mdx?$') OR (action_kind<>'REPLACE_MARKDOWN' AND file_path ~* '\.html?$'));
+  -- Replays retain 0121's new pages (HTML, Markdown or MDX).
+  CHECK ((action_kind='CREATE_PAGE' AND file_path ~* '\.(html?|mdx?)$')
+    OR (action_kind='REPLACE_MARKDOWN' AND file_path ~* '\.mdx?$')
+    OR (action_kind NOT IN ('CREATE_PAGE','REPLACE_MARKDOWN') AND file_path ~* '\.html?$'));

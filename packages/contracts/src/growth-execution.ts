@@ -24,12 +24,16 @@ const Text = (max: number) => Schema.String.pipe(Schema.maxLength(max), Schema.f
  * edit (site-operator page-edits): take out an accidental noindex, or set the
  * page's title, meta description or canonical address, add schema.org JSON-LD,
  * or set one image's alt text. Markdown/MDX uses bounded exact replacements.
+ * CREATE_PAGE adds one new HTML, Markdown or MDX page where no file exists yet
+ * (for example a campaign landing page); it never overwrites a file.
  * The words are proposed by the agent or a person
  * and reach the site only through the reviewed, authorized pull request.
  */
-export const ExecutionActionKind = Schema.Literal("REMOVE_NOINDEX_META", "SET_TITLE", "SET_META_DESCRIPTION", "SET_CANONICAL", "ADD_JSON_LD", "SET_IMAGE_ALT", "REPLACE_MARKDOWN")
+export const ExecutionActionKind = Schema.Literal("REMOVE_NOINDEX_META", "SET_TITLE", "SET_META_DESCRIPTION", "SET_CANONICAL", "ADD_JSON_LD", "SET_IMAGE_ALT", "REPLACE_MARKDOWN", "CREATE_PAGE")
 export type ExecutionActionKind = typeof ExecutionActionKind.Type
 
+/** A new page's source stays well inside the stored action value limit. */
+export const EXECUTION_MAX_NEW_PAGE_CHARS = 15_000
 const OneLine = (max: number) => Schema.String.pipe(Schema.maxLength(max), Schema.filter(s => s.trim().length > 0 && !/[\r\n]/.test(s)))
 /** The content an edit writes; which fields it needs depends on the kind. */
 export const ExecutionActionValue = Schema.Struct({
@@ -40,6 +44,8 @@ export const ExecutionActionValue = Schema.Struct({
   imageSrc: Schema.optional(OneLine(2000)),
   alt: Schema.optional(OneLine(250)),
   edits: Schema.optional(ContentEdits),
+  /** The whole source of a new page (CREATE_PAGE). */
+  content: Schema.optional(Schema.String.pipe(Schema.maxLength(EXECUTION_MAX_NEW_PAGE_CHARS), Schema.filter(s => s.trim().length > 0))),
 })
 export type ExecutionActionValue = typeof ExecutionActionValue.Type
 
@@ -51,6 +57,7 @@ export type ExecutionEdit =
   | { readonly kind: "ADD_JSON_LD"; readonly json: string }
   | { readonly kind: "SET_IMAGE_ALT"; readonly src: string; readonly alt: string }
   | { readonly kind: "REPLACE_MARKDOWN"; readonly edits: ContentEdits }
+  | { readonly kind: "CREATE_PAGE"; readonly content: string }
 
 /**
  * The edit a request asks for, or null when its value does not fit the kind:
@@ -64,6 +71,7 @@ export const executionEdit = (kind: ExecutionActionKind, value: ExecutionActionV
   switch (kind) {
     case "REMOVE_NOINDEX_META": return only("") ? { kind } : null
     case "REPLACE_MARKDOWN": return only("edits") && v.edits?.length ? { kind, edits: v.edits } : null
+    case "CREATE_PAGE": return only("content") ? { kind, content: v.content!.endsWith("\n") ? v.content! : `${v.content!}\n` } : null
     case "SET_TITLE": return only("title") ? { kind, title: v.title!.trim() } : null
     case "SET_META_DESCRIPTION": return only("description") ? { kind, description: v.description!.trim() } : null
     case "ADD_JSON_LD": return only("jsonLd") ? { kind, json: v.jsonLd! } : null
@@ -124,7 +132,19 @@ export const executionPathAllowed = (path: string, allowed: ReadonlyArray<string
 
 /** Content edits never use the HTML transformer, and HTML edits never touch MDX. */
 export const executionKindMatchesPath = (kind: ExecutionActionKind, path: string): boolean =>
-  executionPathProblem(path) === null && (kind === "REPLACE_MARKDOWN" ? /\.mdx?$/i.test(path) : /\.html?$/i.test(path))
+  executionPathProblem(path) === null && (kind === "CREATE_PAGE" || (kind === "REPLACE_MARKDOWN" ? /\.mdx?$/i.test(path) : /\.html?$/i.test(path)))
+
+/**
+ * Text a rendered new page must show to count as live: its HTML <title>, or a
+ * Markdown/MDX front-matter title or first heading. Null when the page has none,
+ * so the live check stays inconclusive rather than guessing.
+ */
+export const newPageMarker = (path: string, content: string): string | null => {
+  const clean = (s: string | undefined) => { const t = s?.trim().replace(/^["']|["']$/g, "").trim(); return t && t.length >= 3 ? t : null }
+  if (/\.html?$/i.test(path)) return clean(/<title[^>]*>([^<]+)<\/title>/i.exec(content)?.[1])
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1]
+  return clean(front ? /^title:\s*(.+)$/m.exec(front)?.[1] : undefined) ?? clean(/^#\s+(.+)$/m.exec(content)?.[1])
+}
 
 /**
  * Repositories OpenRecord may never write to as an execution target,

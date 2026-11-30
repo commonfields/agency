@@ -1017,6 +1017,16 @@ pub fn campaign_open(s: &mut App) {
         }).collect(),
     };
     s.campaign_timeline = s.campaign_open.clone().map(|id| (id, timeline));
+    let source = |source: &str, medium: &str, sessions: u64, key_events: u64| crate::api::TrafficSource { source: source.into(), medium: medium.into(), sessions, key_events };
+    let link = |title: &str, channel: &str, src: &str, medium: &str| crate::api::TrackedLink { title: title.into(), channel: channel.into(),
+        url: Some(format!("https://northstar.test/pricing-guide?utm_source={src}&utm_medium={medium}&utm_campaign=or-3f2a1b9c")) };
+    s.campaign_results = s.campaign_open.clone().map(|id| (id, crate::api::CampaignResults {
+        traffic: crate::api::CampaignTraffic { status: "READ".into(), campaign_tag: "or-3f2a1b9c".into(), sessions: 412, key_events: 23,
+            date_start: crate::format::iso_date(crate::format::now() - 18 * 86_400), thresholded: false,
+            sources: vec![source("linkedin", "social", 214, 13), source("newsletter", "email", 151, 9), source("x", "social", 47, 1)] },
+        tracking: crate::api::CampaignTracking { campaign_tag: "or-3f2a1b9c".into(), destination: Some("https://northstar.test/pricing-guide".into()),
+            links: vec![link("Email the trial list", "EMAIL", "newsletter", "email"), link("LinkedIn carousel", "SOCIAL", "linkedin", "social")] },
+    }));
     s.campaign_runs = Load::Ready(vec![crate::api::CampaignRun {
         campaign_revision: 4, status: "WAITING_FOR_APPROVAL".into(), stale: false,
         tasks: vec![crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },

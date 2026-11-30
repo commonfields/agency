@@ -68,12 +68,16 @@ export const prepareConnectedExecution = (session: Session, businessId: string, 
     if (!info || info.fullName.toLowerCase() !== `${target.owner}/${target.repository}`.toLowerCase()) return yield* refuse("RepositoryNotFound")
     const baseCommitSha = yield* mapped(() => transport.branchHead(target.owner, target.repository, target.baseBranch))
     if (!baseCommitSha) return yield* refuse("BaseBranchNotFound")
-    const file = yield* mapped(() => transport.file(target.owner, target.repository, input.filePath, baseCommitSha))
+    const found = yield* mapped(() => transport.file(target.owner, target.repository, input.filePath, baseCommitSha))
+    // A new page is written only where nothing exists yet; it never overwrites a file.
+    // The empty source stands in for "no file": the worker checks the path is still free.
+    if (edit.kind === "CREATE_PAGE" && found.kind !== "missing") return yield* refuse(found.kind === "file" ? "PageAlreadyExists" : "PageNotSupported")
+    const file = edit.kind === "CREATE_PAGE" ? { kind: "file" as const, content: "", blobSha: gitBlobSha("") } : found
     if (file.kind !== "file") return yield* refuse(file.kind === "missing" ? "PageNotFound" : "PageNotSupported")
     if (Buffer.byteLength(file.content, "utf8") > EXECUTION_MAX_FILE_BYTES) return yield* refuse("PageNotSupported")
     if (gitBlobSha(file.content) !== file.blobSha) return yield* refuse("PageNotSupported")
     // A deterministic page edit. Anything it cannot do safely (an ambiguous page, a change that changes nothing) is refused, never guessed.
-    const after = edit.kind === "REPLACE_MARKDOWN" ? applyContentEdits(file.content, edit.edits) : applyPageEdit(file.content, edit)
+    const after = edit.kind === "CREATE_PAGE" ? edit.content : edit.kind === "REPLACE_MARKDOWN" ? applyContentEdits(file.content, edit.edits) : applyPageEdit(file.content, edit)
     if (after === null || (edit.kind === "REMOVE_NOINDEX_META" && robotsNoindex.test(after))) return yield* refuse("NotApplicable")
     if (Buffer.byteLength(after, "utf8") > EXECUTION_MAX_FILE_BYTES) return yield* refuse("PageNotSupported")
     const beforeSha256 = sha256Text(file.content), afterSha256 = sha256Text(after)

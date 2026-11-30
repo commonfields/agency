@@ -476,6 +476,8 @@ pub struct App {
     pub campaign_runs: Load<Vec<crate::api::CampaignRun>>,
     /// The timing of the campaign with this id, and its plot's measured width.
     pub campaign_timeline: Option<(String, crate::api::CampaignTimeline)>,
+    /// Traffic from the campaign's own links, and the links to share, for the campaign with this id.
+    pub campaign_results: Option<(String, crate::api::CampaignResults)>,
     pub campaign_plot_w: f32,
     /// The account pages: usage and its period, the businesses and clients
     /// lists, and the search and order those lists are in.
@@ -756,6 +758,7 @@ impl App {
             campaign_run_id: None,
             campaign_runs: Load::Idle,
             campaign_timeline: None,
+            campaign_results: None,
             campaign_plot_w: 0.0,
             usage: Load::Idle,
             usage_days: 30,
@@ -1194,6 +1197,7 @@ impl App {
         self.campaign_run_id = None;
         self.campaign_runs = Load::Idle;
         self.campaign_timeline = None;
+        self.campaign_results = None;
         self.answer = None;
         self.campaign_open = None;
         self.insights = Load::Idle;
@@ -3051,6 +3055,8 @@ impl App {
             }
             Reply::CampaignTimeline(b, id, t) if here(self, &b) => self.campaign_timeline = Some((id, t)),
             Reply::CampaignTimeline(..) => {}
+            Reply::CampaignResults(b, id, r) if here(self, &b) => self.campaign_results = Some((id, r)),
+            Reply::CampaignResults(..) => {}
             Reply::CampaignRuns(b, id, r) if here(self, &b) && self.campaign_run_id.as_deref() == Some(id.as_str()) => self.campaign_runs = to_load(self.failed(r)),
             Reply::CampaignPublication(b, id, result) if here(self, &b) => {
                 match self.failed(result) {

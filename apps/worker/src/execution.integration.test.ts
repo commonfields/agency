@@ -137,6 +137,45 @@ suite("connected execution runner against a fixture provider (MOCK_ADAPTER_PASS,
     expect(fetched).toBe(false)
   })
 
+  it("adds a new campaign page without overwriting anything, and observes it live by its heading", async () => {
+    const f = await fixture(), filePath = "pages/spring-offer.md", liveUrl = "https://salon.test/spring-offer"
+    const content = "---\ntitle: Spring colour offer\n---\n\n# Book your spring colour\n\nTwenty percent off in March.\n"
+    const empty = ""
+    const baseCommitSha = (await f.gh.transport.branchHead(f.owner, f.repo, "main"))!
+    const patchSha256 = executionPatchSha256({ actionKind: "CREATE_PAGE", owner: f.owner, repository: f.repo, baseBranch: "main", baseCommitSha, filePath, liveUrl, beforeSha256: sha256Text(empty), afterSha256: sha256Text(content) })
+    const over = { actionKind: "CREATE_PAGE" as const, actionValue: { content }, filePath, liveUrl, baseCommitSha, baseBlobSha: gitBlobSha(empty), afterBlobSha: gitBlobSha(content),
+      beforeSha256: sha256Text(empty), afterSha256: sha256Text(content), afterContent: content, diff: unifiedDiff(filePath, diffLines(empty, content)), patchSha256 }
+    // The database refuses a new page that claims any base but the empty source.
+    await expect(authorized(f, undefined, { ...over, baseBlobSha: gitBlobSha(BEFORE) })).rejects.toBeTruthy()
+    let { op } = await dispatched(f, over)
+    const runner = await runnerFor(f, [op.id], { live: liveSite("<html><head><title>Spring colour offer | Salon</title></head><body><h1>Book your spring colour</h1></body></html>") })
+    await runner.steps(3)
+    op = await get(f, op)
+    expect(op.state).toBe("AWAITING_MERGE")
+    expect(f.gh.branches.get(`openrecord/exec-${op.id}`)!.files.get(filePath)).toBe(content)
+    expect(f.gh.branches.get("main")!.files.has(filePath)).toBe(false)
+    f.gh.merge(1, { mergedAt: "2026-11-30T09:30:00.000Z" })
+    op = await settle(f, op, runner, o => o.liveChecks.length > 0)
+    expect(op.state).toBe("VERIFIED")
+    expect(op.liveChecks[0]).toMatchObject({ result: "CHANGE_OBSERVED" })
+    expect(f.gh.branches.get("main")!.files.get(filePath)).toBe(content)
+  })
+
+  it("stops a new page when a file appears at its path after approval", async () => {
+    const f = await fixture(), filePath = "pages/taken.md", content = "# Taken\n"
+    const baseCommitSha = (await f.gh.transport.branchHead(f.owner, f.repo, "main"))!
+    const patchSha256 = executionPatchSha256({ actionKind: "CREATE_PAGE", owner: f.owner, repository: f.repo, baseBranch: "main", baseCommitSha, filePath, liveUrl: "https://salon.test/taken", beforeSha256: sha256Text(""), afterSha256: sha256Text(content) })
+    let { op } = await dispatched(f, { actionKind: "CREATE_PAGE", actionValue: { content }, filePath, liveUrl: "https://salon.test/taken", baseCommitSha, baseBlobSha: gitBlobSha(""), afterBlobSha: gitBlobSha(content),
+      beforeSha256: sha256Text(""), afterSha256: sha256Text(content), afterContent: content, diff: unifiedDiff(filePath, diffLines("", content)), patchSha256 })
+    f.gh.editBase(filePath, "# Someone else's page\n")
+    const runner = await runnerFor(f, [op.id])
+    await runner.steps(2)
+    op = await get(f, op)
+    expect(op.state).toBe("BLOCKED")
+    expect(f.gh.prs).toHaveLength(0)
+    expect(f.gh.branches.get("main")!.files.get(filePath)).toBe("# Someone else's page\n")
+  })
+
   it("Scenario A: one authorized change becomes one pull request, one verified merge and one linked receipt; the live site is a separate fact", async () => {
     const f = await fixture()
     // Detect the issue with the real page classifier. The finding row is a labelled fixture: the shared site-inspection

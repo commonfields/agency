@@ -493,6 +493,7 @@ fn detail(s: &App, t: &Theme, c: &Campaign) -> El {
         .child(campaign_loop(s, t, c))
         .child(kit::responsive_cols(s, vec![brief, measure]))
         .child(delivery(s, t, c))
+        .children(traffic(s, t, c))
         .child(tasks)
         .child(kit::responsive_cols(s, vec![ready, results]))
         .child(label(
@@ -510,6 +511,56 @@ fn detail(s: &App, t: &Theme, c: &Campaign) -> El {
         ))
 }
 
+
+/// Visits and key events that came through this campaign's own tagged links, and the links to share.
+fn traffic(s: &App, t: &Theme, c: &Campaign) -> Option<El> {
+    let (_, r) = s.campaign_results.as_ref().filter(|(id, _)| *id == c.id)?;
+    let tr = &r.traffic;
+    let mut body = col().w_full().gap(16.0);
+    match tr.status.as_str() {
+        "READ" => {
+            let since = if tr.date_start.is_empty() { String::new() } else { format!("Since {}", short(&tr.date_start)) };
+            body = body.child(kit::tiles(vec![
+                kit::tile(t, "cpt-visits", "Visits from campaign links", tr.sessions.to_string(), None, Some(since.clone())).min_w(200.0),
+                kit::tile(t, "cpt-key", "Key events in those visits", tr.key_events.to_string(), None, Some("Signups, purchases or other key events".into())).min_w(200.0),
+            ]));
+            if !tr.sources.is_empty() {
+                const COLS: [Column; 3] = [column("Source", 0.0, false), column("Visits", 90.0, true), column("Key events", 100.0, true)];
+                let rows = tr.sources.iter().map(|x| vec![
+                    kit::text(t, if x.medium.is_empty() { x.source.clone() } else { format!("{} ({})", x.source, x.medium) }),
+                    label(x.sessions.to_string(), type_::SM_13.features("'tnum' 1"), t.foreground),
+                    label(x.key_events.to_string(), type_::SM_13.features("'tnum' 1"), t.foreground),
+                ]).collect();
+                body = body.child(kit::table(t, "cpt-sources", &COLS, rows));
+            }
+            if tr.thresholded {
+                body = body.child(kit::note(t, "Google withheld some small numbers for privacy, so the real totals may be a little higher."));
+            }
+        }
+        "NOT_STARTED" => body = body.child(kit::note(t, "The campaign has not started yet. Visits are counted from its launch date.")),
+        "UNAVAILABLE" => body = body.child(kit::note(t, "Google Analytics could not be read just now. Try again later.")),
+        _ => body = body.child(kit::note(t, "Connect Google Analytics on the Channels page to count visits and signups from this campaign's links."))
+            .child(campaign_button(t, "cpt-connect", "Open Channels", Variant::Outline).on_press(|s: &mut App| s.show_page(crate::state::Page::Channels))),
+    }
+    let links: Vec<_> = r.tracking.links.iter().filter_map(|l| l.url.as_ref().map(|u| (l, u.clone()))).collect();
+    if !links.is_empty() {
+        let mut list = col().w_full().gap(10.0).child(label("Links to use in each post, email or ad", type_::SM_MEDIUM, t.foreground));
+        for (k, (l, url)) in links.into_iter().enumerate() {
+            let copy = url.clone();
+            list = list.child(col().key(format!("cpt-link-{k}")).w_full().gap(4.0)
+                .child(label(l.title.clone(), type_::SM_13, t.foreground).wrap())
+                .child(row().w_full().gap(8.0).center_y()
+                    .child(label(url, type_::XS.mono(), t.muted_foreground).truncate().grow(1.0).min_w(0.0).selectable(true))
+                    .child(label("Copy", type_::XS_MEDIUM, t.foreground).key(format!("cpt-copy-{k}")).role("button").cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut App, tx| { tx.copy(copy.clone()); s.notice = Some("Link copied".into()); }))));
+        }
+        body = body.child(list);
+    } else if r.tracking.destination.is_none() {
+        body = body.child(kit::note(t, "Set the page this campaign sends people to, and each post or email gets its own tagged link here."));
+    }
+    let sub = if tr.campaign_tag.is_empty() { None } else { Some(format!("Counted from links tagged {}. Visits through them, not proof the campaign caused them.", tr.campaign_tag)) };
+    Some(kit::panel(t, "cp-traffic", "Results from your links", sub, None, 0.0, body))
+}
 
 fn campaign_request(c: &Campaign, phase: usize) -> String {
     let work = match phase {
