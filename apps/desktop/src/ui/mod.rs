@@ -117,7 +117,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // The artifact page is loaded here and moved every frame to where its slot
     // is drawn (`follow_drawn`); folding the panel, it rides out with it.
     if s.side_shown() && !s.artifact_visible() { crate::native_preview::clear(); }
-    if s.preview_visible() {
+    // A diagram opened over the window hides the native pages under it.
+    if s.diagram_view.is_some() {
+        crate::native_preview::hide();
+        crate::native_preview::browser_hide();
+    } else if s.preview_visible() {
         if let (Some(rect), Some(a)) = (s.preview_rect, s.front_artifact().and_then(|p| p.loaded.ready())) {
             crate::native_preview::show(&a.page(), rect, false);
         }
@@ -126,7 +130,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         crate::native_preview::hide();
     }
     // The browser tab's page sits over its slot only while nothing is drawn over it.
-    if s.browser_visible() {
+    if s.diagram_view.is_some() {
+    } else if s.browser_visible() {
         if let Some(rect) = s.side.browser.rect { crate::native_preview::browser_show(None, s.gliding(2, rect)); }
         crate::native_preview::browser_zoom(if s.side.browser.zoom > 0.0 { s.side.browser.zoom } else { 1.0 });
         // While a menu or dialog is open over it, clicks are the app's.

@@ -24,12 +24,12 @@ pub fn toggle(t: &Theme, open: bool) -> El {
 pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
     let tab = s.side_tab();
     let body = match &tab {
-        SideTab::Artifact(_) => super::artifacts::view(s, t),
+        SideTab::Artifact(_) => super::artifacts::view(s, t, k),
         SideTab::Helper(_) => match s.front_helper() {
             Some((id, load)) => super::agent::helper_pane(s, t, k, id, load),
-            None => browser(s, t),
+            None => browser(s, t, k),
         },
-        SideTab::Browser => browser(s, t),
+        SideTab::Browser => browser(s, t, k),
         SideTab::Launcher => launcher(s, t),
         SideTab::Analytics | SideTab::Page(crate::state::Page::Overview) => col().key("side-analytics").w_full().grow(1.0).min_h(0.0).child(super::overview::view(s, t, true)),
         SideTab::CampaignBrief => match s.campaign_editor {
@@ -116,6 +116,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
                     .key("artifact-chat")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .on_drawn_layout(|_: &mut App, r: [f32; 4]| crate::native_preview::preview_keep(&[r]))
+                    .children(super::agent::panel_thread_card(s, ct, k).map(|c| c.mx(16.0).mb(8.0)))
                     .child(super::agent::composer(s, ct, &business, crate::state::ComposerSlot::Side, true)),
             );
         }
@@ -135,14 +136,14 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
             .label("Side panel")
             .child(strip(s, t, &tab, lead))
             .child(col().w_full().grow(1.0).min_h(0.0).child(body))
-            .children(chat_box(s, t, &tab)),
+            .children(chat_box(s, t, k, &tab)),
         &t.control_shadow,
     )
 }
 
 /// Under an artifact or a helper, the main chat box, the same in look and use,
 /// where the main chat has its own.
-fn chat_box(s: &App, t: &Theme, tab: &SideTab) -> Option<El> {
+fn chat_box(s: &App, t: &Theme, k: &Kit, tab: &SideTab) -> Option<El> {
     let ready = match tab {
         SideTab::Artifact(_) => {
             s.front_artifact().is_some_and(|p| p.loaded.ready().is_some()) && !s.artifact_preview_float()
@@ -153,7 +154,13 @@ fn chat_box(s: &App, t: &Theme, tab: &SideTab) -> Option<El> {
         _ => false,
     };
     let business = s.active_business().map(|b| b.name.clone()).unwrap_or_default();
-    ready.then(|| col().w_full().pt(8.0).child(super::agent::composer(s, t, &business, crate::state::ComposerSlot::Side, false)))
+    ready.then(|| {
+        col()
+            .w_full()
+            .pt(8.0)
+            .children(super::agent::panel_thread_card(s, t, k).map(|c| c.mx(16.0).mb(8.0)))
+            .child(super::agent::composer(s, t, &business, crate::state::ComposerSlot::Side, false))
+    })
 }
 
 /// What a tab shows on the strip: its icon and name.
@@ -435,9 +442,10 @@ fn sources(s: &App, t: &Theme, i: usize) -> El {
         let (glyph, tone) = super::agent::source_mark(t, &cit.kind, url.is_some());
         let hover = format!("side-source:{j}");
         let hovered = s.row_hover.as_deref() == Some(hover.as_str());
-        let icon = row().size(24.0, 24.0).radius(12.0).center()
+        // The site's own icon for a web page, as in the chat.
+        let icon = super::agent::site_face(s, url.as_deref(), 24.0).unwrap_or_else(|| row().size(24.0, 24.0).radius(12.0).center()
             .fill(tone.map_or(t.accent, |c| c.alpha(if t.dark { 0.2 } else { 0.13 })))
-            .child(ico(glyph, 12.0, tone.unwrap_or(t.muted_foreground)));
+            .child(ico(glyph, 12.0, tone.unwrap_or(t.muted_foreground))));
         let text = col().grow(1.0).min_w(0.0).gap(1.0)
             .child(label(name, type_::SM, t.foreground).truncate())
             .children(url.as_deref().map(|u| label(u.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").to_string(), type_::XS, t.muted_foreground).truncate()));
@@ -603,7 +611,7 @@ fn diff_line(t: &Theme, l: &crate::changes::Line) -> El {
 
 /// The browser: back, forward, reload and the address on one line, the page
 /// (or, before one is open, a start list) under it.
-fn browser(s: &App, t: &Theme) -> El {
+fn browser(s: &App, t: &Theme, k: &Kit) -> El {
     let b = &s.side.browser;
     let open = b.url.is_some();
     let (back, forward, loading) = if open { native_preview::browser_state() } else { (false, false, false) };
@@ -745,6 +753,7 @@ fn browser(s: &App, t: &Theme) -> El {
                     // The chat box and its details on the page itself, no card behind them.
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .on_drawn_layout(|_: &mut App, r: [f32; 4]| native_preview::browser_keep(&[r]))
+                    .children(super::agent::panel_thread_card(s, ct, k).map(|c| c.mx(16.0).mb(8.0)))
                     .child(super::agent::composer(s, ct, &business, crate::state::ComposerSlot::Side, true)),
             );
         }

@@ -48,8 +48,9 @@ export interface BuiltContext {
   readonly budgetChars: number
 }
 
-/** The resume brief (6,000 characters) plus the business memory (3,000) and their separator. */
-const RESUME_CHARS = 9100
+/** The resume brief (6,000 characters), open insider questions (about 1,000), the business memory (3,000)
+ * and the team's insider knowledge (3,000), with their separators. */
+export const RESUME_CHARS = 13100
 export const buildContext = (history: ReadonlyArray<ContextMessage>, message: string, budget: ContextBudget = DEFAULT_CONTEXT_BUDGET, resumeContext?: string): BuiltContext => {
   const resume = resumeContext?.slice(0, Math.min(RESUME_CHARS, Math.max(0, budget.historyChars))) ?? ""
   const historyBudget = Math.max(0, budget.historyChars - resume.length)

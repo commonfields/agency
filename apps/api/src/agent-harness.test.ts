@@ -199,6 +199,11 @@ describe("tool registry and interruption notes", () => {
     // The model no longer supplies retry identity for growth proposals.
     expect(JSON.stringify(agentDeclarations.find(d => d.name === "propose_growth_opportunity"))).not.toContain("idempotencyKey")
     expect(toolLabel("read_growth_goal")).toBe("Reading growth goal")
+    expect(toolLabel("read_web_page", { url: "https://www.tonychen.xyz/post" })).toBe("Browsing tonychen.xyz")
+    expect(toolLabel("read_web_pages", { urls: ["a.io/x", "https://a.io/y", "a.io/z"] })).toBe("Browsing 3 pages on a.io")
+    expect(toolLabel("read_web_pages", { urls: ["a.io", "b.io"] })).toBe("Browsing 2 pages")
+    expect(toolLabel("search_web", { query: "agent  harness" })).toBe("Searching the web for “agent harness”")
+    expect(toolLabel("read_web_page", { url: 7 })).toBe("Browsing a page")
     expect(proposalReceipt(saved)).toEqual({ proposalId: "proposal-fixture", status: "PROPOSED", executed: false, questionId: "question-fixture" })
   })
 

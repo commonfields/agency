@@ -24,6 +24,8 @@ export type BusinessChannelKind =
 
 export interface BusinessSignals {
   readonly siteName: string | null
+  /** The site's own icon, as an absolute http(s) URL: the largest it declares, else /favicon.ico. */
+  readonly iconUrl?: string | null
   readonly title: string | null
   readonly description: string | null
   readonly headings: ReadonlyArray<string>
@@ -87,6 +89,21 @@ export const extractBusinessSignals = (html: string, finalUrl: string): Business
   const title = clean($("title").first().text(), 200)
   const description = meta('meta[name="description" i]') ?? meta('meta[property="og:description" i]')
   const siteName = meta('meta[property="og:site_name" i]') ?? meta('meta[name="application-name" i]')
+  // The site's own icon: an apple-touch-icon is large and square, then the
+  // largest declared icon; with none declared, browsers fall back to /favicon.ico.
+  const icons: Array<{ url: string; rank: number }> = []
+  $("link[rel][href]").each((_i, el) => {
+    const rel = ($(el).attr("rel") ?? "").toLowerCase().split(/\s+/)
+    if (!rel.includes("icon") && !rel.includes("apple-touch-icon") && !rel.includes("apple-touch-icon-precomposed")) return
+    let url: URL
+    try { url = new URL(($(el).attr("href") ?? "").trim(), base) } catch { return }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return
+    if (/\.svg(\?|$)/i.test(url.pathname) || ($(el).attr("type") ?? "").includes("svg")) return
+    const size = Math.max(0, ...(($(el).attr("sizes") ?? "").match(/\d+/g) ?? []).map(Number))
+    icons.push({ url: url.toString().slice(0, 500), rank: (rel.some(r => r.startsWith("apple-touch-icon")) ? 1000 : 0) + Math.min(size, 512) })
+  })
+  icons.sort((a, b) => b.rank - a.rank)
+  const iconUrl = icons[0]?.url ?? new URL("/favicon.ico", base).toString()
   const robots = ($('meta[name="robots" i]').first().attr("content") ?? "").toLowerCase()
 
   const headings: string[] = []
@@ -144,6 +161,7 @@ export const extractBusinessSignals = (html: string, finalUrl: string): Business
 
   return {
     siteName,
+    iconUrl,
     title,
     description,
     headings,

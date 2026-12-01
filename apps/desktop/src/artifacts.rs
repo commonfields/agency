@@ -24,6 +24,34 @@ pub struct Version {
     pub title: String,
 }
 
+/// A Markdown document with a diagram, a chart or a generated view in it,
+/// ready to draw as the chat draws a reply: the reading page cannot run the
+/// diagram renderer (it allows no scripts), so these are drawn by the app.
+/// An unlabelled code block that opens as a Mermaid diagram counts as one.
+pub fn native_body(a: &Artifact) -> Option<String> {
+    if a.format != "MARKDOWN" {
+        return None;
+    }
+    const DIAGRAMS: [&str; 7] = ["flowchart", "graph", "sequenceDiagram", "stateDiagram", "classDiagram", "erDiagram", "journey"];
+    let mut out = String::with_capacity(a.content.len());
+    let mut lines = a.content.lines().peekable();
+    let mut inside = false;
+    while let Some(line) = lines.next() {
+        let fence = line.trim_start().starts_with("```");
+        if fence && !inside && line.trim() == "```" && lines.peek().is_some_and(|next| DIAGRAMS.iter().any(|d| next.trim_start().starts_with(d))) {
+            out.push_str("```mermaid\n");
+            inside = true;
+            continue;
+        }
+        if fence {
+            inside = !inside;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    ["```mermaid", "```ui", "```chart"].iter().any(|f| out.contains(f)).then_some(out)
+}
+
 /// The reading style a Markdown artifact is shown in: the app's own colours
 /// for the current theme and the chat's text size. The server's reading page
 /// (a cream sheet at 17 px) is meant for a browser; inside the app the page
@@ -171,7 +199,7 @@ impl App {
         self.side_shown()
     }
     pub fn preview_visible(&self) -> bool {
-        self.artifact_visible() && self.front_artifact().is_some_and(|p| !p.source && p.loaded.ready().is_some())
+        self.artifact_visible() && self.front_artifact().is_some_and(|p| !p.source && p.loaded.ready().is_some_and(|a| native_body(a).is_none()))
     }
 
     /// An artifact preview runs to the panel's foot with the chat box over it.

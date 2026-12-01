@@ -88,7 +88,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         .gap(16.0)
         .items_start()
         .child(col().grow(1.0).min_w(0.0).child(page_header(t, "Channels", &format!("The accounts your agent works through for {name}. It reads results from them and changes nothing until you approve it."))))
-        .child(button(t, "channels-refresh", "Check again", Variant::Outline).on_press(|s: &mut App| s.refresh()));
+        .child(checking_button(s, t, "channels-refresh", "Check again"));
     if s.channel_setup.is_some() { return col().w_full().gap(20.0).child(header).child(super::channel_setup::view(s, t)); }
     let status = match &s.channel_status {
         Load::Ready(st) => st,
@@ -116,7 +116,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         waiting += 1;
         let setup_key = r.key;
         let act = button(t, &format!("channel-need-{}", r.key), action, Variant::Primary);
-        let act = if r.state.is_none() { act.on_press(|s: &mut App| s.refresh()) } else { act.on_press(move |s: &mut App| s.open_channel(setup_key)) };
+        let act = if r.state.is_none() { act.on_press(|s: &mut App| s.check_channels()) } else { act.on_press(move |s: &mut App| s.open_channel(setup_key)) };
         needs = needs.child(kit::callout(t, &format!("channel-needs-{}", r.key), tone, what, why.to_string(), Some(act)));
     }
 
@@ -144,9 +144,6 @@ pub fn view(s: &App, t: &Theme) -> El {
         }
         c = c.child(kit::panel(t, &format!("channel-group-{title}"), title, Some(sub.into()), None, 0.0, list));
     }
-
-    // 4. More the agent can use, two to a row.
-    c = c.child(tools(t, &business));
 
     // Profiles the homepage links to, as chips.
     let profiles: Vec<&crate::api::Channel> = s.channels.ready().map(|l| l.iter().filter(|c| c.key.starts_with("profile:")).collect()).unwrap_or_default();
@@ -247,11 +244,16 @@ pub fn connections(s: &App, t: &Theme) -> El {
     }
     let hovered = s.row_hover.as_deref() == Some("connections-refresh");
     let refresh = row().key("connections-refresh").w_full().h(44.0).px(10.0).gap(12.0).radius(6.0).center_y()
-        .role("button").label("Check again").focusable(true).cursor(Cursor::Pointer)
+        .role("button").label(if s.channels_checking { "Checking the accounts" } else { "Check again" }).focusable(true).cursor(Cursor::Pointer)
         .on_hover_change(super::widgets::track_hover("connections-refresh".into()))
-        .on_press(|s: &mut App| s.refresh())
-        .child(ico(&icons::REFRESH_CW, 14.0, t.foreground))
-        .child(label("Check again", type_::XS_MEDIUM, t.foreground));
+        .on_press(|s: &mut App| s.check_channels())
+        .child(if s.channels_checking {
+            let spin = ico(&icons::LOADER, 14.0, t.foreground);
+            if s.prefs.reduce_motion { spin } else { spin.looping(rune::LoopSpec::rotation(1.2)) }
+        } else {
+            ico(&icons::REFRESH_CW, 14.0, t.foreground)
+        })
+        .child(label(if s.channels_checking { "Checking…" } else { "Check again" }, type_::XS_MEDIUM, t.foreground));
     col().w_full().items_center().pt(super::agent::home_stack_top(s))
         .child(list.child(super::widgets::highlight(t, refresh, hovered, false)))
 
@@ -270,7 +272,7 @@ fn channel_row(t: &Theme, _business: &str, r: &Row) -> El {
         _ => (t.partial, "Status could not load".to_string(), "Check again", Variant::Outline),
     };
     let act = button(t, &format!("channel-act-{key}"), action, variant).min_w(104.0);
-    let act = if r.state.is_none() { act.on_press(|s: &mut App| s.refresh()) } else { act.on_press(move |s: &mut App| s.open_channel(setup_key)) };
+    let act = if r.state.is_none() { act.on_press(|s: &mut App| s.check_channels()) } else { act.on_press(move |s: &mut App| s.open_channel(setup_key)) };
     row()
         .key(format!("channel-row-{key}"))
         .w_full()
@@ -296,10 +298,30 @@ fn channel_row(t: &Theme, _business: &str, r: &Row) -> El {
         .child(act)
 }
 
-/// Optional work starts in the desktop conversation, with human approval preserved.
-fn tools(t: &Theme, _business: &str) -> El {
-    kit::panel(t, "channel-agent-help", "More the agent can do", Some("Plan measurement and research with your agent.".into()), None, 16.0,
-        row().w_full().gap(12.0)
-            .child(button(t, "channel-schedule-help", "Plan AI answer tracking", Variant::Outline).on_press(|s: &mut App| s.ask_agent("Help me plan AI answer tracking for this business. Read the existing questions, goal and tracking setup, then tell me what needs configuring. Do not claim a schedule is active unless you verify it.")))
-            .child(button(t, "channel-research-help", "Review research sources", Variant::Outline).on_press(|s: &mut App| s.ask_agent("Review the research sources available to this business and tell me which useful sources are missing. Do not claim a source is connected unless verified."))))
+/// "Check again", which turns its loader and says "Checking…" until the accounts are back.
+fn checking_button(s: &App, t: &Theme, key: &str, text: &str) -> El {
+    let busy = s.channels_checking;
+    let ink = t.foreground;
+    let spin = ico(&icons::LOADER, 14.0, ink);
+    let spin = if s.prefs.reduce_motion { spin } else { spin.looping(rune::LoopSpec::rotation(1.2)) };
+    let b = row()
+        .key(key.to_string())
+        .h(32.0)
+        .px(12.0)
+        .gap(6.0)
+        .radius(8.0)
+        .center_y()
+        .border(1.0, t.border)
+        .fill(t.card)
+        .hover(t.accent)
+        .role("button")
+        .label(if busy { "Checking the accounts" } else { text })
+        .focusable(!busy)
+        .disabled(busy)
+        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+        .live_region(rune::LiveRegion::Polite)
+        .on_press(|s: &mut App| s.check_channels())
+        .child(if busy { spin } else { ico(&icons::REFRESH_CW, 14.0, ink) })
+        .child(label(if busy { "Checking…" } else { text }, rune::TextStyle::new(13.0, 500.0).lh(18.0), ink));
+    shadows(b, &t.control_shadow)
 }

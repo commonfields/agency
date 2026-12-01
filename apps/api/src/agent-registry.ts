@@ -8,7 +8,8 @@
 // a pending proposal of the same kind, or a server-derived idempotency key.
 // That makes a retried or resumed run safe without trusting model input.
 import { Effect, Schema } from "effect"
-import { blankDeclaration, leaveBlank } from "./agent-blanks.js"
+import { blankDeclaration, leaveBlankFor } from "./agent-blanks.js"
+import { dispatchInsider, insiderDeclarations } from "./insider-knowledge.js"
 import { planDeclaration, updatePlan } from "./agent-plan.js"
 import { campaignPublicationDeclarations, dispatchCampaignPublication } from "./campaign-publication.js"
 import { campaignResultsDeclarations, dispatchCampaignResults } from "./campaign-results.js"
@@ -110,6 +111,12 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     run: (ctx, args) => dispatchInvestigation(ctx, declaration.name, args) })),
   ...memoryDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
     run: (ctx, args) => dispatchMemory(ctx, declaration.name, args) })),
+  // What the team shared about how the business really works: search it, or keep a transcript or notes from the chat.
+  ...insiderDeclarations.map((declaration): AgentToolSpec => {
+    const reads = declaration.name === "search_insider_knowledge"
+    return { declaration, effect: reads ? "read" : "record", replay: reads ? "safe" : "deduplicated", scope: "general",
+      run: (ctx, args) => dispatchInsider(ctx, declaration.name, args) }
+  }),
   // Research saves what it observed for the business; a repeat on the same day
   // returns the saved observation instead of reading the sources again.
   ...researchDeclarations.map((declaration): AgentToolSpec => {
@@ -149,8 +156,8 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     run: (ctx, args) => dispatchAcquisitionProposal(ctx.accountId, ctx.userId, ctx.businessId, declaration.name, args) })),
   ...AGENT_TOOLS.map((t): AgentToolSpec => ({ declaration: { name: t.name, description: t.description, parametersJsonSchema: t.parameters },
     effect: "read", replay: "safe", scope: "general", run: (ctx, args) => runAgentTool(ctx.accountId, ctx.businessId, t.name, args) })),
-  // A question left for the person while the work carries on; it writes nothing.
-  { declaration: blankDeclaration, effect: "read", replay: "safe", scope: "general", run: (_ctx, args) => leaveBlank(args) },
+  // A question left for the person while the work carries on. Only an INSIDER question is kept (deduplicated while open), for the team to answer.
+  { declaration: blankDeclaration, effect: "read", replay: "safe", scope: "general", run: (ctx, args) => leaveBlankFor(ctx, args) },
   // The plan shown beside the work as a checklist; it writes nothing.
   { declaration: planDeclaration, effect: "read", replay: "safe", scope: "general", run: (_ctx, args) => updatePlan(args) },
   { declaration: { name: "propose_check_run", description: "Prepare a REQUEST_CHECK proposal for a stored question. Never executes. Human approval and provider/model selection required.",
@@ -176,9 +183,42 @@ export const dispatchToolSpec = (ctx: ToolContext, name: string, args: unknown) 
 /** Short present-tense label for run progress, from the tool name alone. */
 const VERBS: Readonly<Record<string, string>> = { read: "Reading", discover: "Listing", propose: "Proposing", draft: "Drafting", prepare: "Preparing", compare: "Comparing", diagnose: "Diagnosing",
   delegate: "Delegating", message: "Messaging", cancel: "Cancelling", list: "Listing", search: "Searching", audit: "Auditing", open: "Opening", record: "Recording" }
-export const toolLabel = (name: string) => {
+export const toolLabel = (name: string, args?: unknown) => {
+  const named = webLabel(name, args)
+  if (named) return named
   const [verb = "", ...rest] = name.split("_")
   return `${VERBS[verb] ?? "Running"} ${rest.join(" ")}`.trim()
+}
+
+/** The site a web tool was pointed at, as its host ("tonychen.xyz"). */
+const hostOf = (url: unknown) => {
+  if (typeof url !== "string" || !url.trim()) return undefined
+  try { return new URL(/^[a-z][a-z0-9+.-]*:/i.test(url.trim()) ? url.trim() : `https://${url.trim()}`).hostname.replace(/^www\./, "") || undefined }
+  catch { return undefined }
+}
+
+/** What a web tool is doing, from its arguments: "Browsing tonychen.xyz", "Searching the web for …". */
+const webLabel = (name: string, args: unknown): string | undefined => {
+  const a = typeof args === "object" && args !== null ? args as Record<string, unknown> : {}
+  const host = hostOf(a["url"])
+  switch (name) {
+    case "read_web_page": return host ? `Browsing ${host}` : "Browsing a page"
+    case "assess_web_page": return host ? `Assessing ${host}` : "Assessing a page"
+    case "read_web_pages": {
+      const hosts = [...new Set((Array.isArray(a["urls"]) ? a["urls"] : []).map(hostOf).filter((h): h is string => !!h))]
+      const n = Array.isArray(a["urls"]) ? a["urls"].length : 0
+      if (hosts.length === 1) return n > 1 ? `Browsing ${n} pages on ${hosts[0]}` : `Browsing ${hosts[0]}`
+      return n > 1 ? `Browsing ${n} pages` : "Browsing pages"
+    }
+    case "search_web": {
+      const q = typeof a["query"] === "string" ? a["query"].trim().replace(/\s+/g, " ") : ""
+      return q ? `Searching the web for “${q.length > 60 ? `${q.slice(0, 59)}…` : q}”` : "Searching the web"
+    }
+    case "map_website": return host ? `Mapping ${host}` : "Mapping the website"
+    case "audit_website": return host ? `Auditing ${host}` : "Auditing the website"
+    case "measure_web_performance": return host ? `Measuring how fast ${host} loads` : "Measuring page speed"
+    default: return undefined
+  }
 }
 
 // Typed tool failures. The model gets a stable code, whether retrying can help
@@ -281,6 +321,8 @@ export const classifyToolFailure = (e: unknown): ToolFailure => {
     }
     return { ...toolFailure("REFUSED"), retryable: reason === "EditNotFound" || reason === "EditAmbiguous" || reason === "PageNeedsHtml", guidance: guidance[reason] ?? toolFailure("REFUSED").guidance }
   }
+  if (tag === "InsiderRefused") return { ...toolFailure("REFUSED"), guidance: (e as { reason?: string }).reason === "TooManySources"
+    ? "The business already keeps as many insider sources as it can. Ask the person to remove an outdated one in the app first." : "The text is empty. Nothing was saved." }
   if (tag === "MemoryFull") return { ...toolFailure("REFUSED"), guidance: "Business memory is full. Forget an outdated or less useful note with forget_memory first, then save this one." }
   if (tag === "AgentProposalRefused" || tag === "GrowthRefused" || tag === "AcquisitionRefused") return toolFailure("REFUSED")
   return toolFailure("TOOL_FAILED")

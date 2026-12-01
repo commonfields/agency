@@ -137,6 +137,7 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
                 .w_full()
                 .h(44.0)
                 .px(10.0)
+                .children(business.map(|b| crate::ui::widgets::business_logo(s, t, &b.id, &b.name, 24.0, 6.0)))
                 .child(
                     col()
                         .grow(1.0)
@@ -150,7 +151,10 @@ pub fn sidebar(s: &App, t: &Theme) -> El {
                 .child(ico(&icons::CHEVRONS_UP_DOWN, 16.0, t.muted_foreground));
         } else {
             // On the rail, a plain mark in place of the name.
-            b = b.size(36.0, 36.0).justify_center().child(ico(&icons::BUILDING, 16.0, t.muted_foreground));
+            b = b.size(36.0, 36.0).justify_center().child(match business {
+                Some(b) if s.logo(&b.id).is_some() => crate::ui::widgets::business_logo(s, t, &b.id, &b.name, 22.0, 6.0),
+                _ => ico(&icons::BUILDING, 16.0, t.muted_foreground),
+            });
         }
         if s.business_picker.is_some() {
             b = shadows(b.fill(t.accent), &t.control_shadow);
@@ -456,7 +460,8 @@ fn chat_history(s: &App, t: &Theme) -> El {
     }
     if grouped {
         for (key, name, chats) in chat_groups(s, &all) {
-            list = list.child(chat_group_header(s, t, &key, &name, chats.len()));
+            let working = chats.iter().any(|c| c.working || (s.chat_id.as_deref() == Some(c.id.as_str()) && matches!(s.turn, crate::state::Turn::Working { .. })));
+            list = list.child(chat_group_header(s, t, &key, &name, chats.len(), working));
             if !s.prefs.chat_groups_collapsed.iter().any(|k| k == &key) {
                 list = list.child(folder_chat_list(s, t, &key, &chats, archived, now));
             }
@@ -593,7 +598,7 @@ fn folder_chat_list(s: &App, t: &Theme, group_key: &str, chats: &[&ChatSummary],
     block
 }
 
-fn chat_group_header(s: &App, t: &Theme, key: &str, business: &str, count: usize) -> El {
+fn chat_group_header(s: &App, t: &Theme, key: &str, business: &str, count: usize, working: bool) -> El {
     let collapsed = s.prefs.chat_groups_collapsed.iter().any(|k| k == key);
     let toggle_key = key.to_string();
     let help = if collapsed {
@@ -617,8 +622,11 @@ fn chat_group_header(s: &App, t: &Theme, key: &str, business: &str, count: usize
         .cursor(Cursor::Pointer)
         .hover(t.hover_tint)
         .on_press(move |s: &mut App| s.toggle_chat_group(&toggle_key))
-        .child(ico(&icons::FOLDER, 14.0, t.muted_foreground))
+        // A business's chats sit under its logo; general chats under a folder.
+        .child(if key == "_general" { ico(&icons::FOLDER, 14.0, t.muted_foreground) } else { crate::ui::widgets::business_logo(s, t, key, business, 16.0, 4.0) })
         .child(label(business.to_string(), type_::XS_MEDIUM, t.muted_foreground).truncate().grow(1.0).min_w(0.0))
+        // Folded away, a chat inside still at work shows the chat's own glyph, before the count.
+        .children((collapsed && working).then(|| crate::ui::agent::live_glyph(s, t).key(format!("chat-group-working-{key}")).help("A chat in here is working")))
         .child(label(count.to_string(), type_::XS.features("'tnum' 1"), t.muted_foreground.alpha(0.7)))
 }
 
@@ -838,7 +846,7 @@ fn business_trend(s: &App, t: &Theme, card: &crate::state::PickerCard, on: bool)
     Some(row().opacity(if on { 1.0 } else { 0.0 }).motion(crate::ui::widgets::HOVER).child(crate::ui::inbox::sparkline(&n.days, tone, 96.0, 28.0)))
 }
 
-fn business_row(t: &Theme, card: &crate::state::PickerCard, note: Option<&str>, trend: Option<El>) -> El {
+fn business_row(s: &App, t: &Theme, card: &crate::state::PickerCard, note: Option<&str>, trend: Option<El>) -> El {
     row()
         .w_full()
         .min_h(44.0)
@@ -846,6 +854,11 @@ fn business_row(t: &Theme, card: &crate::state::PickerCard, note: Option<&str>, 
         .gap(12.0)
         .radius(6.0)
         .center_y()
+        // Its logo, as in the sidebar; a general chat has a speech bubble.
+        .child(match &card.id {
+            Some(id) => crate::ui::widgets::business_logo(s, t, id, &card.name, 24.0, 6.0),
+            None => row().size(24.0, 24.0).radius(6.0).center().fill(t.accent).child(ico(&icons::MESSAGES_SQUARE, 14.0, t.muted_foreground)),
+        })
         .child(
             col().grow(1.0).min_w(0.0)
                 .child(label(card.name.clone(), type_::SM_MEDIUM, t.foreground).truncate())
@@ -853,6 +866,51 @@ fn business_row(t: &Theme, card: &crate::state::PickerCard, note: Option<&str>, 
         )
         // The trend line, at the right end, shown only on the highlighted row.
         .children(trend)
+}
+
+/// ↑ and ↓ in the business picker: the highlight moves and its row stays in view.
+fn picker_step(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || !matches!(ev.key, rune::Key::Up | rune::Key::Down) {
+        return false;
+    }
+    let list = picker_entries(s);
+    let n = list.len();
+    let Some(p) = s.business_picker.as_mut() else { return false };
+    if n == 0 {
+        return true;
+    }
+    let before = p.focus.min(n - 1);
+    p.focus = if ev.key == rune::Key::Up { before.saturating_sub(1) } else { (before + 1).min(n - 1) };
+    if p.focus != before {
+        crate::tick::detent();
+        let key = list[p.focus].1.id.clone().unwrap_or_else(|| "general".into());
+        tx.scroll_into_view_in("business-picker-scroll", format!("business-card-{key}"));
+    }
+    true
+}
+
+/// A quiet link at the foot of the business picker.
+fn picker_link(s: &App, t: &Theme, key: &str, name: &str, press: fn(&mut App)) -> El {
+    let hk = format!("picker:{key}");
+    let hovered = s.row_hover.as_deref() == Some(hk.as_str());
+    crate::ui::widgets::highlight(
+        t,
+        row()
+            .key(key.to_string())
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .center_y()
+            .role("button")
+            .label(name.to_string())
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .on_hover_change(track_hover(hk))
+            .on_press(press)
+            .child(label(name.to_string(), type_::XS, if hovered { t.foreground } else { t.muted_foreground })),
+        hovered,
+        false,
+    )
 }
 
 fn picker_kbd(t: &Theme, k: &str) -> El {
@@ -885,28 +943,24 @@ pub fn business_picker_dialog(s: &App, t: &Theme, k: &rune_kit::Kit, layer: &mut
             if let Some(&(idx, _)) = list.get(s.business_picker.as_ref().map(|p| p.focus).unwrap_or(0)) {
                 s.pick_card(idx);
             }
-        });
-    let field_hovered = s.row_hover.as_deref() == Some("business-picker:search");
+        })
+        // ↑ and ↓ move through the list while the search keeps the typing.
+        .on_input_key(|s: &mut App, ev, tx| picker_step(s, ev, tx));
+    // The menu's own colour, at rest and in use alike.
     let field = shadows(
-        crate::ui::widgets::highlight(
-            t,
-            row()
-                .key("business-picker-field")
-                .w_full()
-                .h(44.0)
-                .px(12.0)
-                .gap(10.0)
-                .radius(10.0)
-                .center_y()
-                .border(1.0, t.border)
-                .on_hover_change(track_hover("business-picker:search".into()))
-                .fill(if field_hovered { t.accent } else { t.popover })
-                .child(ico(&icons::SEARCH, 16.0, t.muted_foreground))
-                .child(col().grow(1.0).min_w(0.0).child(input))
-                .child(picker_kbd(t, "Esc")),
-            field_hovered,
-            false,
-        ),
+        row()
+            .key("business-picker-field")
+            .w_full()
+            .h(44.0)
+            .px(12.0)
+            .gap(10.0)
+            .radius(10.0)
+            .center_y()
+            .border(1.0, t.border)
+            .fill(t.popover)
+            .child(ico(&icons::SEARCH, 16.0, t.muted_foreground))
+            .child(col().grow(1.0).min_w(0.0).child(input))
+            .child(picker_kbd(t, "Esc")),
         &t.float_shadow,
     );
 
@@ -926,13 +980,11 @@ pub fn business_picker_dialog(s: &App, t: &Theme, k: &rune_kit::Kit, layer: &mut
         };
         let note = if current {
             Some(if chat { "Chatting about this now" } else { "Current business" })
-        } else if card.sample {
-            Some("Sample data")
         } else {
             None
         };
         let key = card.id.clone().unwrap_or_else(|| "general".into());
-        let slot = business_row(t, card, note, business_trend(s, t, card, on))
+        let slot = business_row(s, t, card, note, business_trend(s, t, card, on))
             .key(format!("business-card-{key}"))
             .role("option")
             .label(card.name.clone())
@@ -959,7 +1011,16 @@ pub fn business_picker_dialog(s: &App, t: &Theme, k: &rune_kit::Kit, layer: &mut
         .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
         .child(row().gap(4.0).center_y().child(picker_kbd(t, "↑")).child(picker_kbd(t, "↓")).child(label("move", type_::XS11, t.muted_foreground)))
         .child(row().gap(4.0).center_y().child(picker_kbd(t, "↵")).child(label("choose", type_::XS11, t.muted_foreground)))
-        .child(el().grow(1.0));
+        .child(el().grow(1.0))
+        // Managing and adding businesses, moved here from the new-chat list.
+        .child(picker_link(s, t, "picker-manage-businesses", "Manage businesses", |s: &mut App| {
+            s.close_business_picker();
+            s.show_page(crate::state::Page::Businesses);
+        }))
+        .child(picker_link(s, t, "picker-add-business", "Add a business", |s: &mut App| {
+            s.close_business_picker();
+            s.open_add_business(None);
+        }));
 
     let list_card = shadows(
         col()
@@ -982,29 +1043,17 @@ pub fn business_picker_dialog(s: &App, t: &Theme, k: &rune_kit::Kit, layer: &mut
         .gap(6.0)
         .focusable(true)
         .focus_group()
-        .on_key(|s: &mut App, ev: &rune::KeyEvent, _tx| {
-            let list = picker_entries(s);
-            let n = list.len();
-            if n == 0 {
-                return false;
-            }
-            let Some(p) = s.business_picker.as_mut() else { return false };
-            let before = p.focus.min(n - 1);
-            match ev.key {
-                rune::Key::Up => p.focus = before.saturating_sub(1),
-                rune::Key::Down => p.focus = (before + 1).min(n - 1),
-                rune::Key::Enter => {
-                    if let Some(&(idx, _)) = list.get(before) {
-                        s.pick_card(idx);
-                    }
+        .on_key(|s: &mut App, ev: &rune::KeyEvent, tx| {
+            if ev.key == rune::Key::Enter {
+                let list = picker_entries(s);
+                let at = s.business_picker.as_ref().map_or(0, |p| p.focus);
+                if let Some(&(idx, _)) = list.get(at.min(list.len().saturating_sub(1))) {
+                    s.pick_card(idx);
                     return true;
                 }
-                _ => return false,
+                return false;
             }
-            if p.focus.min(n - 1) != before {
-                crate::tick::detent();
-            }
-            true
+            picker_step(s, ev, tx)
         })
         .child(field)
         .child(list_card)
@@ -1111,7 +1160,7 @@ pub fn menus(s: &App, t: &Theme) -> Option<El> {
     match s.menu? {
         Menu::Model => Some(crate::ui::agent::model_menu(s, t)),
         // Drawn over Settings, which opened it (`ui::view`).
-        Menu::HelperModel => None,
+        Menu::HelperModel | Menu::WeeklyBrief => None,
         Menu::Reasoning => Some(crate::ui::agent::reasoning_menu(s, t)),
         Menu::ChatFilter => Some(chat_filter_menu(s, t)),
         Menu::IssueModel | Menu::IssueFact | Menu::IssueSort => crate::ui::issues::menu(s, t, s.menu?),

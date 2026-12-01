@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # TLS (rustls, with the bundled web roots) so the app can sign in to a hosted server, not only one on this Mac.
 # Decodes a picture chosen for Home's backdrop (already in the lockfile through Rune).
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "gif", "webp"] }
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 # The local time zone offset (localtime_r) for the content calendar's days; already in the lockfile.
 libc = "0.2"

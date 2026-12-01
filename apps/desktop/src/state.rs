@@ -88,6 +88,17 @@ impl Page {
     }
 }
 
+/// A diagram opened over the window to look at closely: its source, how far
+/// it is zoomed, and where it has been dragged to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagramView {
+    pub source: String,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    /// Where the pan stood when the drag began.
+    pub grab: [f32; 2],
+}
+
 #[derive(Debug, Clone)]
 pub struct AddBusiness {
     pub text: TextEdit,
@@ -161,6 +172,8 @@ pub enum Menu {
     IssueModel,
     IssueFact,
     IssueSort,
+    /// Settings → Agent: per-business weekly brief schedules.
+    WeeklyBrief,
 }
 
 /// The turn the composer sent, while it runs.
@@ -430,6 +443,21 @@ pub struct App {
     pub account_email: Option<String>,
 
     pub businesses: Vec<Business>,
+    /// Diagrams shown as their code rather than drawn, by their source.
+    pub diagram_code: std::collections::HashSet<u64>,
+    /// The diagram opened over the window, if one is.
+    pub diagram_view: Option<DiagramView>,
+    /// The diagram whose code was just copied, for its tick.
+    pub copied_diagram: Option<u64>,
+    /// The right panel's own conversations, by tab (`panel_thread`).
+    pub panel_threads: std::collections::HashMap<String, crate::panel_thread::PanelThread>,
+    /// The last message sent here opens a fresh page at the top of the chat.
+    pub pin_latest_turn: bool,
+    /// The main chat's height, for that page.
+    pub transcript_h: f32,
+    /// Each business's logo by id: `None` while it loads or when it has none,
+    /// keyed with the icon address it was read from, so a new one is read again.
+    pub logos: std::collections::HashMap<String, (String, Option<rune::Pixels>)>,
     pub active: Option<String>,
     pub chats: Vec<ChatSummary>,
     pub show_all_chats: bool,
@@ -488,6 +516,8 @@ pub struct App {
     pub list_query: TextEdit,
     /// The Channels page: its account statuses and the channel being set up.
     pub channel_status: Load<crate::channel_status::Status>,
+    /// "Check again" was pressed and the accounts are being checked.
+    pub channels_checking: bool,
     pub channel_setup: Option<crate::channel_setup::Setup>,
     pub channel_generation: u64,
     /// "Add a business": the line typed, whether it is a client or our own, and how it went.
@@ -545,6 +575,7 @@ pub struct App {
     /// Automatic follow-ups for the business on screen, and their dialog.
     pub followups: Load<crate::followups::Followups>,
     pub brief_schedule: crate::brief_schedule::State,
+    pub brief_settings: crate::brief_schedule::Settings,
     pub followups_open: bool,
     /// The model the confirmation would allow, while it asks.
     pub followup_confirm: Option<crate::followups::Model>,
@@ -638,6 +669,8 @@ pub struct App {
     pub research_limit_error: Option<String>,
     pub providers: Load<crate::settings::Catalog>,
     pub open_models: std::collections::BTreeSet<String>,
+    /// Settings → Agent: the weekly brief business menu is expanded.
+    pub weekly_brief_settings_open: bool,
     pub pairing: Load<crate::settings::Pairing>,
     pub settings_error: Option<String>,
     /// The computer whose Disconnect is waiting for a second press.
@@ -727,6 +760,14 @@ impl App {
             server_open: false,
             account_email: remembered_email(),
             businesses: Vec::new(),
+            diagram_code: Default::default(),
+            diagram_view: None,
+            copied_diagram: None,
+            panel_threads: Default::default(),
+            pin_latest_turn: false,
+            transcript_h: 0.0,
+            channels_checking: false,
+            logos: Default::default(),
             active: None,
             chats: Vec::new(),
             show_all_chats: false,
@@ -822,6 +863,7 @@ impl App {
             playbooks: Vec::new(),
             followups: Load::Idle,
             brief_schedule: crate::brief_schedule::State::default(),
+            brief_settings: crate::brief_schedule::Settings::default(),
             followups_open: false,
             followup_confirm: None,
             followup_saving: false,
@@ -862,6 +904,7 @@ impl App {
             research_limit_error: None,
             providers: Load::Idle,
             open_models: Default::default(),
+            weekly_brief_settings_open: false,
             pairing: Load::Idle,
             settings_error: None,
             confirming_revoke: None,
@@ -1322,6 +1365,62 @@ impl App {
             self.insights = Load::Loading;
             self.net.insights(id, days);
         }
+    }
+
+    /// Reads the logo of each business not read yet, or whose icon changed
+    /// (a site read after it was added declares one).
+    fn load_logos(&mut self) {
+        for b in &self.businesses {
+            let urls = crate::logos::candidates(b.website_url.as_deref(), b.icon_url.as_deref());
+            let Some(first) = urls.first().cloned() else { continue };
+            if self.logos.get(&b.id).is_some_and(|(from, px)| *from == first || px.is_some() && b.icon_url.is_none()) {
+                continue;
+            }
+            let shown = self.logos.get(&b.id).and_then(|(_, px)| px.clone());
+            self.logos.insert(b.id.clone(), (first, shown));
+            self.net.logo(b.id.clone(), urls);
+        }
+    }
+
+    /// Reads the site icons of the web pages the open chat's replies cite,
+    /// for the peek beside each folded list of resources.
+    fn load_source_icons(&mut self) {
+        let Some(c) = self.conversation.ready() else { return };
+        let mut hosts: Vec<String> = Vec::new();
+        for m in &c.messages {
+            for h in m.citations.iter().filter_map(|c| c.url()).filter_map(crate::logos::host) {
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+        }
+        for h in hosts {
+            let key = crate::logos::site_key(&h);
+            if self.logos.contains_key(&key) {
+                continue;
+            }
+            let urls = crate::logos::candidates(Some(&format!("https://{h}/")), None);
+            self.logos.insert(key.clone(), (urls[0].clone(), None));
+            self.net.logo(key, urls);
+        }
+    }
+
+    /// The business's logo once read.
+    pub fn logo(&self, business: &str) -> Option<&rune::Pixels> {
+        self.logos.get(business).and_then(|(_, p)| p.as_ref())
+    }
+
+    /// "Check again" on Channels: the accounts are read again, and the button
+    /// says so until they are.
+    pub fn check_channels(&mut self) {
+        if self.channels_checking {
+            return;
+        }
+        let Some(b) = self.active.clone() else { return };
+        self.channels_checking = true;
+        self.refresh();
+        // Read here too, wherever the list is shown (the page or the side panel).
+        self.net.channel_status(b);
     }
 
     /// Opens "Add a business" (the web's `CreateBusinessDialog`).
@@ -1833,6 +1932,7 @@ impl App {
 
     pub fn new_chat(&mut self) {
         self.home = false;
+        self.pin_latest_turn = false;
         self.enter_agent();
         self.general = false;
         self.chat_id = None;
@@ -1852,6 +1952,8 @@ impl App {
         // A chat without a business is a general chat.
         self.general = chat.business_id.is_none();
         self.enter_agent();
+        // An opened chat reads from its end, as it was left.
+        self.pin_latest_turn = false;
         self.chat_id = Some(chat.id.clone());
         self.clear_artifact_diff_stats();
         // What was open beside the last chat stays with it; this chat's comes back.
@@ -2011,6 +2113,7 @@ impl App {
             SettingsPage::Agent => {
                 self.providers = keep_or_load(&self.providers);
                 self.net.providers();
+                self.refresh_brief_settings();
                 if let Some(b) = self.active.clone() {
                     self.memory = keep_or_load(&self.memory);
                     self.net.memory(b.clone());
@@ -2382,7 +2485,22 @@ impl App {
         if self.active.is_none() || self.general {
             return Vec::new();
         }
-        crate::chat::menu_entries(&self.composer.text, &self.playbooks)
+        crate::chat::menu_entries(&self.slot_composer().text, &self.playbooks)
+    }
+
+    /// The chat box being typed in: the main one, or the panel's.
+    pub fn slot_composer(&self) -> &TextEdit {
+        match self.composer_slot {
+            ComposerSlot::Main => &self.composer,
+            ComposerSlot::Side => &self.side.composer,
+        }
+    }
+
+    pub fn slot_composer_mut(&mut self) -> &mut TextEdit {
+        match self.composer_slot {
+            ComposerSlot::Main => &mut self.composer,
+            ComposerSlot::Side => &mut self.side.composer,
+        }
     }
 
     /// Runs a command, or types a playbook's prompt in for the person to read and send.
@@ -2390,11 +2508,17 @@ impl App {
         let Some(e) = self.menu_entries().into_iter().find(|e| e.id() == id) else { return };
         self.command_index = 0;
         match e {
+            // In the panel, a command runs in the panel's own thread.
+            crate::chat::MenuEntry::Command(n, _) if self.composer_slot == ComposerSlot::Side && self.panel_key().is_some() => {
+                self.side.composer.clear();
+                let key = self.panel_key().unwrap_or_default();
+                self.send_panel(key, format!("/{n}"), tx);
+            }
             crate::chat::MenuEntry::Command(n, _) => self.run_command(n, tx),
             crate::chat::MenuEntry::Playbook(p) => {
                 let name = self.active_business().map(|b| b.name.clone());
-                self.composer.replace_text(&crate::chat::playbook_text(&p, name.as_deref()));
-                tx.focus("composer-input", false);
+                self.slot_composer_mut().replace_text(&crate::chat::playbook_text(&p, name.as_deref()));
+                tx.focus(self.composer_slot.key("composer-input"), false);
             }
         }
     }
@@ -2404,7 +2528,7 @@ impl App {
     pub fn composer_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         // ↑ in an empty composer brings back the last message you sent; ↑ and ↓
         // then step through the earlier ones, as a terminal does.
-        if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && matches!(ev.key, rune::Key::Up | rune::Key::Down) && !self.composer.text.starts_with('/') {
+        if self.composer_slot == ComposerSlot::Main && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && matches!(ev.key, rune::Key::Up | rune::Key::Down) && !self.composer.text.starts_with('/') {
             let sent: Vec<String> = self.transcript().into_iter().filter(|m| m.role == "user" && !m.text.trim().is_empty()).map(|m| m.text).collect();
             let browsing = self.history_at.is_some_and(|i| sent.iter().rev().nth(i).is_some_and(|t| *t == self.composer.text));
             if !sent.is_empty() && (self.composer.text.is_empty() || browsing) {
@@ -2438,7 +2562,8 @@ impl App {
                 tx.scroll_into_view(format!("command-{}", entries[self.command_index].id()));
             }
             rune::Key::Tab => {
-                self.composer.replace_text(&format!("/{}", entries[at].name()));
+                let name = entries[at].name().to_string();
+                self.slot_composer_mut().replace_text(&format!("/{name}"));
                 self.command_index = 0;
             }
             rune::Key::Enter if !ev.mods.shift => {
@@ -2447,7 +2572,7 @@ impl App {
             }
             // Escape clears what was typed, as the web composer does.
             rune::Key::Escape => {
-                self.composer.clear();
+                self.slot_composer_mut().clear();
                 self.command_index = 0;
             }
             _ => return false,
@@ -2759,6 +2884,7 @@ impl App {
         // The live steps' open lines belong to the turn before.
         self.open_logs.retain(|(i, _)| *i != usize::MAX);
         self.home = false;
+        self.pin_latest_turn = true;
         self.turn = Turn::Working { message: text.clone(), request: None, progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
         let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), style: Some(self.prefs.response_style.key().to_string()), helpers: self.helper_selection(), viewing: self.viewing_artifacts() };
         self.attach_error = None;
@@ -2789,8 +2915,12 @@ impl App {
         self.sync_draft();
         let replies = self.net.take();
         let mut changed = self.flush_chart_hover() || !replies.is_empty();
+        let landed = !replies.is_empty();
         for r in replies {
             self.apply(r, tx);
+        }
+        if landed {
+            self.load_source_icons();
         }
         // The Realtime "Live" dot on the full Analytics page (not in the side panel).
         if self.view == View::Workspace && self.realtime_overview_visible() && !self.prefs.reduce_motion {
@@ -2810,7 +2940,12 @@ impl App {
             self.realtime_pulse_bucket = u64::MAX;
         }
         // While a turn runs, the thinking glyph steps every 220 milliseconds and the clock ticks.
-        if matches!(self.turn, Turn::Working { .. }) && !self.prefs.reduce_motion {
+        if (matches!(self.turn, Turn::Working { .. }) || self.panel_working()) && !self.prefs.reduce_motion {
+            tx.wake_after(std::time::Duration::from_millis(220));
+            changed = true;
+        }
+        // A folded chat folder with a chat at work inside turns the same glyph.
+        if !self.prefs.reduce_motion && self.chats.iter().any(|c| c.working && self.prefs.chat_groups_collapsed.iter().any(|k| *k == c.business_id.clone().unwrap_or_else(|| "_general".into()))) {
             tx.wake_after(std::time::Duration::from_millis(220));
             changed = true;
         }
@@ -2951,7 +3086,7 @@ impl App {
     }
 
     /// Unauthorized anywhere ends the session; other failures stay where they happened.
-    fn failed<T>(&mut self, r: ApiResult<T>) -> Result<T, String> {
+    pub(crate) fn failed<T>(&mut self, r: ApiResult<T>) -> Result<T, String> {
         match r {
             Ok(v) => Ok(v),
             Err(ApiError::Unauthorized) => {
@@ -2987,9 +3122,20 @@ impl App {
                 }
             }
             Reply::SignedOut => self.signed_out(None),
+            Reply::Logo(id, found) => {
+                if let (Some(entry), Some((w, h, rgba))) = (self.logos.get_mut(&id), found) {
+                    let pixels = rune::Pixels::new();
+                    pixels.set(w, h, rgba);
+                    entry.1 = Some(pixels);
+                }
+            }
             Reply::Businesses(r) => {
                 if let Ok(list) = self.failed(r) {
                     self.businesses = list;
+                    self.load_logos();
+                    if self.settings == Some(SettingsPage::Agent) {
+                        self.refresh_brief_settings();
+                    }
                     let still = self.active.as_ref().is_some_and(|a| self.businesses.iter().any(|b| &b.id == a));
                     if !still {
                         if let Some(first) = self.businesses.first().map(|b| b.id.clone()) {
@@ -3123,10 +3269,23 @@ impl App {
             Reply::SetupStarted(r) => match r {
                 Ok(id) => {
                     // As the web does: the list reloads and the new business's agent opens.
-                    self.add_business = None;
+                    let asked = self.add_business.take().map(|a| a.text.text.trim().to_string()).unwrap_or_default();
                     self.net.workspace();
+                    self.net.await_site_read(id.clone());
                     self.select_business(&id);
                     self.show_view(View::Agent);
+                    // What was typed ("ramp.com, we want more demos") is the
+                    // first message of a new chat, so the agent starts on it at
+                    // once rather than waiting for the person to write again.
+                    self.new_chat();
+                    if !asked.is_empty() {
+                        if self.can_send_turn() {
+                            self.dispatch(asked, tx);
+                        } else {
+                            self.composer.replace_text(asked);
+                            self.send_blocked_notice();
+                        }
+                    }
                 }
                 Err(ApiError::Unauthorized) => {
                     let _ = self.failed::<()>(Err(ApiError::Unauthorized));
@@ -3138,7 +3297,10 @@ impl App {
                     }
                 }
             },
-            Reply::ChannelStatus(b, r) if here(self, &b) => self.channel_status = to_load(self.failed(r)),
+            Reply::ChannelStatus(b, r) if here(self, &b) => {
+                self.channels_checking = false;
+                self.channel_status = to_load(self.failed(r));
+            }
             Reply::ChannelStatus(..) => {}
             Reply::Portfolio(r) => self.portfolio = to_load(self.failed(r)),
             Reply::ClientRows(r) => self.client_rows = to_load(self.failed(r)),
@@ -3265,6 +3427,10 @@ impl App {
                 }
                 self.net.chats();
             }
+            Reply::Progress { request: id, events } if self.panel_progress(&id, &events) => {}
+            Reply::PanelQueued { key, conversation, request } => self.panel_queued(&key, conversation, request),
+            Reply::PanelDone { key, business, conversation, result } => self.panel_done(&key, business, conversation, result, tx),
+            Reply::PanelConversation(key, r) => self.panel_conversation(&key, r),
             Reply::Progress { request: id, events } => {
                 if let Turn::Working { request: Some(r), progress, .. } = &mut self.turn {
                     if *r == id {
@@ -3663,8 +3829,10 @@ impl App {
             }
             Reply::Followups { .. } => {}
             Reply::BriefSchedule { business, generation, changed, result } => {
-                if here(self, &business) && generation == self.brief_schedule.generation {
-                    let result = self.failed(result);
+                let result = self.failed(result);
+                if generation == self.brief_settings.generation {
+                    self.brief_settings_loaded(&business, generation, changed, result);
+                } else if here(self, &business) && generation == self.brief_schedule.generation {
                     self.brief_schedule_loaded(&business, generation, changed, result);
                 }
             }

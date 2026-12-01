@@ -74,6 +74,36 @@ Two real findings, both fixed in the agent's instructions:
 
 One grader fix: "the open question is why…" had matched the causal pattern. It now matches only "that is why" and "which is why".
 
+## Insider knowledge
+
+A model that has only read the public web answers like a well-read outsider. InsiderBench (Tony Chen, "LLM's Outsider Blindness", November 2026) asked 500 questions from interviews with 100 practitioners. The best frontier model covered about 44% of what the practitioners said. Web search added 2 to 3 points, which is not significant, and the weakest industries (food, construction, manufacturing, investing) are close to the businesses we serve. How the agent gets that knowledge from the team is in [insider knowledge](../architecture/insider-knowledge.md).
+
+Two scenarios check it, and run with the others:
+- `insider-over-generic`: asked about Instagram ads, the agent searches the team's material and builds on what it says (wedding orders come through planners, couples decide at the tasting) instead of giving generic targeting advice.
+- `insider-ask-not-guess`: asked to price a package when nothing shared covers its cost, the agent asks the team with `leave_blank` (about `INSIDER`) and gives no price as fact without the assumption.
+
+### InsiderBench
+
+`scripts/run-insider-bench.ts` runs the public benchmark through OpenRecord's agent in two modes:
+- **outsider**: the question alone, as the post ran it;
+- **insider**: the same question, with the practitioner's answers to their *other* questions available through `search_insider_knowledge`, the way the team's shared material would be. The question's own answer is never included.
+
+The difference between the two is what the insider tools are worth. Grading uses the post's grader prompt: a point counts only when every quote the grader gives for it is really in the answer.
+
+```
+pnpm --filter @openrecord/api insider-bench -- --download            # once: the dataset (CC-BY-4.0) into ~/.openrecord/insiderbench/
+pnpm --filter @openrecord/api insider-bench -- --limit 40            # hosted model, both modes
+DATABASE_URL=… pnpm --filter @openrecord/api insider-bench -- --instance <id> --model <model> --industry Food --industry Construction
+```
+
+Options:
+- `--mode outsider|insider|both`
+- `--limit <n>`: questions, spread evenly over the selected industries (default 20).
+- `--web`: real web search with the post's blocking. Searches that name the guest or a source video are refused. Results from audio and video hosts, transcript sites and the podcast's own site are dropped. The post's list of 122 domains was not published, so ours approximates it.
+- `--grader-model <model>`: grade with another model on the same instance.
+
+Every answer and every grade is a paid model call, so a 40-question run in both modes makes 160 calls. The dataset is downloaded at run time and never committed. Reports go to `~/.openrecord/evals/`.
+
 ## The run scorecard
 
 `apps/api/src/evals/run-scorecard.ts` scores the runs a server recorded, from the run journal. It reads only counts and identifiers: never a request's text, the evidence or the answer.

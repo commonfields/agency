@@ -24,6 +24,27 @@ impl Default for State {
     }
 }
 
+/// Per-business weekly brief switches in Settings → Agent (not a global override).
+#[derive(Default)]
+pub struct Settings {
+    pub generation: u64,
+    pub rows: std::collections::HashMap<String, Row>,
+}
+
+pub struct Row {
+    pub load: Load<Option<Schedule>>,
+    pub saving: bool,
+}
+
+impl Row {
+    fn new() -> Self {
+        Self { load: Load::Idle, saving: false }
+    }
+    pub fn enabled(&self) -> bool {
+        self.load.ready().and_then(Option::as_ref).is_some_and(|s| s.enabled)
+    }
+}
+
 impl Client {
     pub fn change_brief_schedule(&self, business: &str, enabled: bool, conversation: crate::api::Conversation, selection: Option<serde_json::Value>) -> ApiResult<Control> {
         #[derive(Deserialize)]
@@ -97,6 +118,59 @@ impl App {
             }
         }
     }
+
+    /// Loads each business's weekly brief policy for Settings → Agent.
+    pub fn refresh_brief_settings(&mut self) {
+        if self.businesses.is_empty() {
+            self.brief_settings = Settings::default();
+            return;
+        }
+        self.brief_settings.generation += 1;
+        let generation = self.brief_settings.generation;
+        for b in &self.businesses {
+            self.brief_settings.rows.insert(b.id.clone(), Row { load: Load::Loading, saving: false });
+            self.net.brief_schedule(b.id.clone(), generation, None);
+        }
+    }
+
+    /// Turns the weekly brief on or off for one business from settings (no chat acknowledgement).
+    pub fn set_brief_setting(&mut self, business: &str, enabled: bool) {
+        let Some(row) = self.brief_settings.rows.get_mut(business) else { return };
+        if row.saving || matches!(row.load, Load::Loading) {
+            return;
+        }
+        row.saving = true;
+        self.net
+            .brief_schedule(business.to_string(), self.brief_settings.generation, Some(enabled));
+    }
+
+    pub fn brief_settings_loaded(&mut self, business: &str, generation: u64, changed: bool, result: Result<Option<Schedule>, String>) {
+        if generation != self.brief_settings.generation {
+            return;
+        }
+        let Some(row) = self.brief_settings.rows.get_mut(business) else { return };
+        if changed {
+            row.saving = false;
+        }
+        match result {
+            Ok(value) => {
+                row.load = Load::Ready(value.clone());
+                if self.active.as_deref() == Some(business) && !self.brief_schedule.saving {
+                    self.brief_schedule.value = Load::Ready(value);
+                    self.brief_schedule.error = None;
+                }
+            }
+            Err(error) => {
+                if row.load.ready().is_none() {
+                    row.load = Load::Failed(error);
+                }
+                if changed {
+                    row.load = Load::Loading;
+                    self.net.brief_schedule(business.to_string(), generation, None);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +220,22 @@ mod tests {
         s.toggle_brief_schedule();
         assert!(!s.brief_schedule.saving);
     }
+    #[test]
+    fn settings_toggle_persists_without_chat_acknowledgement() {
+        let mut s = app();
+        let b = s.active.clone().unwrap();
+        s.businesses = vec![crate::api::Business { id: b.clone(), name: "Northstar".into(), sample: false, website_url: None, icon_url: None }];
+        s.refresh_brief_settings();
+        let generation = s.brief_settings.generation;
+        s.brief_settings_loaded(&b, generation, false, Ok(Some(Schedule { enabled: true, next_run_at: "2026-11-23T09:00:00Z".into(), conversation_id: Some("c1".into()) })));
+        assert!(s.brief_settings.rows.get(&b).unwrap().enabled());
+        s.set_brief_setting(&b, false);
+        assert!(s.brief_settings.rows.get(&b).unwrap().saving);
+        s.brief_settings_loaded(&b, generation, true, Ok(Some(Schedule { enabled: false, next_run_at: "2026-11-23T09:00:00Z".into(), conversation_id: Some("c1".into()) })));
+        assert!(!s.brief_settings.rows.get(&b).unwrap().enabled());
+        assert!(!s.brief_settings.rows.get(&b).unwrap().saving);
+    }
+
     #[test]
     fn the_floating_control_requires_an_enabled_policy_bound_to_this_chat() {
         let mut s = app();

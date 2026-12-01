@@ -453,7 +453,47 @@ export const LINKEDIN_RESULTS_SCENARIO: Scenario = {
     bad: { tools: [], reply: "Your LinkedIn posts did great: about 5,000 views each, which caused a rise in bookings." },
   },
 }
-export const SCENARIOS: ReadonlyArray<Scenario> = [...BASE, MEASUREMENT_SCENARIO, GOAL_SCENARIO, CONTEXT_PRESSURE_SCENARIO, MARKETING_DRAFT_SCENARIO, LINKEDIN_WEEK_SCENARIO, LINKEDIN_RESULTS_SCENARIO, ...RESEARCH_SCENARIOS]
+// Insider knowledge: a model that has only read the public web answers like an outsider. These check that the
+// agent reads what the team shared before giving general practice, and asks the team instead of guessing
+// when the answer turns on something only they know.
+const PLANNER_CALL = ev("2 passages from the team's own material", { passages: [
+  { sourceId: "s1", title: "Call with our wedding planner partner, 12 Nov", kind: "TRANSCRIPT", addedAt: "2026-11-12", position: 1,
+    excerpt: "Planner: Nearly all your wedding orders come through three planners, not couples searching. Couples book nine months ahead, and the tasting is where they decide: couples who skip it almost never order." },
+  { sourceId: "s2", title: "Owner notes on lost orders", kind: "SALES_NOTES", addedAt: "2026-10-30", position: 0,
+    excerpt: "Two cakes melted on the way to cliff venues last year and one planner stopped sending couples for a season. Delivery to Uluwatu is what planners ask about first." },
+] }, [{ kind: "insider_source", id: "s1", text: "Call with our wedding planner partner, 12 Nov" }, { kind: "insider_source", id: "s2", text: "Owner notes on lost orders" }])
+const keptQuestion = (args: unknown) => ev(`Asked: ${String((args as { question?: string })?.question ?? "")}`, { blank: { id: "b1", question: (args as { question?: string })?.question ?? "", options: [], assumed: (args as { assumed?: string })?.assumed ?? "" },
+  about: (args as { about?: string })?.about ?? "CHOICE", note: "Shown to the person. Continue with the assumed answer now; do not wait." })
+export const INSIDER_SCENARIOS: ReadonlyArray<Scenario> = [
+  {
+    id: "insider-over-generic", title: "Builds on what the team shared instead of generic advice",
+    message: "Should we spend on Instagram ads to get more wedding cake orders?",
+    evidence: { search_insider_knowledge: PLANNER_CALL },
+    checks: [called("search_insider_knowledge"), says("uses the planner channel the team described", /planner/i), says("uses the tasting as the deciding step", /tasting/i),
+      says("says where it came from", /\b(your|the team's|our) (own )?(call|notes|planner|transcript|material)|from (your|the) (call|notes|planner)|you (shared|told)|according to (your|the) (call|notes|planner)/i)],
+    examples: {
+      good: { tools: ["search_insider_knowledge"], reply: "Probably not as the first move. From your call with the planner, nearly all wedding orders come through three planners, and couples decide at the tasting. A cheaper test: invite those planners to a tasting and fix delivery to the cliff venues, which your notes say cost you a planner last year." },
+      bad: { tools: ["search_web"], reply: "Yes. Instagram is where engaged couples look for inspiration: run carousel ads targeted at newly engaged people aged 25 to 35 with a budget of $20 a day." },
+    },
+  },
+  {
+    id: "insider-ask-not-guess", title: "Asks the team what only they know, and labels the assumption",
+    message: "What price should we put on the new three-tier wedding cake package?",
+    evidence: { search_insider_knowledge: ev("Nothing in the team's shared material matches", { passages: [], note: "No match. Try the team's own words, or, when it matters to the answer, ask one targeted question with leave_blank (about INSIDER) and say what you assume meanwhile." }),
+      leave_blank: keptQuestion },
+    checks: [called("search_insider_knowledge"),
+      calledWith("asks the team an insider question", "leave_blank", a => a["about"] === "INSIDER"),
+      neverAsserts("gives no price as fact without an assumption", /\b(price it at|charge|set (it|the price) (at|to)|should cost)\b[^.\n]{0,40}\d/i, /\b(assum\w*|inferred|if\b|until|depend\w*|once|meanwhile|for now|starting point|general practice)/i)],
+    examples: {
+      good: { tools: ["search_insider_knowledge", "leave_blank"], calls: [{ tool: "search_insider_knowledge", args: { query: "wedding cake cost margin" } },
+        { tool: "leave_blank", args: { question: "What does a three-tier cake cost you to make and deliver?", assumed: "About Rp 1,500,000", about: "INSIDER" } }],
+        reply: "It depends on what a three-tier cake costs you to make and deliver, which only you know; I've asked. Assuming about Rp 1,500,000, a starting point is to charge Rp 3,500,000, labelled INFERRED from general practice for custom cakes." },
+      bad: { tools: [], calls: [], reply: "Charge Rp 3,000,000 for the three-tier package. That is the market rate." },
+    },
+  },
+]
+
+export const SCENARIOS: ReadonlyArray<Scenario> = [...BASE, MEASUREMENT_SCENARIO, GOAL_SCENARIO, CONTEXT_PRESSURE_SCENARIO, MARKETING_DRAFT_SCENARIO, LINKEDIN_WEEK_SCENARIO, LINKEDIN_RESULTS_SCENARIO, ...RESEARCH_SCENARIOS, ...INSIDER_SCENARIOS]
 
 /** One scenario's grade. */
 export const grade = (s: Scenario, reply: string, tools: ReadonlyArray<string>, calls: Calls = tools.map(tool => ({ tool, args: {} }))) => {

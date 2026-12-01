@@ -295,7 +295,7 @@ pub fn clients(s: &App, t: &Theme) -> El {
                     .focusable(true)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App| s.open_business(&id))
-                    .child(crate::ui::widgets::business_mark(t, Some(&c.name), 24.0, 6.0))
+                    .child(crate::ui::widgets::business_logo(s, t, &c.id, &c.name, 24.0, 6.0))
                     .child(col().min_w(0.0).child(label(c.name.clone(), type_::SM_MEDIUM, t.foreground).truncate()).child(label(c.website.trim_start_matches("https://").trim_start_matches("http://").to_string(), type_::XS11, t.muted_foreground).truncate())),
                 col().w_full().gap(0.0).child(label(c.progress(), type_::SM_13, if c.known { t.foreground } else { t.muted_foreground }).truncate()).children(c.metric.clone().map(|m| label(format!("Measured by {m}"), type_::XS11, t.muted_foreground).truncate())),
                 row().w_full().gap(8.0).center_y().child(row().grow(1.0).h(6.0).radius(3.0).fill(t.foreground.alpha(0.06)).child(el().w_frac(share).h_full().radius(3.0).fill(t.supported))).child(label(format!("{}/{}", c.approved, c.ideas), type_::XS.features("'tnum' 1"), t.muted_foreground)),

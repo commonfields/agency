@@ -27,7 +27,10 @@ pub struct Note {
     pub created_at: String,
 }
 
-pub const NOTE_KINDS: [(&str, &str); 5] = [("PREFERENCE", "Preference"), ("DECISION", "Decision"), ("LESSON", "Lesson"), ("AVOID", "Avoid"), ("CONTEXT", "Context")];
+/// INSIDER is how the business really works, as the team tells it (margins, sales cycle, who decides):
+/// what the agent cannot learn from the public web. Answers to the agent's insider questions are saved as one.
+pub const NOTE_KINDS: [(&str, &str); 6] =
+    [("PREFERENCE", "Preference"), ("DECISION", "Decision"), ("LESSON", "Lesson"), ("AVOID", "Avoid"), ("CONTEXT", "Context"), ("INSIDER", "How we work")];
 
 pub fn kind_label(kind: &str) -> &'static str {
     NOTE_KINDS.iter().find(|k| k.0 == kind).map(|k| k.1).unwrap_or("Note")
