@@ -72,6 +72,102 @@ fn entry(t: &Theme, item: &CalendarItem) -> El {
         .child(status_chip(t, word, ink, soft))
 }
 
+/// One item inside a day cell of the grid: a tinted card with a status bar on
+/// its left, the time and platform on top and the title under it.
+fn grid_entry(t: &Theme, item: &CalendarItem) -> El {
+    let (word, ink, soft) = tone(t, item);
+    let when = match item.at {
+        Some(at) => format::local_day_time(at).1,
+        None => "All day".into(),
+    };
+    let detail = match &item.failure {
+        Some(f) if item.status == "FAILED" => format!("Did not go out: {f}"),
+        _ => String::new(),
+    };
+    let body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .px(6.0)
+        .py(5.0)
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(label(when, type_::XS11.features("'tnum' 1"), t.muted_foreground).grow(1.0).min_w(0.0).truncate())
+                .child(mark(t, item)),
+        )
+        .child(label(item.title.clone(), type_::XS_MEDIUM, t.foreground).wrap().max_lines(3))
+        .child(label(word, type_::XS11, ink).truncate())
+        .children((!detail.is_empty()).then(|| label(detail, type_::XS11, t.muted_foreground).wrap().max_lines(2)));
+    row()
+        .key(format!("cal-g-{}", item.id))
+        .w_full()
+        .items_stretch()
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(soft)
+        .child(el().w(3.0).fill(ink))
+        .child(body)
+}
+
+/// The week as a grid: a header row of days over seven equal columns, with
+/// one-point lines between cells (the gaps show the border colour behind).
+fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
+    let today = format::local_day_time(now).0;
+    let days: Vec<String> = (0..7).map(|i| format::local_day_time(cal.start + i * 86_400 + 12 * 3600).0).collect();
+    let mut head = row().w_full().gap(1.0);
+    let mut cells = row().w_full().gap(1.0).items_stretch();
+    for day in &days {
+        let is_today = *day == today;
+        let date = day.get(8..10).and_then(|d| d.parse::<u32>().ok()).map(|d| d.to_string()).unwrap_or_default();
+        let number = if is_today {
+            row().size(22.0, 22.0).radius(11.0).center().fill(t.primary).child(label(date, type_::XS_MEDIUM.features("'tnum' 1"), t.primary_foreground))
+        } else {
+            row().h(22.0).center_y().child(label(date, type_::XS_MEDIUM.features("'tnum' 1"), t.foreground))
+        };
+        head = head.child(
+            row()
+                .key(format!("cal-head-{day}"))
+                .w(0.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .center_y()
+                .px(8.0)
+                .py(6.0)
+                .fill(t.card)
+                .child(label(format::weekday(day), type_::XS, t.muted_foreground))
+                .child(number),
+        );
+        let items: Vec<&CalendarItem> = cal.items.iter().filter(|x| x.day == *day).collect();
+        let mut cell = col()
+            .key(format!("cal-cell-{day}"))
+            .w(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(132.0)
+            .gap(4.0)
+            .padding(4.0)
+            .fill(if is_today { t.accent } else { t.card });
+        for item in items {
+            cell = cell.child(grid_entry(t, item));
+        }
+        cells = cells.child(cell);
+    }
+    col()
+        .key("cal-grid")
+        .w_full()
+        .gap(1.0)
+        .radius(8.0)
+        .clip_rounded(8.0)
+        .fill(t.border)
+        .border(1.0, t.border)
+        .child(head)
+        .child(cells)
+}
+
 fn week(t: &Theme, now: i64, cal: &Calendar) -> El {
     let today = format::local_day_time(now).0;
     let mut days = col().key("cal-days").w_full().gap(14.0);
@@ -135,7 +231,8 @@ pub fn panel(s: &App, t: &Theme) -> El {
                         .child(button(t, "cal-approve", &title, Variant::Primary).on_press(|s: &mut App| s.approve_planned())),
                 );
             }
-            c = c.child(week(t, now, cal));
+            // Seven columns need room; a narrow panel keeps the day-by-day list.
+            c = c.child(if kit::analytics_width(s) >= 640.0 { grid(t, now, cal) } else { week(t, now, cal) });
             if !cal.unscheduled.is_empty() {
                 let n = cal.unscheduled.len();
                 let mut waiting = col()

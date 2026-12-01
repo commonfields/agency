@@ -8,6 +8,7 @@
 //   read_decision_feedback   past verdicts and reasons, newest first; approved work due an outcome note
 //   record_outcome_note      a measured note on approved work, after N days (no claim of cause)
 import { SqlClient } from "@effect/sql"
+import { rememberLesson } from "./business-memory.js"
 import { HttpRouter } from "@effect/platform"
 import { Effect, JSONSchema, Schema } from "effect"
 import { BusinessRepository, type Session } from "@openrecord/db"
@@ -81,8 +82,11 @@ const read = (ctx: ToolContext, args: typeof ReadInput.Type) => Effect.gen(funct
 const note = (ctx: ToolContext, args: typeof NoteInput.Type) => Effect.gen(function*() {
   yield* scoped(ctx)
   const sql = yield* SqlClient.SqlClient
-  const done = yield* sql`UPDATE decision_feedback SET outcome_note = ${args.note.trim()}, outcome_at = now() WHERE id = ${args.feedbackId} AND business_id = ${ctx.businessId} AND verdict = 'APPROVED' RETURNING title`
+  const done = yield* sql`UPDATE decision_feedback SET outcome_note = ${args.note.trim()}, outcome_at = now() WHERE id = ${args.feedbackId} AND business_id = ${ctx.businessId} AND verdict = 'APPROVED' RETURNING title, decided_at`
   if (!done.length) return { summary: "No approved decision with that id for this business", citations: [], data: { status: "NOT_FOUND" } } satisfies AgentToolResult
+  // What the work was followed by becomes a lesson the next chat starts from.
+  const approved = new Date(done[0]!["decided_at"] as string | Date).toISOString().slice(0, 10)
+  yield* rememberLesson(ctx, `After “${String(done[0]!["title"])}” (approved ${approved}): ${args.note.trim()}`, "OUTCOME_NOTE")
   return { summary: `Outcome noted for “${String(done[0]!["title"])}”`, citations: [], data: { status: "RECORDED" } } satisfies AgentToolResult
 })
 

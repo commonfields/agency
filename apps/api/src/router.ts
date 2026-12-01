@@ -1,3 +1,4 @@
+import { PgClient } from "@effect/sql-pg"
 import { isDemoBusiness } from "./demo-data.js"
 import { failureResponse } from "./http-failure.js"
 import { SessionOverride } from "./session-override.js"
@@ -168,6 +169,7 @@ import { webflowApi } from "./webflow.js"
 import { connectionsApi } from "./connections.js"
 import { accountActionsApi } from "./account-actions.js"
 import { contentCalendarApi } from "./content-calendar.js"
+import { insiderKnowledgeApi } from "./insider-knowledge.js"
 import { desktopOAuthApi } from "./desktop-oauth.js"
 import { artifactsApi } from "./artifacts.js"
 import { loadProviderCatalog } from "./provider-catalog.js"
@@ -553,8 +555,13 @@ export const makeRoutes = () => {
           // ?archived=1 lists the archived ones instead, for restoring.
           const archived = new URL((yield* HttpServerRequest.HttpServerRequest).url, "http://localhost").searchParams.get("archived") === "1"
           const rows = archived ? yield* repo.listArchived(session.accountId) : yield* repo.list(session.accountId)
+          // Each business's website and the icon its homepage declared, for its logo in the apps.
+          const sql = yield* PgClient.PgClient
+          const sites = new Map((yield* sql`SELECT b.id, p.website_url, s.discovery->>'iconUrl' AS icon_url FROM businesses b
+              LEFT JOIN record_profiles p ON p.business_id = b.id LEFT JOIN business_setups s ON s.business_id = b.id
+              WHERE b.account_id = ${session.accountId}`).map(r => [String(r["id"]), { websiteUrl: r["website_url"] ? String(r["website_url"]) : null, iconUrl: r["icon_url"] ? String(r["icon_url"]) : null }]))
           // A demo workspace's numbers are sample data; the apps say so beside its name.
-          return yield* json(200, { businesses: rows.map(r => ({ ...r, sample: isDemoBusiness(r.id) })) })
+          return yield* json(200, { businesses: rows.map(r => ({ ...r, ...(sites.get(r.id) ?? { websiteUrl: null, iconUrl: null }), sample: isDemoBusiness(r.id) })) })
         }),
       ).pipe(Effect.catchAll(failureResponse)),
     ),
@@ -1680,7 +1687,7 @@ export const makeRoutes = () => {
       ).pipe(Effect.catchAll(failureResponse)),
     ),
   )
-  const routes = HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(campaignPublicationApi(withSession), HttpRouter.concat(campaignResultsApi(withSession), HttpRouter.concat(strategyApi(withSession), channelsApi(withSession)))), HttpRouter.concat(desktopOAuthApi(), artifactsApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(accountActionsApi(withSession), contentCalendarApi(withSession)), HttpRouter.concat(campaignsApi(withSession), campaignOutcomeApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentRequestApi(withSession), objectivesApi(withSession)), followupPolicyApi(withSession)), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(runtimeApi, harnessApi(withSession)), decisionApi(withSession)), HttpRouter.concat(
+  const routes = HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(campaignPublicationApi(withSession), HttpRouter.concat(campaignResultsApi(withSession), HttpRouter.concat(strategyApi(withSession), channelsApi(withSession)))), HttpRouter.concat(desktopOAuthApi(), artifactsApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(accountActionsApi(withSession), HttpRouter.concat(contentCalendarApi(withSession), insiderKnowledgeApi(withSession))), HttpRouter.concat(campaignsApi(withSession), campaignOutcomeApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentRequestApi(withSession), objectivesApi(withSession)), followupPolicyApi(withSession)), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(runtimeApi, harnessApi(withSession)), decisionApi(withSession)), HttpRouter.concat(
     HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(api, archiveApi), productApi), discoveryApi), memoryApi),
     HttpRouter.concat(HttpRouter.concat(siteApi(withSession), assayApi(withSession)), HttpRouter.concat(HttpRouter.concat(recordApi(withSession), HttpRouter.concat(HttpRouter.concat(acquisitionApi(withSession), HttpRouter.concat(wordpressApi(withSession), HttpRouter.concat(webflowApi(withSession), connectionsApi(withSession)))), HttpRouter.concat(trackingScheduleApi(withSession), HttpRouter.concat(answerScheduleApi(withSession), HttpRouter.concat(researchConnectionsApi(withSession), HttpRouter.concat(mcpGrantsApi(withSession), HttpRouter.concat(mcpApi, HttpRouter.concat(aiTrafficFeedApi(withSession), HttpRouter.concat(mcpConnectionsApi(withSession), HttpRouter.concat(playbooksApi(withSession), HttpRouter.concat(chatSharesApi(withSession), HttpRouter.concat(usageApi(withSession), HttpRouter.concat(decisionFeedbackApi(withSession), HttpRouter.concat(capabilitySignalsApi(withSession), HttpRouter.concat(agentRollbackApi(withSession), HttpRouter.concat(liveChangesApi(withSession), pluginsApi(withSession))))))))))))))))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentProposalApi(withSession), growthApi(withSession)), growthMeasurementApi(withSession)), HttpRouter.concat(growthReportApi(withSession), HttpRouter.concat(growthExecutionApi(withSession), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(growthGa4Api(withSession), searchConsoleApi(withSession)), HttpRouter.concat(HttpRouter.concat(adsApi(withSession), revenueApi(withSession)), acquisitionSuggestionApi(withSession))), briefApi(withSession)), setupApi(withSession, setupDraft))))))),
   )))))

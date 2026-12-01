@@ -85,7 +85,15 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
         }
     }
     let statuses = task_statuses(&messages);
+    // The message just sent opens a fresh page: it and all that follows sit in
+    // a block at least as tall as the chat, so it rests at the top with the
+    // reply growing under it, rather than at the bottom under the last answer.
+    let pin = if side || !s.pin_latest_turn { None } else { turns.last().copied() };
+    let mut head: Option<El> = None;
     for (i, m) in messages.iter().enumerate() {
+        if Some(i) == pin {
+            head = Some(std::mem::replace(&mut list, col().key("latest-turn").w_full().gap(12.0)));
+        }
         if let Some(note) = handover(s, &messages, i) {
             list = list.child(divider(t, &format!("handover-{i}"), Some(&brand_of(m)), &note));
         }
@@ -151,6 +159,11 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
     if let Some(w) = work_pane(s, t, &messages) {
         list = list.child(w.pt(12.0));
     }
+    if let Some(h) = head {
+        // The chat's height less the list's bottom padding and a little air above the message.
+        let tail = list.min_h((s.transcript_h - 16.0 - 12.0).max(0.0));
+        list = h.child(tail);
+    }
 
     let transcript = col()
         .key("transcript")
@@ -166,6 +179,7 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
             move |s: &mut App, rect: [f32; 4]| {
                 if track_timeline {
                     s.timeline.top = rect[1];
+                    s.transcript_h = rect[3];
                 }
             }
         })
@@ -411,6 +425,10 @@ pub fn helper_pane(s: &App, t: &Theme, k: &Kit, id: &str, load: &Load<crate::api
                 // Keys and folds of their own, apart from the main conversation's.
                 list = list.child(message(s, t, k, 100_000 + i, m, &statuses));
             }
+            // What was sent to the helper from the panel, while it answers (`panel_thread`).
+            if let Some(th) = s.panel_threads.get(&format!("helper:{id}")) {
+                list = list.children(panel_turn(s, t, k, &th.turn, &c.messages));
+            }
             col().w_full().items_center().px(24.0).pb(24.0).child(list)
         }
         Load::Failed(e) => col().w_full().padding(20.0).child(label(e.clone(), type_::SM_13, t.muted_foreground).wrap()),
@@ -425,6 +443,83 @@ pub fn helper_pane(s: &App, t: &Theme, k: &Kit, id: &str, load: &Load<crate::api
         .role("complementary")
         .label("Helper session")
         .child(col().w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: true }))
+}
+
+/// A panel thread's turn under way, after what is stored: the message on its
+/// way (until it is stored) and the live status; or why it failed.
+fn panel_turn(s: &App, t: &Theme, k: &Kit, turn: &Turn, stored: &[Message]) -> Vec<El> {
+    let mut out = Vec::new();
+    match turn {
+        Turn::Working { message, progress, started, stopping, .. } => {
+            let already = stored.iter().rev().find(|m| m.role == "user").is_some_and(|m| &m.text == message);
+            if !already && !message.is_empty() {
+                out.push(col().key("panel-sending").w_full().items_end().child(user_bubble(s, t, message)));
+            }
+            if !progress.answer.is_empty() {
+                out.push(live_reply(t, k, &progress.answer).key("panel-live-reply"));
+            }
+            let ms = started.elapsed().as_millis() as i64;
+            out.push(col().key("panel-working-status").w_full().pt(4.0).child(live_trace(s, t, k, progress, ms, *stopping).w_full().min_w(0.0)));
+        }
+        Turn::Failed { error, .. } => out.push(label(error.clone(), type_::XS11, t.muted_foreground).key("panel-failed").wrap()),
+        Turn::Idle => {}
+    }
+    out
+}
+
+/// A document's or the browser's own thread, above the panel's chat box:
+/// what was asked here and answered here, scrolling within a card that never
+/// takes more than about half the panel. Folded away, the next message brings it back.
+pub fn panel_thread_card(s: &App, t: &Theme, k: &Kit) -> Option<El> {
+    let key = s.panel_key().filter(|k| !k.starts_with("helper:"))?;
+    let th = s.panel_threads.get(&key)?;
+    let messages = s.panel_messages(th);
+    if th.hidden || (messages.is_empty() && matches!(th.turn, Turn::Idle)) {
+        return None;
+    }
+    let statuses = task_statuses(&messages);
+    let mut list = col().key(format!("panel-thread-{key}")).w_full().gap(10.0).px(14.0).pt(10.0).pb(12.0);
+    let stored = th.log.ready().map(|c| c.messages.len()).unwrap_or(0);
+    for (i, m) in messages.iter().enumerate().take(stored) {
+        // Keys and folds of their own, apart from the main chat's and a helper's.
+        list = list.child(message(s, t, k, 200_000 + i, m, &statuses));
+    }
+    list = list.children(panel_turn(s, t, k, &th.turn, &messages[..stored.min(messages.len())]));
+    let head = row()
+        .w_full()
+        .px(14.0)
+        .pt(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(ico(&icons::MESSAGES_SQUARE, 13.0, t.muted_foreground))
+        .child(label("Asked here", type_::XS_MEDIUM, t.muted_foreground).grow(1.0))
+        .child(
+            row()
+                .key("panel-thread-hide")
+                .size(22.0, 22.0)
+                .radius(6.0)
+                .center()
+                .role("button")
+                .label("Hide this conversation")
+                .help("Hide")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .on_press(|s: &mut App| s.hide_panel_thread())
+                .child(ico(&icons::X, 12.0, t.muted_foreground)),
+        );
+    Some(shadows(
+        col()
+            .key("panel-thread")
+            .w_full()
+            .radius(12.0)
+            .fill(t.card)
+            .border(1.0, t.border)
+            .clip_rounded(12.0)
+            .child(head)
+            .child(col().key("panel-thread-scroll").w_full().max_h(320.0).child(list).scroll(ScrollSpec { stick_bottom: true })),
+        &t.card_shadow,
+    ))
 }
 
 /// The left edge of the card beside the panel (an artifact or a helper): drag
@@ -556,10 +651,8 @@ pub(crate) fn reply_body(s: &App, t: &Theme, k: &Kit, key: &str, text_: &str) ->
     let mut reply = col().key(key.to_string()).w_full().gap(6.0);
     for (j, part) in crate::visual::split(text_).into_iter().enumerate() {
         reply = reply.child(match part {
-            crate::visual::Part::Text(md) => words_markdown(&md, t, k)
+            crate::visual::Part::Text(md) => words_markdown(&md, Some(s), t, k)
                 .selectable(true)
-                // A diagram wider than a narrow pane scrolls sideways instead of spilling out of it.
-                .diagram_frame(|card, _| col().w_full().child(card).scroll_x())
                 .build(k)
                 .w_full(),
             crate::visual::Part::Chart(raw) => crate::ui::visual::view(s, t, format!("{key}-visual-{j}"), &raw).my(4.0),
@@ -570,10 +663,208 @@ pub(crate) fn reply_body(s: &App, t: &Theme, k: &Kit, key: &str, text_: &str) ->
 }
 
 /// Agent prose with Pierre syntax colouring (same stack as `@pierre/words` / highlights on web).
-fn words_markdown(md: &str, t: &Theme, k: &Kit) -> Markdown {
+fn words_markdown(md: &str, s: Option<&App>, t: &Theme, k: &Kit) -> Markdown {
     // A link in a reply opens its page beside the chat (the panel's browser),
     // or its place in the app.
-    Markdown::new(md).style(prose(t, k)).highlighter(crate::ui::words::highlighter(k)).on_link_tx(|s: &mut App, url: &str, tx: &mut rune::Tx| s.open_source(url, tx))
+    let m = Markdown::new(md).style(prose(t, k)).highlighter(crate::ui::words::highlighter(k)).on_link_tx(|s: &mut App, url: &str, tx: &mut rune::Tx| s.open_source(url, tx));
+    match s {
+        Some(s) => with_diagram_tools(m, s, t),
+        // While a reply streams in, a diagram only scrolls sideways when wide.
+        None => m.diagram_frame(|card, _| col().w_full().child(card).scroll_x()),
+    }
+}
+
+/// A diagram's own hash, by its source: how it is remembered as shown as code.
+pub fn diagram_id(source: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut h);
+    h.finish()
+}
+
+/// Each diagram with its tools along its top, shown under the pointer: its
+/// code in place of the drawing (and back), a copy of the code, and the
+/// diagram opened over the window to zoom and move about in.
+fn with_diagram_tools(m: Markdown, s: &App, t: &Theme) -> Markdown {
+    let code = s.diagram_code.clone();
+    let (muted, fg, hover, card, border) = (t.muted_foreground, t.foreground, t.hover_tint, t.card, t.border);
+    let copied = s.copied_diagram;
+    m.diagram_frame(move |drawn, d| {
+        let id = diagram_id(d.source);
+        let source = d.source.to_string();
+        let as_code = code.contains(&id);
+        let tool = |key: String, icon: &'static rune::Icon, name: &str| {
+            row()
+                .key(key)
+                .size(26.0, 26.0)
+                .radius(6.0)
+                .center()
+                .role("button")
+                .label(name.to_string())
+                .help(name.to_string())
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(hover)
+                .child(ico(icon, 14.0, muted))
+        };
+        let src_copy = source.clone();
+        let src_open = source.clone();
+        let tools = row()
+            .key(format!("diagram-tools-{id}"))
+            .w_full()
+            .gap(2.0)
+            .center_y()
+            .group_opacity(0.0, 1.0)
+            .child(el().grow(1.0))
+            .child(tool(format!("diagram-code-{id}"), if as_code { &icons::NETWORK } else { &icons::CODE_XML }, if as_code { "Show the diagram" } else { "Show the code" }).checked(as_code).on_press(move |s: &mut App| {
+                if !s.diagram_code.remove(&id) {
+                    s.diagram_code.insert(id);
+                }
+            }))
+            .child(tool(format!("diagram-copy-{id}"), if copied == Some(id) { &icons::CHECK } else { &icons::COPY }, if copied == Some(id) { "Copied" } else { "Copy the diagram's code" }).on_press_tx(move |s: &mut App, tx| {
+                tx.copy(src_copy.clone());
+                s.copied_diagram = Some(id);
+            }))
+            .child(tool(format!("diagram-open-{id}"), &icons::MAXIMIZE_2, "Open larger").on_press(move |s: &mut App| {
+                s.diagram_view = Some(crate::state::DiagramView { source: src_open.clone(), zoom: 1.0, pan: [0.0, 0.0], grab: [0.0, 0.0] });
+            }));
+        let body = if as_code {
+            col()
+                .key(format!("diagram-source-{id}"))
+                .w_full()
+                .padding(14.0)
+                .radius(8.0)
+                .fill(card)
+                .border(1.0, border)
+                .child(col().w_full().child(label(source.trim_end().to_string(), type_::XS.mono(), fg).selectable(true)).scroll_x())
+        } else {
+            // A diagram wider than a narrow pane scrolls sideways instead of spilling out of it.
+            col().w_full().child(drawn).scroll_x()
+        };
+        col().key(format!("diagram-{}-{id}", d.index)).w_full().gap(4.0).hover_group().child(tools).child(body)
+    })
+}
+
+/// The diagram opened over the window: zoom in and out with the buttons (or
+/// ⌘+ and ⌘−), drag to move about, Escape or a click outside to close.
+pub fn diagram_viewer(s: &App, t: &Theme, k: &Kit, layer: &mut Vec<El>) {
+    let Some(v) = &s.diagram_view else { return };
+    let id = diagram_id(&v.source);
+    let zoom_by = |f: f32| move |s: &mut App| {
+        if let Some(v) = &mut s.diagram_view {
+            v.zoom = (v.zoom * f).clamp(0.25, 6.0);
+        }
+    };
+    let tool = |key: &str, icon: &'static rune::Icon, name: &str| {
+        row()
+            .key(key.to_string())
+            .size(30.0, 30.0)
+            .radius(7.0)
+            .center()
+            .role("button")
+            .label(name.to_string())
+            .help(name.to_string())
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .hover(t.hover_tint)
+            .child(ico(icon, 15.0, t.foreground))
+    };
+    let source = v.source.clone();
+    let bar = row()
+        .key("diagram-viewer-bar")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.border)
+        .child(label("Diagram", type_::SM_MEDIUM, t.foreground).grow(1.0))
+        .child(tool("diagram-zoom-out", &icons::MINUS, "Zoom out").on_press(zoom_by(1.0 / 1.25)))
+        .child(
+            label(format!("{}%", (v.zoom * 100.0).round() as i32), type_::XS.features("'tnum' 1"), t.muted_foreground)
+                .key("diagram-zoom-reset")
+                .w(48.0)
+                .role("button")
+                .label("Reset zoom")
+                .help("Back to 100%")
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut App| {
+                    if let Some(v) = &mut s.diagram_view {
+                        v.zoom = 1.0;
+                        v.pan = [0.0, 0.0];
+                    }
+                }),
+        )
+        .child(tool("diagram-zoom-in", &icons::PLUS, "Zoom in").on_press(zoom_by(1.25)))
+        .child(el().w(8.0))
+        .child(tool("diagram-viewer-copy", if s.copied_diagram == Some(id) { &icons::CHECK } else { &icons::COPY }, "Copy the diagram's code").on_press_tx(move |s: &mut App, tx| {
+            tx.copy(source.clone());
+            s.copied_diagram = Some(id);
+        }))
+        .child(tool("diagram-viewer-close", &icons::X, "Close").on_press(|s: &mut App| s.diagram_view = None));
+    let drawing = Markdown::new(format!("```mermaid\n{}\n```", v.source.trim_end())).style(prose(t, k)).build(k);
+    let stage = col()
+        .key("diagram-viewer-stage")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .clip_rounded(0.0)
+        .cursor(Cursor::Grab)
+        .on_drag(|s: &mut App, d: &mut rune::Drag, tx: &mut rune::Tx| {
+            tx.instant();
+            let Some(v) = &mut s.diagram_view else { return };
+            match d.phase {
+                rune::Phase::Down => v.grab = v.pan,
+                rune::Phase::Move => v.pan = [v.grab[0] + d.dx, v.grab[1] + d.dy],
+                rune::Phase::Up => {}
+            }
+        })
+        .child(col().key("diagram-viewer-drawing").max_w(1100.0).padding(32.0).offset(v.pan[0], v.pan[1]).scale(v.zoom).child(drawing));
+    let card = shadows(
+        col()
+            .key("diagram-viewer")
+            .role("dialog")
+            .label("Diagram")
+            .w_full()
+            .h_full()
+            .radius(14.0)
+            .fill(t.background)
+            .border(1.0, t.border)
+            .clip_rounded(14.0)
+            .focusable(true)
+            .on_key(|s: &mut App, ev: &rune::KeyEvent, _tx| {
+                let Some(v) = &mut s.diagram_view else { return false };
+                match ev.key {
+                    rune::Key::Escape => s.diagram_view = None,
+                    rune::Key::Command('=') | rune::Key::Command('+') => v.zoom = (v.zoom * 1.25).clamp(0.25, 6.0),
+                    rune::Key::Command('-') => v.zoom = (v.zoom / 1.25).clamp(0.25, 6.0),
+                    rune::Key::Command('0') => {
+                        v.zoom = 1.0;
+                        v.pan = [0.0, 0.0];
+                    }
+                    _ => return false,
+                }
+                true
+            })
+            .autofocus()
+            .child(bar)
+            .child(stage)
+            .modal(true, |s: &mut App| s.diagram_view = None)
+            .modal_click_outside(true),
+        &t.float_shadow,
+    );
+    layer.push(
+        col()
+            .key("diagram-viewer-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(48.0)
+            .center()
+            .fill(rune::Color::BLACK.alpha(0.45))
+            .child(card),
+    );
 }
 
 /// A reply's prose, as Rune's chat sets it: 14 point Inter on a 22.4 line,
@@ -792,7 +1083,7 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
     let mut reply = col().key(format!("reply-{i}")).w_full().gap(6.0);
     for (j, part) in crate::visual::split(&m.text).into_iter().enumerate() {
         reply = reply.child(match part {
-            crate::visual::Part::Text(md) => words_markdown(&md, t, k)
+            crate::visual::Part::Text(md) => words_markdown(&md, Some(s), t, k)
                 .selectable(!animating)
                 .streaming(animating)
                 .reveal(if animating { 0.18 } else { 0.0 })
@@ -811,9 +1102,6 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
         if !r.gaps.is_empty() {
             body = body.child(label(format!("Not fully checked: {}", r.gaps.join("; ")), type_::XS11, t.partial).wrap());
         }
-    }
-    if !m.citations.is_empty() {
-        body = body.child(resources(s, t, i, m));
     }
     if !m.tasks.is_empty() && m.origin.as_ref().is_none_or(|o| o.kind != "result") {
         body = body.child(tasks(s, t, i, m, statuses));
@@ -844,7 +1132,11 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
                 .child(label(note, type_::XS11, t.muted_foreground).wrap()),
         );
     }
-    // Which model wrote it, always shown, beside the actions that show under the pointer.
+    // What it read, under all it made and saved, just above who wrote it.
+    if !m.citations.is_empty() {
+        body = body.child(resources(s, t, i, m));
+    }
+    // Which model wrote it, shown under the pointer with the actions beside it.
     let mut foot = row().w_full().gap(10.0).center_y();
     if let Some((provider, model)) = model_of(m) {
         let name = model_name(s, &provider, &model);
@@ -853,6 +1145,7 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
                 .key(format!("reply-model-{i}"))
                 .gap(5.0)
                 .center_y()
+                .group_opacity(0.0, 1.0)
                 .label(format!("Written by {name}"))
                 .child(brands::mark(t, &brand_of(m), 12.0))
                 .child(label(name, type_::XS11, t.muted_foreground)),
@@ -1043,6 +1336,23 @@ const GLYPH: f32 = 20.0;
 /// faint lavender glow breathing behind them and a bright glint where they
 /// overlap. The rings move on the poll's beat and spring between, so the
 /// motion stays smooth without a redraw every frame.
+/// The glyph a running chat shows, as its own status shows it: this chat's
+/// thinking or working as it is now, timed from its start; a chat at work
+/// elsewhere, the working glyph on the app's own clock.
+pub(crate) fn live_glyph(s: &App, t: &Theme) -> El {
+    let reduce = s.prefs.reduce_motion;
+    match &s.turn {
+        Turn::Working { progress, started, .. } => {
+            let ms = started.elapsed().as_millis() as i64;
+            if progress.phase == chat::Phase::Thinking { thinking_glyph(t, ms, reduce) } else { working_glyph(t, ms, reduce) }
+        }
+        _ => {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            working_glyph(t, START.get_or_init(std::time::Instant::now).elapsed().as_millis() as i64, reduce)
+        }
+    }
+}
+
 fn thinking_glyph(t: &Theme, ms: i64, reduce: bool) -> El {
     const RING: f32 = 11.0;
     let secs = if reduce { 0.0 } else { ms as f32 / 1000.0 };
@@ -1228,6 +1538,10 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
         (chat::Phase::Working, Some(tool)) => Some(tool.clone()),
         _ => None,
     };
+    // While tools run, the headline says what they are doing ("Browsing
+    // tonychen.xyz"), turning to each one running side by side; between tools
+    // it says "Working through it".
+    let doing = if stopping { None } else { p.doing(ms) };
     let mut c = col().key("working").w_full().gap(4.0).role("status").live_region(LiveRegion::Polite).label(format!("{head}, {}. {}", chat::elapsed(ms), p.live()));
     if !p.trace.is_empty() {
         let at = (usize::MAX, 0);
@@ -1254,9 +1568,18 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
         .child(if head == "Thinking" { thinking_glyph(t, ms, reduce) } else { working_glyph(t, ms, reduce) })
         // Plain words at the chat's own size; the time taken stays in the
         // status's spoken label.
-        .child(shimmer(t, match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, reduce))
-        // The time taken, its digits rolling as it counts.
-        .child(rune_kit::RollingText::new("live-elapsed", chat::elapsed(ms)).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k));
+        .child(match &doing {
+            // Each new step rolls up into place as the last leaves.
+            Some((_, text)) => row()
+                .key(format!("live-doing:{text}"))
+                .min_w(0.0)
+                .transition(Transition::offset(0.0, 8.0).combined(Transition::opacity()))
+                .child(shimmer(t, text, reduce)),
+            None => shimmer(t, match head { "Thinking" => "Thinking it through", "Working" => "Working through it", other => other }, reduce),
+        })
+        // The time taken, its digits rolling in ten-second steps, from ten
+        // seconds on: a count every second was busy beside the words.
+        .children((ms >= 10_000).then(|| rune_kit::RollingText::new("live-elapsed", chat::elapsed(ms / 10_000 * 10_000)).font(type_::SM.features("'tnum' 1")).color(t.muted_foreground).build(k)));
     // Which model is working on it, as sent.
     let headline = match &p.model {
         Some((brand, name)) => row()
@@ -1271,6 +1594,7 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
     // The step under way: each new one slides up into place as the last leaves.
     let now_text = p.live();
     let show_now = !stopping
+        && doing.is_none()
         && match head {
             "Thinking" => now_text != "Thinking",
             "Working" => tool.is_some() || (now_text != "Working" && !now_text.is_empty()),
@@ -1299,7 +1623,7 @@ fn live_trace(s: &App, t: &Theme, k: &Kit, p: &Progress, ms: i64, stopping: bool
 fn live_reply(t: &Theme, k: &Kit, text: &str) -> El {
     let live = chat::live_answer(text);
     col().key("live-reply").w_full().pt(4.0).child(
-        words_markdown(&live, t, k)
+        words_markdown(&live, None, t, k)
             .streaming(true)
             .reveal(0.18)
             .build(k)
@@ -1356,11 +1680,45 @@ pub(crate) fn source_mark(t: &Theme, kind: &str, web: bool) -> (&'static rune::I
     }
 }
 
+/// A web source's site icon in a round frame, once it has loaded.
+pub(crate) fn site_face(s: &App, url: Option<&str>, size: f32) -> Option<El> {
+    let px = s.logo(&crate::logos::site_key(&crate::logos::host(url?)?))?;
+    Some(el().size(size, size).radius(size / 2.0).clip_rounded(size / 2.0).fill(rune::Color::WHITE).pixels_fit(px, rune::SurfaceFit::Fill).a11y_hidden())
+}
+
 fn resources(s: &App, t: &Theme, i: usize, m: &Message) -> El {
     let open = s.open_sources.contains(&i);
-    let toggle = label(format!("Resources ({})", m.citations.len()), type_::XS_MEDIUM, t.muted_foreground)
+    // Folded: the icons of the first few sites it read, overlapping, then how many sources.
+    let mut peek = row().key(format!("resources-peek-{i}")).center_y();
+    let mut hosts: Vec<String> = Vec::new();
+    let mut others = 0;
+    for c in &m.citations {
+        match c.url().and_then(crate::logos::host) {
+            Some(h) if !hosts.contains(&h) => hosts.push(h),
+            Some(_) => {}
+            None => others += 1,
+        }
+    }
+    for (j, h) in hosts.iter().take(4).enumerate() {
+        let face = match s.logo(&crate::logos::site_key(h)) {
+            Some(px) => el().size(16.0, 16.0).radius(8.0).clip_rounded(8.0).fill(rune::Color::WHITE).pixels_fit(px, rune::SurfaceFit::Fill),
+            None => row().size(16.0, 16.0).radius(8.0).center().fill(t.accent).child(ico(&icons::GLOBE, 10.0, t.muted_foreground)),
+        };
+        // Each overlaps the one before, ringed in the page's colour so they read apart.
+        peek = peek.child(row().key(format!("resources-peek-{i}-{j}")).size(19.0, 19.0).radius(9.5).center().fill(t.background).ml(if j == 0 { 0.0 } else { -6.0 }).child(face).a11y_hidden());
+    }
+    if hosts.is_empty() && others > 0 {
+        peek = peek.child(ico(&icons::FILE_TEXT, 13.0, t.muted_foreground));
+    }
+    let n = m.citations.len();
+    let toggle = row()
+        .gap(8.0)
+        .center_y()
+        .child(label("Resources", type_::XS_MEDIUM, t.muted_foreground).group_color(t.foreground))
+        .children((!open).then_some(peek))
+        .child(label(format!("{n} {}", if n == 1 { "source" } else { "sources" }), type_::XS.features("'tnum' 1"), t.muted_foreground))
+        .label(format!("Resources, {n} {}", if n == 1 { "source" } else { "sources" }))
         .hover_group()
-        .group_color(t.foreground)
         .key(format!("resources-{i}"))
         .role("button")
         .expanded(open)
@@ -1384,12 +1742,15 @@ fn resources(s: &App, t: &Theme, i: usize, m: &Message) -> El {
             // The chat box's shape at a smaller size: a pill on the card
             // colour with a hairline border, its icon in a round frame.
             let (glyph, tone) = source_mark(t, &cit.kind, url.is_some());
-            let icon = row()
-                .size(20.0, 20.0)
-                .radius(10.0)
-                .center()
-                .fill(tone.map_or(t.accent, |c| c.alpha(if t.dark { 0.2 } else { 0.13 })))
-                .child(ico(glyph, 11.0, tone.unwrap_or(t.muted_foreground)));
+            // A web page shows its site's icon once it has loaded, as the folded peek does.
+            let icon = site_face(s, url.as_deref(), 20.0).unwrap_or_else(|| {
+                row()
+                    .size(20.0, 20.0)
+                    .radius(10.0)
+                    .center()
+                    .fill(tone.map_or(t.accent, |c| c.alpha(if t.dark { 0.2 } else { 0.13 })))
+                    .child(ico(glyph, 11.0, tone.unwrap_or(t.muted_foreground)))
+            });
             let mut chip = row()
                 .key(format!("source-{i}-{j}"))
                 .h(28.0)
@@ -1645,7 +2006,14 @@ fn waveform_bars(ink: rune::Color) -> El {
 pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on_page: bool) -> El {
     let side = slot == ComposerSlot::Side;
     let text_state = if side { &s.side.composer } else { &s.composer };
-    let working = matches!(s.turn, Turn::Working { .. });
+    // The panel's box follows its own thread when the tab has one (`panel_thread`).
+    let panel = if side { s.panel_thread() } else { None };
+    let own_turn = match (side, panel) {
+        (true, Some(p)) => &p.turn,
+        (true, None) if s.panel_key().is_some() => &Turn::Idle,
+        _ => &s.turn,
+    };
+    let working = matches!(own_turn, Turn::Working { .. });
     let blocked = !s.can_send_turn();
     let has_text = !text_state.text.trim().is_empty();
     let placeholder = if blocked && matches!(s.catalog, Load::Loading) {
@@ -1672,7 +2040,14 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
         .w_full()
         .py(4.0)
         .max_h(192.0)
-        .on_edit(move |s: &mut App| if side { &mut s.side.composer } else { &mut s.composer })
+        .on_edit(move |s: &mut App| {
+            // The "/" menu follows the box being typed in.
+            if s.composer_slot != slot {
+                s.composer_slot = slot;
+                s.command_index = 0;
+            }
+            if side { &mut s.side.composer } else { &mut s.composer }
+        })
         .on_input_paste(|s: &mut App, content, _tx| s.composer_paste(content))
         // Return sends, or with "Send with Enter" off adds a line (⌘Return sends then).
         .on_submit(move |s: &mut App, tx| {
@@ -1684,9 +2059,13 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
                 s.composer.insert("\n");
             }
         });
+    // While the "/" menu is open, arrows, Tab, Return and Escape drive it, in either box.
+    input = input.on_input_key(move |s: &mut App, ev, tx| {
+        s.composer_slot = slot;
+        s.composer_key(ev, tx)
+    });
     if !side {
-        // While the "/" menu is open, arrows, Tab, Return and Escape drive it.
-        input = input.on_input_key(|s: &mut App, ev, tx| s.composer_key(ev, tx)).autofocus();
+        input = input.autofocus();
     }
     // The buttons at the box's right end, as the web composer draws them: while a
     // turn runs, a queue button (once something is typed) and Stop; otherwise Send,
@@ -1729,12 +2108,12 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
                 .child(ico(&icons::CORNER_DOWN_LEFT, 15.0, action_ink)),
         );
     } else if working {
-        let stopping = matches!(s.turn, Turn::Working { stopping: true, .. });
+        let stopping = matches!(own_turn, Turn::Working { stopping: true, .. });
         actions = actions.child(
             circle("stop", "Stop the agent", "Stop the agent", action_fill)
                 .disabled(stopping)
                 .hover(action_hover)
-                .on_press(|s: &mut App| s.stop_turn())
+                .on_press(move |s: &mut App| if side && s.panel_key().is_some() { s.stop_panel() } else { s.stop_turn() })
                 .child(el().size(10.0, 10.0).radius(2.0).fill(action_ink)),
         );
     } else if has_text {
@@ -1983,6 +2362,57 @@ fn composer_pills(s: &App, t: &Theme) -> Option<El> {
         }
         pills = pills.child(chip.on_press(|s: &mut App| s.launch(crate::side::Launch::Changes)));
     }
+    // The helpers this chat started, as the changes are: running ones turn their
+    // loader; each opens its session beside the chat.
+    let helpers = chat_helpers(s);
+    let starting = matches!(&s.turn, Turn::Working { progress, .. } if progress.running.iter().any(|r| r.1 == "delegate_task"));
+    const SHOWN: usize = 3;
+    for task in helpers.iter().take(SHOWN) {
+        count += 1;
+        let running = task.status == "RUNNING";
+        let mark = if running {
+            let spin = ico(&icons::LOADER, 14.0, t.working);
+            if s.prefs.reduce_motion { spin } else { spin.looping(rune::LoopSpec::rotation(1.0)) }
+        } else if task.status == "COMPLETED" {
+            ico(&icons::CHECK, 14.0, t.muted_foreground)
+        } else {
+            ico(&icons::USERS, 14.0, t.muted_foreground)
+        };
+        let title = if task.title.trim().is_empty() { chat::role_label(&task.role).to_string() } else { task.title.trim().to_string() };
+        let mut chip = row()
+            .key(format!("composer-helper-{}", task.id))
+            .h(28.0)
+            .max_w(260.0)
+            .px(10.0)
+            .gap(6.0)
+            .radius(14.0)
+            .center_y()
+            .border(1.0, t.border)
+            .fill(t.card)
+            .hover(t.accent)
+            .label(format!("{} helper, {}: {title}", chat::role_label(&task.role), chat::task_status(&task.status).to_lowercase()))
+            .help(task.model.clone().unwrap_or_else(|| "Open the helper session".into()))
+            .child(mark)
+            .child(label(title, type_::XS, t.foreground).truncate().min_w(0.0));
+        if !task.session_id.is_empty() {
+            let id = task.session_id.clone();
+            chip = chip.role("button").focusable(true).cursor(Cursor::Pointer).on_press(move |s: &mut App| s.open_helper(&id));
+        }
+        pills = pills.child(chip);
+    }
+    if helpers.len() > SHOWN {
+        count += 1;
+        pills = pills.child(pill("composer-helpers-more", format!("+{} helpers", helpers.len() - SHOWN), &icons::USERS));
+    } else if starting && helpers.iter().all(|h| h.status != "RUNNING") {
+        count += 1;
+        let spin = ico(&icons::LOADER, 14.0, t.working);
+        pills = pills.child(
+            row().key("composer-helper-starting").h(28.0).px(10.0).gap(6.0).radius(14.0).center_y().border(1.0, t.border).fill(t.card)
+                // A slow turn: starting a helper takes a while, and a quick spin would hurry it.
+                .child(if s.prefs.reduce_motion { spin } else { spin.looping(rune::LoopSpec::rotation(4.0)) })
+                .child(label("Starting a helper", type_::XS, t.foreground)),
+        );
+    }
     if !s.queued.is_empty() {
         count += 1;
         let n = s.queued.len();
@@ -1994,6 +2424,30 @@ fn composer_pills(s: &App, t: &Theme) -> Option<El> {
         pills = pills.child(pill("composer-queued", title, &icons::CORNER_DOWN_RIGHT));
     }
   (count > 0).then_some(pills)
+}
+
+/// The helpers this chat started, newest status of each, running ones first:
+/// those in stored replies and those the turn under way started.
+fn chat_helpers(s: &App) -> Vec<chat::TaskRef> {
+    let mut out: Vec<chat::TaskRef> = Vec::new();
+    let messages = s.transcript();
+    let live = match &s.turn {
+        Turn::Working { progress, .. } => progress.tasks.clone(),
+        _ => Vec::new(),
+    };
+    for t in messages.iter().flat_map(|m| m.tasks.iter()).chain(live.iter()) {
+        match out.iter_mut().find(|x| x.id == t.id) {
+            Some(x) => {
+                x.status = t.status.clone();
+                if x.session_id.is_empty() {
+                    x.session_id = t.session_id.clone();
+                }
+            }
+            None => out.push(t.clone()),
+        }
+    }
+    out.sort_by_key(|t| t.status != "RUNNING");
+    out
 }
 
 /// A file attached to a message: its name and length, removable before sending.
@@ -2456,7 +2910,7 @@ fn command_menu(s: &App, t: &Theme) -> Option<El> {
         return None;
     }
     let active = s.command_index.min(entries.len() - 1);
-    let width = s.composer_widths[0].max(1.0);
+    let width = s.composer_widths[(s.composer_slot == ComposerSlot::Side) as usize].max(1.0);
     let mut items = col().key("command-menu-list").w_full().min_h(0.0);
     for (i, e) in entries.iter().enumerate() {
         let on = i == active;
@@ -2499,7 +2953,7 @@ fn command_menu(s: &App, t: &Theme) -> Option<El> {
         .label("Commands")
         .focus_group()
         .child(items.max_h(332.0).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false }))
-        .anchored_fit("composer", Side::Top, Align::Start, 12.0);
+        .anchored_fit(s.composer_slot.key("composer"), Side::Top, Align::Start, 12.0);
     Some(shadows(menu, &t.control_shadow))
 }
 
@@ -2581,7 +3035,7 @@ pub fn new_chat_dialog(s: &App, t: &Theme, k: &Kit, n: &crate::state::NewChat, l
                             .focusable(true)
                             .cursor(Cursor::Pointer)
                             .on_press(move |s: &mut App| s.start_chat(Some(pick.clone())))
-                            .child(ico(&icons::BUILDING, 16.0, t.muted_foreground))
+                            .child(crate::ui::widgets::business_logo(s, t, &id, &name, 20.0, 5.0))
                             .child(label(name, type_::SM, t.foreground).truncate()),
                     ));
                 }
@@ -2596,39 +3050,8 @@ pub fn new_chat_dialog(s: &App, t: &Theme, k: &Kit, n: &crate::state::NewChat, l
             .child(label("Try again", type_::SM, t.foreground).role("button").cursor(Cursor::Pointer).on_press_tx(|s: &mut App, tx| s.open_new_chat(tx))),
         _ => label("Loading workspaces…", type_::SM, t.muted_foreground).px(8.0).py(16.0),
     };
-    let footer_link = |key: &str, name: &str, press: fn(&mut App)| {
-        let hk = format!("new:{key}");
-        let hovered = s.row_hover.as_deref() == Some(hk.as_str());
-        crate::ui::widgets::highlight(
-            t,
-            row()
-                .key(key)
-                .h(32.0)
-                .px(10.0)
-                .radius(6.0)
-                .center_y()
-                .role("link")
-                .label(name)
-                .cursor(Cursor::Pointer)
-                .on_hover_change(hover_key(hk))
-                .on_press(press)
-                .child(label(name, type_::XS, if hovered { t.foreground } else { t.muted_foreground })),
-            hovered,
-            false,
-        )
-    };
-    let footer = row()
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.border)
-        .child(footer_link("manage-businesses", "Manage businesses", |s: &mut App| {
-            s.new_chat = None;
-            s.show_page(crate::state::Page::Businesses);
-        }))
-        .child(el().grow(1.0))
-        .child(footer_link("add-business", "Add a business", |s: &mut App| s.open_add_business(None)));
+    // Managing and adding businesses live in the business picker (the sidebar's top).
+
     let list = col()
         .w_full()
         .radius(10.0)
@@ -2636,8 +3059,7 @@ pub fn new_chat_dialog(s: &App, t: &Theme, k: &Kit, n: &crate::state::NewChat, l
         .border(1.0, t.border)
         .clip_rounded(10.0)
         .child(col().w_full().px(4.0).pt(4.0).child(general))
-        .child(col().key("new-chat-list").w_full().max_h(360.0).px(4.0).py(4.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border).child(body).scroll(ScrollSpec { stick_bottom: false }))
-        .child(footer);
+        .child(col().key("new-chat-list").w_full().max_h(360.0).px(4.0).py(4.0).border_sides([1.0, 0.0, 0.0, 0.0], t.border).child(body).scroll(ScrollSpec { stick_bottom: false }));
     let close = |s: &mut App| s.new_chat = None;
     let panel = col()
         .key("new-chat-dialog")
@@ -2668,6 +3090,7 @@ pub fn layers(s: &App, t: &Theme, k: &Kit, layer: &mut Vec<El>) {
     if s.view == View::Agent && !s.chat_actions {
         if let Some(menu) = command_menu(s, t) { layer.push(menu); }
     }
+    diagram_viewer(s, t, k, layer);
     if s.chat_actions {
         layer.push(chat_actions_menu(s, t));
     }
@@ -2750,7 +3173,11 @@ fn chat_actions_menu(s: &App, t: &Theme) -> El {
         let title = if s.brief_schedule.saving { "Saving weekly brief…" }
             else if s.brief_schedule_here() { "Turn off weekly brief" } else { "Weekly brief" };
         menu = menu.child(item("chat-action-weekly-brief", title, &icons::CALENDAR_CLOCK)
-            .help(s.brief_schedule.error.clone().unwrap_or_else(|| if s.brief_schedule_here() { "Turn off weekly briefs for this session".into() } else { "Enable weekly briefs in this session".into() }))
+            .help(s.brief_schedule.error.clone().unwrap_or_else(|| if s.brief_schedule_here() {
+                "Turn off weekly briefs for this chat. You can also change this per business in Settings → Agent.".into()
+            } else {
+                "Enable weekly briefs for this chat, or set each business in Settings → Agent.".into()
+            }))
             .disabled(s.brief_schedule.saving || !matches!(s.turn, Turn::Idle) || matches!(s.brief_schedule.value, Load::Loading))
             .on_press(|s: &mut App| s.toggle_brief_schedule()));
     }

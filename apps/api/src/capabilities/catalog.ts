@@ -45,6 +45,8 @@ const META: Readonly<Record<string, Meta>> = {
   read_investigation: { ns: "work", title: "Read one investigation's full notes", not: "Not for the overview of goal and linked work (read_objective_investigations).", evidence: ["none"] },
   read_objective_investigations: { ns: "work", title: "Read the goal, its linked work and investigations", not: "Not for one investigation's older notes (read_investigation).", evidence: ["none"] },
   remember: { ns: "work", title: "Save a durable business preference or lesson", not: "Not for investigation findings (record_investigation_note) or personal data.", evidence: ["note"] },
+  search_insider_knowledge: { ns: "work", title: "Search what the team shared about how the business works", not: "Not for public pages (search_web).", evidence: ["none"] },
+  save_insider_source: { ns: "work", title: "Keep a transcript, notes or a document the team shared", not: "Not for short notes (remember).", evidence: ["note"] },
   forget_memory: { ns: "work", title: "Remove a saved business memory", not: "Not for rewriting investigation history, which is append-only.", evidence: ["note"] },
   cross_source_marketing_investigation: { ns: "research", title: "Investigate how a company markets across sources", not: "Not for the business's own metrics (read_search_performance, read_revenue).", slow: true, publicScope: true, evidence: ["observation"] },
   research_company: { ns: "research", title: "Research a company profile, loops, pricing and hiring", not: "Not for AI answer questions (ask_ai_assistants) or broad market questions (web_research).", cost: "metered", slow: true, publicScope: true, evidence: ["observation"] },

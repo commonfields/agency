@@ -559,20 +559,14 @@ impl App {
             self.notice = Some("Choose a business to chat about first.".into());
             return;
         }
-        let about = match self.side_tab() {
-            // The turn names the artifact in front itself (`viewing_artifacts`).
-            SideTab::Artifact(_) => text,
-            SideTab::Helper(id) => {
-                let title = self.front_helper().and_then(|(_, l)| l.ready()).and_then(|c| c.session.as_ref()).and_then(|i| i.title.clone()).unwrap_or_else(|| "helper".into());
-                format!("About the helper \"{title}\" (session {id}): {text}")
-            }
-            _ => text,
-        };
         self.side.composer.clear();
-        if matches!(self.turn, crate::state::Turn::Working { .. }) {
-            self.steer_or_queue(about);
-        } else {
-            self.dispatch(about, tx);
+        self.command_index = 0;
+        // What is typed under a document, a page or a helper stays there, in
+        // that tab's own thread (`panel_thread`); elsewhere it is the main chat.
+        match self.panel_key() {
+            Some(key) => self.send_panel(key, text, tx),
+            None if matches!(self.turn, crate::state::Turn::Working { .. }) => self.steer_or_queue(text),
+            None => self.dispatch(text, tx),
         }
     }
 
@@ -642,6 +636,7 @@ impl App {
             && self.share.is_none()
             && self.save_playbook.is_none()
             && self.add_business.is_none()
+            && self.diagram_view.is_none()
             && self.menu_entries().is_empty()
     }
 

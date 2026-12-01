@@ -138,6 +138,27 @@ pub fn business_mark(t: &Theme, name: Option<&str>, size: f32, radius: f32) -> E
     shadows(tile, &t.mark_shadow)
 }
 
+/// A business's logo, read from its own website, on a white tile; its lettered
+/// mark until the logo has loaded, or when the site declares none.
+pub fn business_logo(s: &App, t: &Theme, id: &str, name: &str, size: f32, radius: f32) -> El {
+    let Some(px) = s.logo(id) else { return business_mark(t, Some(name), size, radius) };
+    // The lettered tile's gloss over the logo: light from the top, a little
+    // shade at the foot, so a logo sits among the tiles as one of them.
+    let gloss = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .linear_gradient(std::f32::consts::PI, [(0.0, Color::WHITE.alpha(0.3)), (0.5, Color::WHITE.alpha(0.05)), (1.0, Color::BLACK.alpha(0.16))]);
+    let tile = el()
+        .size(size, size)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(Color::WHITE)
+        .pixels_fit(px, rune::SurfaceFit::Fill)
+        .a11y_hidden()
+        .child(gloss);
+    shadows(tile, &t.mark_shadow)
+}
+
 /// The account's mark: a glossy tile in the colour picked from its email, as a
 /// business mark is, with no letter on it.
 pub fn account_tile(t: &Theme, email: Option<&str>, size: f32) -> El {

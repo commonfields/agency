@@ -19,6 +19,8 @@ pub enum Reply {
     SignedIn(ApiResult<()>),
     SignedOut,
     Businesses(ApiResult<Vec<Business>>),
+    /// A business's logo as RGBA, or None when its site declares none that reads.
+    Logo(String, Option<(u32, u32, Vec<u8>)>),
     ArchivedBusinesses(ApiResult<Vec<Business>>),
     /// A line for the notice strip.
     Notice(String),
@@ -86,6 +88,10 @@ pub enum Reply {
     Proposals(String, ApiResult<Vec<crate::api::Proposal>>),
     /// A helper session opened beside the conversation.
     Helper(String, ApiResult<Option<crate::api::Conversation>>),
+    /// A panel thread's turn was accepted, ended, or its conversation loaded (`panel_thread`).
+    PanelQueued { key: String, conversation: String, request: String },
+    PanelDone { key: String, business: String, conversation: String, result: ApiResult<()> },
+    PanelConversation(String, ApiResult<Option<crate::api::Conversation>>),
     /// The account's client records, for "Start a new chat".
     Clients(ApiResult<Vec<(String, String)>>),
     /// The "/" menu's playbooks for a business.
@@ -418,6 +424,30 @@ impl Net {
         });
     }
 
+    /// While a new business's website is read: once it is, the list comes
+    /// again, with the name the site gives itself and its icon.
+    pub fn await_site_read(&self, business: String) {
+        self.spawn(move |c, send| {
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let status = c.get::<serde_json::Value>(&format!("/api/businesses/{}/setup", crate::api::enc(&business)));
+                let read = match &status {
+                    Ok(v) => !matches!(v.pointer("/setup/discovery/status").and_then(serde_json::Value::as_str), Some("QUEUED" | "FETCHING")),
+                    Err(_) => true,
+                };
+                if read {
+                    send(Reply::Businesses(c.businesses()));
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Reads a business's logo from its own website.
+    pub fn logo(&self, business: String, urls: Vec<String>) {
+        self.spawn(move |_c, send| send(Reply::Logo(business, crate::logos::fetch(&urls))));
+    }
+
     pub fn start_setup(&self, website: String, goal: String, engagement: Option<&'static str>) {
         self.spawn(move |c, send| send(Reply::SetupStarted(c.start_setup(&website, &goal, engagement))));
     }
@@ -567,6 +597,35 @@ impl Net {
             let r = c.campaigns(&business);
             send(Reply::Campaigns(business, r));
         });
+    }
+
+    /// Sends a turn into a panel's thread (`panel_thread`): the same sending and
+    /// following as the main chat's, its replies marked for the panel.
+    pub fn send_panel(&self, key: String, business: String, conversation: Option<(String, i64)>, out: crate::chat::Outgoing) {
+        self.spawn(move |c, send| {
+            let (conversation, revision) = match conversation {
+                Some(pair) => pair,
+                None => match c.new_conversation(&business, &crate::api::uuid()) {
+                    Ok(conv) => (conv.id, conv.revision),
+                    Err(e) => {
+                        send(Reply::PanelDone { key, business, conversation: String::new(), result: Err(e) });
+                        return;
+                    }
+                },
+            };
+            let request = crate::api::uuid();
+            if let Err(e) = c.send(&business, &conversation, revision, &request, &out) {
+                send(Reply::PanelDone { key, business, conversation, result: Err(e) });
+                return;
+            }
+            send(Reply::PanelQueued { key: key.clone(), conversation: conversation.clone(), request: request.clone() });
+            let result = follow(c, &request, &send);
+            send(Reply::PanelDone { key, business, conversation, result });
+        });
+    }
+
+    pub fn panel_conversation(&self, key: String, business: String, id: String) {
+        self.spawn(move |c, send| send(Reply::PanelConversation(key, c.conversation(&business, Some(&id)))));
     }
 
     pub fn conversation(&self, business: String, id: String) {

@@ -244,7 +244,11 @@ pub fn layers(s: &App, t: &Theme, layer: &mut Vec<El>) {
                 }
             })
             .on_press_tx(move |s: &mut App, tx| run(s, go.clone(), tx))
-            .child(ico(item.icon, 16.0, t.muted_foreground))
+            // A business shows its logo, as the sidebar and the picker do.
+            .child(match &item.go {
+                Go::Business(id) => crate::ui::widgets::business_logo(s, t, id, &item.label, 16.0, 4.0),
+                _ => ico(item.icon, 16.0, t.muted_foreground),
+            })
             .child(label(item.label.clone(), type_::XS_MEDIUM, t.foreground).truncate().grow(1.0).min_w(0.0));
         if let Some(b) = &item.badge {
             r = r.child(badge(t, b));

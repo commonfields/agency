@@ -21,17 +21,22 @@ const LAZY_WRITE_SCHEMA_BYTES = 600
 /** Tools nearly every chat needs keep their real schema on the card, whatever its size. */
 const ALWAYS_INLINE = new Set(["leave_blank", "read_artifact"])
 const READS = new Set(CAPABILITY_MANIFESTS.filter(m => m.sideEffect === "none").map(m => m.id))
-const CARD_SENTENCE_CHARS = 240
+const CARD_SENTENCE_CHARS = 200
 const MAX_DETAILS = 6
 
 const NEAR_MISS = new Map(CAPABILITY_MANIFESTS.map(m => [m.id, m.whenNotToUse]))
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8")
 
+/** A long first sentence ends at its last clause break that leaves at least this much, instead of mid-word. */
+const CARD_CLAUSE_MIN = 100
 const firstSentence = (text: string) => {
   const flat = text.replace(/\s+/g, " ").trim()
   const end = flat.search(/[.!?](?:\s|$)/)
   const sentence = end < 0 ? flat : flat.slice(0, end + 1)
-  return sentence.length > CARD_SENTENCE_CHARS ? `${sentence.slice(0, CARD_SENTENCE_CHARS - 1)}…` : sentence
+  if (sentence.length <= CARD_SENTENCE_CHARS) return sentence
+  const head = sentence.slice(0, CARD_SENTENCE_CHARS - 1)
+  const brk = Math.max(head.lastIndexOf(": "), head.lastIndexOf("; "), head.lastIndexOf(" ("), head.lastIndexOf(", "))
+  return `${(brk >= CARD_CLAUSE_MIN ? head.slice(0, brk) : head).trimEnd()}…`
 }
 
 // Effect writes a title and a description for every refinement ("maxLength(300)",

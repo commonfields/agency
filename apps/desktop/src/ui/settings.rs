@@ -518,6 +518,149 @@ fn home_design(s: &App, t: &Theme) -> El {
 
 // ---- Agent ------------------------------------------------------------------
 
+fn weekly_brief_summary(s: &App) -> String {
+    if s.businesses.is_empty() {
+        return "No businesses yet".into();
+    }
+    let loading = s.brief_settings.rows.values().any(|r| matches!(r.load, Load::Loading) || r.saving)
+        || s.brief_settings.rows.len() < s.businesses.len();
+    if loading {
+        return "Loading…".into();
+    }
+    let on = s
+        .businesses
+        .iter()
+        .filter(|b| s.brief_settings.rows.get(&b.id).is_some_and(|r| r.enabled()))
+        .count();
+    format!("{on} of {} on", s.businesses.len())
+}
+
+fn weekly_brief_menu_item(t: &Theme, name: &str, id: &str, on: bool, busy: bool, detail: &str) -> El {
+    let detail = detail.to_string();
+    let row_id = id.to_string();
+    let toggle_id = row_id.clone();
+    let mut sw = switch(t, &format!("weekly-brief-{toggle_id}"), &format!("Weekly brief for {name}"), on, move |s: &mut App| {
+        if let Some(r) = s.brief_settings.rows.get(&toggle_id) {
+            if r.saving || matches!(r.load, Load::Loading) {
+                return;
+            }
+        }
+        s.set_brief_setting(&toggle_id, !on);
+    });
+    if busy {
+        sw = sw.disabled(true).opacity(0.5);
+    }
+    row()
+        .key(format!("weekly-brief-row-{row_id}"))
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(name.to_string(), type_::SM, t.foreground).truncate())
+                .child(label(detail, type_::XS, t.muted_foreground).truncate()),
+        )
+        .child(sw)
+}
+
+fn weekly_brief_row_state(s: &App, business_id: &str) -> (bool, bool, String) {
+    match s.brief_settings.rows.get(business_id) {
+        Some(r) if r.saving => (r.enabled(), true, "Saving…".into()),
+        Some(r) if matches!(r.load, Load::Loading) => (false, true, "Loading…".into()),
+        Some(r) => match &r.load {
+            Load::Ready(Some(schedule)) => (
+                schedule.enabled,
+                false,
+                if schedule.enabled {
+                    format!("Next {}", crate::format::date_time(&schedule.next_run_at))
+                } else {
+                    "Off".into()
+                },
+            ),
+            Load::Ready(None) => (false, false, "Off".into()),
+            Load::Failed(e) => (false, false, e.clone()),
+            _ => (false, true, "Loading…".into()),
+        },
+        None => (false, true, "Loading…".into()),
+    }
+}
+
+fn weekly_brief(s: &App, t: &Theme) -> El {
+    let open = s.weekly_brief_settings_open;
+    let summary = weekly_brief_summary(s);
+    let trigger = row()
+        .key("weekly-brief-trigger")
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .role("button")
+        .label("Weekly brief menu")
+        .expanded(open)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(t.hover_tint)
+        .on_press(|s: &mut App| s.weekly_brief_settings_open = !s.weekly_brief_settings_open)
+        .child(ico(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 14.0, t.muted_foreground))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label("Weekly brief", type_::SM, t.foreground))
+                .child(
+                    label(
+                        if s.businesses.is_empty() {
+                            "Add a business to schedule a weekly brief.".to_string()
+                        } else {
+                            format!("{summary}. Each business has its own schedule.")
+                        },
+                        type_::XS,
+                        t.muted_foreground,
+                    )
+                    .wrap(),
+                ),
+        )
+        .child(label(summary, type_::SM_MEDIUM, t.muted_foreground).truncate());
+    let mut body = col().w_full().gap(8.0).child(trigger);
+    if open && !s.businesses.is_empty() {
+        let mut menu = col()
+            .key("weekly-brief-menu")
+            .w_full()
+            .mx(8.0)
+            .mb(8.0)
+            .radius(8.0)
+            .fill(t.accent.alpha(0.5))
+            .clip_rounded(8.0)
+            .role("menu")
+            .label("Weekly brief by business");
+        for (i, b) in s.businesses.iter().enumerate() {
+            if i > 0 {
+                menu = menu.child(el().w_full().h(1.0).fill(t.border));
+            }
+            let (on, busy, detail) = weekly_brief_row_state(s, &b.id);
+            menu = menu.child(weekly_brief_menu_item(t, &b.name, &b.id, on, busy, &detail));
+        }
+        body = body.child(menu);
+    }
+    group(
+        t,
+        "weekly-brief",
+        "Scheduling",
+        Some("OpenRecord can draft a weekly brief in each business's chat."),
+        vec![body],
+    )
+}
+
 fn agent(s: &App, t: &Theme, k: &Kit) -> El {
     let style = s.prefs.response_style;
     col()
@@ -535,6 +678,7 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 Some(choice(t, "response-style", style, &[(Style::Friendly, "Friendly"), (Style::Concise, "Concise"), (Style::Detailed, "Detailed")], |s, v| s.set_pref(|p| p.response_style = v))),
             )],
         ))
+        .child(weekly_brief(s, t))
         .child(group(
             t,
             "composer-prefs",

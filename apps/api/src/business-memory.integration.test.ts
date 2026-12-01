@@ -98,7 +98,8 @@ suite("business memory (disposable PostgreSQL)", () => {
     const full = await run(dispatchToolSpec(ctx, "remember", { kind: "LESSON", text: "One too many" }))
     expect(full._tag === "Left" && (full.left as { _tag?: string })._tag).toBe("MemoryFull")
     const brief = await run(loadResumeContext(f.accountId, f.businessId))
-    const memory = brief._tag === "Right" ? brief.right.slice(brief.right.indexOf("Business memory")) : ""
+    // The ordinary notes stay within their own limit; insider knowledge has its own section after them.
+    const memory = brief._tag === "Right" ? brief.right.slice(brief.right.indexOf("Business memory"), brief.right.indexOf("Insider knowledge")) : ""
     expect(memory.length).toBeLessThanOrEqual(3100)
     expect(memory).toMatch(/older notes not shown/)
     expect(formatMemory([])).toContain("nothing saved yet")

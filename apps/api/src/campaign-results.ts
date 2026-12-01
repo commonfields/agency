@@ -18,6 +18,7 @@ import { campaignTraffic } from "@openrecord/ga4"
 import { campaignTag, campaignTrackedUrl, CampaignBrief, decodeRouteId } from "@openrecord/contracts"
 import { Data, Effect, JSONSchema, Schema } from "effect"
 import { AgentNotInScope } from "./agent-tool-errors.js"
+import { rememberLesson } from "./business-memory.js"
 import { readCampaignRuns } from "./campaign-engine.js"
 import { providerConfig, read as readGoogle } from "./growth-ga4-routes.js"
 import { isDemoBusiness } from "./demo-data.js"
@@ -244,8 +245,17 @@ export const campaignResultsApi = (withSession: WithSession) => {
   const decide = (status: "APPROVED" | "REJECTED") => route((session, businessId, id) => Effect.gen(function*() {
     const sql = yield* SqlClient.SqlClient
     const rows = yield* sql`UPDATE campaign_reviews SET status=${status}, decided_by_user_id=${session.userId}, decided_at=now()
-      WHERE id=${id} AND business_id=${businessId} AND status='PROPOSED' RETURNING id`
+      WHERE id=${id} AND business_id=${businessId} AND status='PROPOSED' RETURNING id, campaign_id, verdict, summary, next_hypothesis`
     if (!rows.length) return yield* refuse("AlreadyDecided")
+    // A review the owner agreed with, and that reached a verdict, is a lesson the next chat starts from.
+    const review = rows[0]!
+    if (status === "APPROVED" && review["verdict"] !== "INCONCLUSIVE") {
+      const campaign = yield* sql`SELECT brief->>'title' AS title FROM marketing_campaigns WHERE business_id=${businessId} AND id=${String(review["campaign_id"])}`
+      const next = String(review["next_hypothesis"] ?? "").trim()
+      yield* rememberLesson({ accountId: session.accountId, userId: session.userId, businessId },
+        `Campaign “${String(campaign[0]?.["title"] ?? "untitled")}” review (${new Date().toISOString().slice(0, 10)}): ${String(review["verdict"])}. ${String(review["summary"]).trim()}${next ? ` Next to test: ${next}` : ""}`,
+        "CAMPAIGN_REVIEW")
+    }
     return yield* json(200, { status }, PRIVATE)
   }))
   return HttpRouter.empty.pipe(

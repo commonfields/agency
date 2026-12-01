@@ -61,6 +61,11 @@ pub struct Business {
     /// Its numbers are sample data (a demo workspace), not the business's own.
     #[serde(default)]
     pub sample: bool,
+    #[serde(default, rename = "websiteUrl")]
+    pub website_url: Option<String>,
+    /// The icon its homepage declared, for its logo.
+    #[serde(default, rename = "iconUrl")]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

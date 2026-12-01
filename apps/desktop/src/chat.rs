@@ -598,6 +598,11 @@ pub struct Progress {
     /// The tool running now, as a present-tense label, and its name.
     pub current: Option<String>,
     pub current_tool: Option<String>,
+    /// Every tool running now, as (invocation, tool, label), in the order
+    /// started: tools that run side by side each get their turn in the headline.
+    pub running: Vec<(String, String, String)>,
+    /// Helpers this turn started so far, before its reply is stored.
+    pub tasks: Vec<TaskRef>,
     /// The model's reasoning in the step under way.
     pub thought: String,
     /// Finished steps, oldest first.
@@ -780,7 +785,7 @@ pub fn sse_events(buffer: &mut String) -> Vec<(String, String)> {
 
 impl Default for Progress {
     fn default() -> Self {
-        Progress { phase: Phase::Thinking, current: None, current_tool: None, thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new(), plan: None, model: None }
+        Progress { phase: Phase::Thinking, current: None, current_tool: None, running: Vec::new(), tasks: Vec::new(), thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new(), plan: None, model: None }
     }
 }
 
@@ -804,6 +809,7 @@ impl Progress {
                     self.phase = Phase::Thinking;
                     self.current = None;
                     self.current_tool = None;
+                    self.running.clear();
                     self.thought.clear();
                     self.answer.clear();
                 }
@@ -825,6 +831,7 @@ impl Progress {
                     self.phase = Phase::Working;
                     self.current = Some(Some(s(p, "label")).filter(|l| !l.is_empty()).unwrap_or_else(|| "Working".into()));
                     self.current_tool = Some(s(p, "tool")).filter(|t| !t.is_empty());
+                    self.running.push((s(p, "invocationId"), s(p, "tool"), self.current.clone().unwrap_or_default()));
                 }
                 "TOOL_COMPLETED" | "TOOL_FAILED" => {
                     if let Some(plan) = p.get("plan").and_then(|v| serde_json::from_value::<Plan>(v.clone()).ok()).filter(|p| !p.steps.is_empty()) {
@@ -835,8 +842,30 @@ impl Progress {
                             self.blanks.push(b);
                         }
                     }
-                    self.current = None;
-                    self.current_tool = None;
+                    for t in p.get("tasks").and_then(Value::as_array).into_iter().flatten() {
+                        if let Ok(t) = serde_json::from_value::<TaskRef>(t.clone()) {
+                            match self.tasks.iter_mut().find(|x| x.id == t.id) {
+                                Some(x) => *x = t,
+                                None => self.tasks.push(t),
+                            }
+                        }
+                    }
+                    let id = s(p, "invocationId");
+                    let tool = s(p, "tool");
+                    // The one that finished: by invocation, or the first of that tool.
+                    if let Some(i) = self.running.iter().position(|r| !id.is_empty() && r.0 == id).or_else(|| self.running.iter().position(|r| r.1 == tool)) {
+                        self.running.remove(i);
+                    }
+                    match self.running.last() {
+                        Some((_, t, l)) => {
+                            self.current = Some(l.clone());
+                            self.current_tool = Some(t.clone()).filter(|t| !t.is_empty());
+                        }
+                        None => {
+                            self.current = None;
+                            self.current_tool = None;
+                        }
+                    }
                     self.trace.push(Activity::Tool { tool: s(p, "tool"), text: s(p, "summary"), failed: e.kind == "TOOL_FAILED" });
                 }
                 "VERIFICATION" if p.get("action").and_then(Value::as_str) == Some("NOTES_READ") => {
@@ -848,10 +877,28 @@ impl Progress {
                     self.phase = Phase::Checking;
                     self.current = None;
                     self.current_tool = None;
+                    self.running.clear();
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What the headline says while tools run: each tool running side by side
+    /// in turn, a couple of seconds apiece, or `None` between tools.
+    pub fn doing(&self, ms: i64) -> Option<(String, String)> {
+        if self.phase == Phase::Checking {
+            return Some((String::new(), "Checking the answer is complete".into()));
+        }
+        if self.phase != Phase::Working {
+            return None;
+        }
+        let running: Vec<_> = self.running.iter().filter(|r| !r.2.is_empty()).collect();
+        if running.is_empty() {
+            return self.current.clone().filter(|l| l != "Working").map(|l| (self.current_tool.clone().unwrap_or_default(), l));
+        }
+        let (_, tool, label) = running[(ms / 2400).max(0) as usize % running.len()];
+        Some((tool.clone(), label.clone()))
     }
 
     /// The line under way: the tool running, the check, or the last line of reasoning.
@@ -1146,6 +1193,28 @@ mod tests {
     fn memory_note() {
         let c = ContextUse { history_chars: 95, budget_chars: 100, verbatim: 1, compacted: 3, omitted: 0 };
         assert_eq!(c.note(), "Chat memory 95% full. 1 recent message go to the model in full; 3 older ones are summarized to make room. Start a new chat for a fresh topic.");
+    }
+
+    #[test]
+    fn the_headline_turns_through_tools_running_side_by_side() {
+        use super::{Progress, RunEvent};
+        let ev = |seq, kind: &str, payload| RunEvent { seq, kind: kind.into(), payload };
+        let mut p = Progress::default();
+        assert_eq!(p.doing(0), None);
+        p.apply(&[
+            ev(1, "TOOL_STARTED", serde_json::json!({ "invocationId": "a", "tool": "read_web_page", "label": "Browsing tonychen.xyz" })),
+            ev(2, "TOOL_STARTED", serde_json::json!({ "invocationId": "b", "tool": "search_web", "label": "Searching the web" })),
+        ]);
+        assert_eq!(p.doing(0).unwrap().1, "Browsing tonychen.xyz");
+        assert_eq!(p.doing(2400).unwrap().1, "Searching the web");
+        // One finishing leaves the other still shown, not a blank "Working".
+        p.apply(&[ev(3, "TOOL_COMPLETED", serde_json::json!({ "invocationId": "a", "tool": "read_web_page", "summary": "Read" }))]);
+        assert_eq!(p.doing(0).unwrap().1, "Searching the web");
+        assert_eq!(p.current.as_deref(), Some("Searching the web"));
+        p.apply(&[ev(4, "TOOL_COMPLETED", serde_json::json!({ "invocationId": "b", "tool": "search_web", "summary": "3 results" }))]);
+        assert_eq!(p.doing(0), None);
+        p.apply(&[ev(5, "MODEL_REQUESTED", serde_json::json!({}))]);
+        assert_eq!(p.doing(0), None);
     }
 
     #[test]

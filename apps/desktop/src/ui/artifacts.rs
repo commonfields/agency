@@ -8,7 +8,7 @@ use crate::{
 use crate::page_shot::ShotPhase;
 use rune::{El, col, el, row};
 
-pub fn view(s: &App, t: &Theme) -> El {
+pub fn view(s: &App, t: &Theme, k: &rune_kit::Kit) -> El {
     let Some(p) = s.front_artifact() else { return col() };
     let pane = col().key(format!("artifact-pane-{}", p.id)).w_full().grow(1.0).min_h(0.0);
     if p.loaded.ready().is_none() {
@@ -21,6 +21,16 @@ pub fn view(s: &App, t: &Theme) -> El {
             c = c.child(row().px(20.0).child(button(t, "artifact-retry", "Try again", Variant::Outline).on_press(|s: &mut App| s.artifact_version(None))));
         }
         return c;
+    }
+    // A document with a diagram is drawn as the chat draws a reply, with room
+    // at the foot for the chat box that floats over the panel.
+    if let Some(body) = p.loaded.ready().and_then(crate::artifacts::native_body) {
+        let page = col()
+            .key(format!("artifact-native-{}", p.id))
+            .w_full()
+            .items_center()
+            .child(col().w_full().max_w(720.0).px(32.0).pt(28.0).pb(120.0).child(crate::ui::agent::reply_body(s, t, k, &format!("artifact-doc-{}", p.id), &body)));
+        return pane.child(col().key("artifact-native-scroll").w_full().grow(1.0).min_h(0.0).child(page).scroll(rune::ScrollSpec { stick_bottom: false }));
     }
     // The preview runs to the foot; the chat box floats on it (`side::view`).
     let slot = col()
