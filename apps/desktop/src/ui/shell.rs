@@ -12,7 +12,7 @@ use crate::icons;
 use crate::insights::Section;
 use crate::state::{App, Menu, Page, View};
 use crate::theme::{Theme, shadows, type_};
-use crate::ui::widgets::{CONTROL, account_tile, count_badge, ico, icon_button, label, track_hover};
+use crate::ui::widgets::{CONTROL, account_tile, business_logo, count_badge, ico, icon_button, label, track_hover};
 
 pub const RAIL_WIDTH: f32 = 52.0;
 /// Gap between the sidebar-coloured canvas and the inset content panel on every exposed edge.
@@ -386,16 +386,20 @@ fn workspace_links(s: &App, t: &Theme) -> El {
         return links;
     }
     for page in Page::ALL {
-        let active = s.view == View::Workspace && s.page == page;
+        let active = s.view == View::Workspace && (s.page == page || (page == Page::AiSearch && s.page.ai()));
         let (i, count): (&'static rune::Icon, i64) = match page {
+            // One entry for AI search and AI answers, tabs of one page; it carries the answers waiting for review.
+            Page::AiSearch => (&icons::NAV_AI, if s.prefs.show_issue_count { s.attention() } else { 0 }),
             Page::Overview => (&icons::NAV_ANALYTICS, 0),
             Page::Campaigns => (&icons::NAV_CAMPAIGNS, 0),
-            Page::AiAnswers => (&icons::NAV_ANSWERS, if s.prefs.show_issue_count { s.attention() } else { 0 }),
+            Page::AiAnswers | Page::AiDiscovery => continue,
             Page::Channels => (&icons::NAV_CHANNELS, 0),
             // Inbox sits at the foot, beside the account (`inbox_button`).
             Page::Inbox | Page::Usage | Page::Businesses | Page::Clients => continue,
         };
-        links = links.child(nav_link(s, t, page.key(), i, page.label(), active, count).on_press(move |s: &mut App| s.show_page(page)));
+        // Visibility and accuracy are two tabs of one entry.
+        let name = if page == Page::AiSearch { "Reach" } else { page.label() };
+        links = links.child(nav_link(s, t, page.key(), i, name, active, count).on_press(move |s: &mut App| s.show_page(page)));
     }
     links
 }
@@ -444,10 +448,34 @@ fn chat_history(s: &App, t: &Theme) -> El {
     if !all.is_empty() {
         header = header.child(label(all.len().to_string(), type_::XS.features("'tnum' 1"), t.muted_foreground.alpha(0.7)));
     }
-    let filtered = s.chat_filter.as_ref().and_then(|f| s.businesses.iter().find(|b| &b.id == f)).map(|b| b.name.clone());
+    let filter_business = s.chat_filter.as_ref().and_then(|f| s.businesses.iter().find(|b| &b.id == f));
+    let filter_label = filter_business.map(|b| format!("Filtered to {}", b.name)).unwrap_or_else(|| "Filter chats".into());
+    let filter_btn = if let Some(b) = filter_business {
+        shadows(
+            row()
+                .key("chat-filter")
+                .size(28.0, 28.0)
+                .radius(6.0)
+                .center()
+                .role("button")
+                .label(filter_label.clone())
+                .help(filter_label)
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .press(t.hover_tint)
+                .motion(CONTROL)
+                .child(business_logo(s, t, &b.id, &b.name, 16.0, 4.0))
+                .on_press(|s: &mut App| s.menu = Some(Menu::ChatFilter))
+                .fill(t.sidebar_accent),
+            &t.control_shadow,
+        )
+    } else {
+        icon_button(t, "chat-filter", &icons::LIST_FILTER, &filter_label, false).on_press(|s: &mut App| s.menu = Some(Menu::ChatFilter))
+    };
     header = header
         .child(el().grow(1.0))
-        .child(icon_button(t, "chat-filter", &icons::LIST_FILTER, &filtered.as_ref().map(|n| format!("Filtered to {n}")).unwrap_or_else(|| "Filter chats".into()), filtered.is_some()).on_press(|s: &mut App| s.menu = Some(Menu::ChatFilter)))
+        .child(filter_btn)
         .child(icon_button(t, "archive-toggle", &icons::ARCHIVE, if archived { "Back to chats" } else { "Archived chats" }, archived).on_press(|s: &mut App| s.toggle_archived()))
         .child(new_chat);
 
@@ -463,6 +491,9 @@ fn chat_history(s: &App, t: &Theme) -> El {
             let working = chats.iter().any(|c| c.working || (s.chat_id.as_deref() == Some(c.id.as_str()) && matches!(s.turn, crate::state::Turn::Working { .. })));
             list = list.child(chat_group_header(s, t, &key, &name, chats.len(), working));
             if !s.prefs.chat_groups_collapsed.iter().any(|k| k == &key) {
+                if !archived {
+                    list = list.children(new_draft_row(s, t, &key));
+                }
                 list = list.child(folder_chat_list(s, t, &key, &chats, archived, now));
             }
         }
@@ -633,6 +664,54 @@ fn chat_group_header(s: &App, t: &Theme, key: &str, business: &str, count: usize
 /// One history row: the business's mark, the title over where and when (or
 /// that it is working), the logos of the models that answered, and on hover
 /// the archive button.
+/// A chat's unsent text, first line only: the open chat's from its box, any
+/// other's from the drafts kept for it. `None` for a new chat not yet started.
+fn chat_draft(s: &App, business: Option<&str>, chat: Option<&str>) -> Option<String> {
+    let key = format!("{}:{}", business.unwrap_or(""), chat.unwrap_or("new"));
+    let text = if key == s.draft_key { s.composer.text.as_str() } else { s.drafts.get(&key) };
+    text.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(80).collect())
+}
+
+/// "Draft" and the start of what was typed.
+fn draft_line(t: &Theme, text: &str) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .min_w(0.0)
+        .child(label("Draft", rune::TextStyle { weight: 600.0, ..type_::XS2.lh(16.0) }, t.partial))
+        .child(label(text.to_string(), type_::XS2.lh(16.0), t.muted_foreground).truncate().min_w(0.0))
+}
+
+/// A chat begun in a business and not sent yet: its draft, at the top of the
+/// business's folder, opening the new chat with the text back in its box.
+fn new_draft_row(s: &App, t: &Theme, business: &str) -> Option<El> {
+    if business == "_general" {
+        return None;
+    }
+    let text = chat_draft(s, Some(business), None)?;
+    let active = s.view == crate::state::View::Agent && s.chat_id.is_none() && !s.general && !s.home && s.active.as_deref() == Some(business);
+    let b = business.to_string();
+    let hover_key = format!("chat:new:{business}");
+    let hovered = s.row_hover.as_deref() == Some(hover_key.as_str());
+    let r = row()
+        .key(format!("chat-new-{business}"))
+        .w_full()
+        .pl(26.0)
+        .pr(8.0)
+        .py(6.0)
+        .radius(8.0)
+        .center_y()
+        .role("link")
+        .label(format!("New chat, draft: {text}"))
+        .checked(active)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .on_hover_change(track_hover(hover_key))
+        .on_press(move |s: &mut App| s.start_chat(Some(b.clone())))
+        .child(col().grow(1.0).min_w(0.0).child(label("New chat", type_::SM_13, t.foreground).truncate()).child(draft_line(t, &text)));
+    Some(crate::ui::widgets::nav_highlight(t, r, hovered, active))
+}
+
 fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, grouped: bool) -> El {
     let active = s.chat_id.as_deref() == Some(c.id.as_str());
     let chat = c.clone();
@@ -640,8 +719,12 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
     let when = format::relative(c.updated_at.as_deref(), now);
     // The open chat's own turn counts at once, before the server has taken it.
     let working = c.working || (active && matches!(s.turn, crate::state::Turn::Working { .. }));
+    // What was typed here and not sent yet, as a mail app shows a draft.
+    let draft = chat_draft(s, c.business_id.as_deref(), Some(&c.id));
     let sub = if working {
         row().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.working)).child(label("Working", type_::XS2.lh(16.0), t.working))
+    } else if let Some(d) = &draft {
+        draft_line(t, d)
     } else if grouped {
         label(when, type_::XS2.lh(16.0), t.muted_foreground).truncate()
     } else {
@@ -744,7 +827,14 @@ fn chat_filter_menu(s: &App, t: &Theme) -> El {
     }));
     for b in &s.businesses {
         let id = b.id.clone();
-        m = m.child(menu_row(t, format!("filter-{}", b.id), Some(ico(&icons::FOLDER, 16.0, t.muted_foreground)), &b.name, s.chat_filter.as_deref() == Some(b.id.as_str())).on_press(move |s: &mut App| {
+        let name = b.name.clone();
+        m = m.child(menu_row(
+            t,
+            format!("filter-{}", b.id),
+            Some(business_logo(s, t, &b.id, &name, 16.0, 4.0)),
+            &b.name,
+            s.chat_filter.as_deref() == Some(b.id.as_str()),
+        ).on_press(move |s: &mut App| {
             s.chat_filter = Some(id.clone());
             s.menu = None;
         }));
@@ -758,7 +848,7 @@ pub fn header(s: &App, t: &Theme, leading_inset: f32, trailing: Option<El>) -> E
     // down, so that puts the breadcrumbs level with the traffic lights and the
     // sidebar's buttons (centred 24 points from the window's top). The Inbox's and Analytics'
     // insets start right under that line, so there it keeps only 4 below.
-    let inbox = s.view == View::Workspace && matches!(s.page, Page::Inbox | Page::Overview);
+    let inbox = s.view == View::Workspace && (matches!(s.page, Page::Inbox | Page::Overview) || s.page.ai());
     let mut h = row().key("header").w_full().h(if inbox { 36.0 } else { 48.0 }).pb(if inbox { 4.0 } else { 16.0 }).pl(20.0 + leading_inset).pr(12.0).gap(8.0).center_y().window_drag();
 
     if s.view == View::Workspace && s.page.account() {
@@ -776,15 +866,28 @@ pub fn header(s: &App, t: &Theme, leading_inset: f32, trailing: Option<El>) -> E
         );
     } else if let Some(b) = s.active_business() {
         let chat_title = s.chat_id.as_ref().and_then(|id| s.chats.iter().find(|c| &c.id == id)).and_then(|c| c.title.clone()).filter(|x| !x.is_empty());
+        let ai = s.view == View::Workspace && s.page.ai();
         let here = match s.view {
             View::Agent if s.general => "General chat",
             View::Agent if s.chat_id.is_none() && s.home => "Home",
             View::Agent if s.chat_id.is_none() => "New chat",
             View::Agent => chat_title.as_deref().unwrap_or("Chat"),
+            View::Workspace if ai => "Reach",
             View::Workspace => s.page.label(),
         };
         let answer = s.view == View::Workspace && s.page == Page::AiAnswers && s.answer.is_some();
-        let sub = if answer { Some("Answer") } else { (s.view == View::Workspace && s.page == Page::Overview && s.section != Section::Summary).then(|| s.section.label()) };
+        let ai_tab = match s.page {
+            Page::AiAnswers => Some("Accuracy"),
+            Page::AiDiscovery => Some("Discovery"),
+            _ => None,
+        };
+        let sub = if answer {
+            Some("Answer")
+        } else if ai {
+            ai_tab
+        } else {
+            (s.view == View::Workspace && s.page == Page::Overview && s.section != Section::Summary).then(|| s.section.label())
+        };
         h = h.child(
             row()
                 .key("breadcrumbs")
@@ -804,9 +907,12 @@ pub fn header(s: &App, t: &Theme, leading_inset: f32, trailing: Option<El>) -> E
                 .children(sub.is_some().then(|| {
                     label(here, type_::XS, t.muted_foreground).key("crumb-page").cursor(Cursor::Pointer).on_press(|s: &mut App| {
                         if s.answer.is_some() {
-                            s.close_answer()
+                            s.close_answer();
+                        }
+                        if s.page.ai() {
+                            s.show_page(Page::AiSearch);
                         } else {
-                            s.show_section(Section::Summary)
+                            s.show_section(Section::Summary);
                         }
                     })
                 }))

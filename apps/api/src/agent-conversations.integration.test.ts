@@ -79,6 +79,21 @@ suite("private durable conversations (disposable TEST fixtures)", () => {
     expect(await run(loadConversation(f, id))).toMatchObject({ _tag: "Right", right: null })
     expect(await run(loadConversation({ ...general, ...(await fixture()), businessId: null }, id))).toMatchObject({ _tag: "Right", right: null })
   })
+  it("lists a new chat while its first turn runs, and never setup's own drafting run", async () => {
+    const f = await fixture(), id = randomUUID(), draftId = randomUUID()
+    await run(createConversation(f, id))
+    // Its first message is stored when the turn ends; until then the queued request names it.
+    await pool.query("INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest) VALUES ($1,$2,$3,$4,$5,$6,'TEST')",
+      [randomUUID(), f.accountId, f.userId, f.businessId, id, JSON.stringify({ message: "mercury.com, we want more opened accounts" })])
+    expect(await run(listConversations(f))).toMatchObject({ _tag: "Right", right: [expect.objectContaining({ id, title: "mercury.com, we want more opened accounts", working: true, messages: 0 })] })
+    // Setup drafts the brief in a conversation of its own: instructions and JSON, not a chat.
+    await run(createConversation(f, draftId))
+    await run(sendConversation(f, { message: "Draft the setup for this business", requestId: randomUUID(), revision: 0, conversationId: draftId }, respond))
+    await pool.query("INSERT INTO business_setups(account_id,business_id,website_url,website_host,started_by_user_id,auto_advance,draft_conversation_id) VALUES ($1,$2,'https://mercury.test/','mercury.test',$3,true,$4)",
+      [f.accountId, f.businessId, f.userId, draftId])
+    const listed = await run(listConversations(f))
+    if (listed._tag === "Right") expect(listed.right.map(c => c.id)).toEqual([id])
+  })
   it("archives a finished chat out of the history, lists it under archived, and brings it back on reply", async () => {
     const f = await fixture(), id = randomUUID()
     await run(createConversation(f, id))

@@ -13,7 +13,7 @@ use crate::chat::{self, Activity, Progress};
 use crate::icons;
 use crate::state::{ComposerSlot, App, Load, Page, Turn, View};
 use crate::theme::{Theme, hex, shadows, type_};
-use crate::ui::widgets::{AutofocusIf, CONTROL, failure, ico, label};
+use crate::ui::widgets::{AutofocusIf, CONTROL, Variant, button, business_logo, failure, ico, label, skeleton};
 
 
 /// Where the chat transcript and composer are drawn: the main column or the
@@ -34,8 +34,1111 @@ pub fn side_session(s: &App, t: &Theme, k: &Kit) -> El {
     chat_session(s, t, k, ChatLayout::Side)
 }
 
+/// Serif for the brief's headings, like a written report; the system's Charter, then Georgia.
+const SERIF: rune::Family = rune::Family::Named("Charter, Georgia");
+
+/// Home on the main panel itself, with no card around it: the brief on an inset paper panel
+/// filling the left, the score, the three report cards and the Inbox down the right. Only the
+/// Inbox's items scroll on the right. Stacked, and scrolled as one, when the panel is narrow.
+fn home_board(s: &App, t: &Theme, k: &Kit) -> El {
+    let brand = s.active_business().map(|b| b.name.clone()).unwrap_or_else(|| "This business".into());
+    let wide = s.home_w == 0.0 || s.home_w > 900.0;
+    let loading = matches!(s.ai_search, Load::Loading) && s.ai_search.ready().is_none();
+    let brief = if loading {
+        col().key("home-brief").w_full().gap(12.0).px(28.0).py(28.0).child(skeleton(t, 2)).child(skeleton(t, 3))
+    } else {
+        home_brief(s, t, k, &brand, wide)
+    };
+    let (score, named, position, cited) = home_figures(s);
+    let score_card = col()
+        .key("home-score")
+        .w_full()
+        .radius(14.0)
+        .border(1.0, t.border)
+        .fill(t.card)
+        .px(18.0)
+        .pt(16.0)
+        .pb(18.0)
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    el().size(26.0, 26.0).radius(13.0).fill(t.chart.palette[3])
+                        .linear_gradient(std::f32::consts::FRAC_PI_4, [(0.0, t.chart.palette[4]), (0.5, t.chart.palette[3]), (1.0, t.chart.palette[0])])
+                        .a11y_hidden(),
+                )
+                .child(label("Visibility score", type_::SM_MEDIUM, t.foreground).grow(1.0).min_w(0.0))
+                .child(label(score, TextStyle::new(32.0, 500.0).lh(36.0).family(SERIF).features("'tnum' 1"), t.supported)),
+        )
+        .child(el().w_full().h(1.0).fill(t.border).mt(16.0))
+        .child(
+            row()
+                .w_full()
+                .pt(16.0)
+                .child(home_figure(t, "home-fig-named", &named, "Named"))
+                .child(home_figure(t, "home-fig-position", &position, "Position"))
+                .child(home_figure(t, "home-fig-cited", &cited, "Cited")),
+        );
+    let report = col()
+        .key("home-report")
+        .w_full()
+        .gap(10.0)
+        .child(shadows(score_card, &t.card_shadow))
+        .child(el().h(6.0))
+        .child(home_row(t, "home-competitor", "Competitor news", &home_competitor(s), t.chart.palette[0], Page::AiSearch))
+        .child(home_row(t, "home-brand", "Your news", &home_brand(s, &brand), t.chart.palette[4], Page::AiSearch))
+        .child(home_row(t, "home-improve", "Improvement", &home_improvement(s), t.chart.palette[2], Page::AiAnswers));
+    let paper = |c: El| c.radius(16.0).fill(t.foreground.alpha(if t.dark { 0.035 } else { 0.025 }));
+    let measure = |s: &mut App, r: [f32; 4]| {
+        if (s.home_w - r[2]).abs() > 0.5 {
+            s.home_w = r[2];
+        }
+    };
+    if wide {
+        row()
+            .key("home-board")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .gap(12.0)
+            .px(12.0)
+            .pb(12.0)
+            .on_layout(measure)
+            .child(paper(col().key("home-paper").w(0.0).grow(1.0).min_w(0.0).h_full().min_h(0.0)).child(col().key("home-scroll").w_full().grow(1.0).min_h(0.0).child(brief).scroll(ScrollSpec { stick_bottom: false })))
+            .child(
+                col()
+                    .key("home-side")
+                    .w(440.0)
+                    .h_full()
+                    .min_h(0.0)
+                    .px(10.0)
+                    .pt(4.0)
+                    .child(report)
+                    .child(home_inbox(s, t, true)),
+            )
+    } else {
+        col()
+            .key("home-board")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .on_layout(measure)
+            .child(
+                col()
+                    .key("home-scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(col().w_full().gap(16.0).px(12.0).pb(24.0).child(paper(brief)).child(report).child(home_inbox(s, t, false)))
+                    .scroll(ScrollSpec { stick_bottom: false }),
+            )
+    }
+}
+
+/// The brief: a glance at everything the business has going. The takeaway and when it was
+/// checked; AEO, GEO, SEO and live visitors as one strip; who AI answers name beside who is
+/// on the site now; the journey from being seen to paying; what to pay attention to; and the
+/// one next step with a button that asks the agent to take it.
+fn home_brief(s: &App, t: &Theme, k: &Kit, brand: &str, wide: bool) -> El {
+    let (lead, fresh, next) = home_copy(s, brand);
+    let insights = s.insights.ready();
+    let mut column = col()
+        .w_full()
+        .max_w(1000.0)
+        .gap(16.0)
+        .child(Markdown::new(&lead).style(home_prose(t, k, 19.0, 30.0)).build(k).w_full());
+    if let Some(fresh) = fresh {
+        column = column.child(label(fresh, type_::XS.lh(18.0), t.muted_foreground).wrap());
+    }
+    column = column.child(home_strip(s, t, insights).mt(8.0));
+    let read = home_read(s, t, brand, insights);
+    if !read.is_empty() {
+        let mut prose = col().key("home-read").w_full().max_w(820.0).gap(14.0).py(8.0);
+        for (heading, body) in read {
+            prose = prose.child(
+                col()
+                    .w_full()
+                    .gap(6.0)
+                    .child(label(heading, TextStyle::new(22.0, 500.0).lh(30.0).family(SERIF), t.foreground).role("heading"))
+                    .child(body.build(TextStyle::new(15.5, 400.0).lh(27.0), t.foreground.alpha(0.78))),
+            );
+        }
+        column = column.child(prose);
+    }
+    column = column.child(home_live(s, t, insights)).child(home_names(s, t, brand));
+    column = column.child(home_journey(s, t, insights)).child(home_attention(s, t, brand, insights));
+    if let Some((title, body, request)) = next {
+        column = column.child(
+            col()
+                .key("home-next")
+                .w_full()
+                .gap(8.0)
+                .radius(14.0)
+                .border(1.0, t.border)
+                .fill(t.card)
+                .px(24.0)
+                .py(22.0)
+                .child(row().gap(8.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(t.chart.primary)).child(label("Your next step", type_::XS_MEDIUM, t.muted_foreground)))
+                .child(label(title, TextStyle::new(24.0, 500.0).lh(32.0).family(SERIF), t.foreground).wrap())
+                .child(Markdown::new(&body).style(home_prose(t, k, 14.0, 22.0).text(t.muted_foreground)).build(k).w_full())
+                .child(row().pt(8.0).child(button(t, "home-next-ask", "Ask the agent to do this", Variant::Primary).on_press(move |s: &mut App| s.ask_agent(&request)))),
+        );
+    }
+    col()
+        .key("home-brief")
+        .w_full()
+        .gap(14.0)
+        .px(if wide { 48.0 } else { 24.0 })
+        .pt(if wide { 30.0 } else { 24.0 })
+        .pb(if wide { 48.0 } else { 32.0 })
+        .child(row().gap(8.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(t.foreground)).child(label(brand.to_string(), type_::SM_MEDIUM, t.foreground)))
+        .child(label("Where you stand", TextStyle::new(42.0, 500.0).lh(50.0).family(SERIF), t.foreground).role("heading").wrap().pt(10.0))
+        .child(column)
+}
+
+/// A paragraph built piece by piece: plain text, bold, and figures or names set as inline
+/// code, each name with its logo before it (an AI assistant's mark bare, a site's own icon).
+struct Para {
+    text: String,
+    spans: Vec<rune::Span>,
+    icons: Vec<(usize, rune::InlineIcon)>,
+    code_bg: rune::Color,
+}
+
+impl Para {
+    fn new(t: &Theme) -> Para {
+        Para { text: String::new(), spans: Vec::new(), icons: Vec::new(), code_bg: t.foreground.alpha(0.08) }
+    }
+    fn t(&mut self, s: &str) -> &mut Self {
+        self.text.push_str(s);
+        self
+    }
+    fn b(&mut self, s: &str) -> &mut Self {
+        let at = self.text.len();
+        self.text.push_str(s);
+        self.spans.push(rune::Span::new(at, self.text.len()).weight(600.0));
+        self
+    }
+    fn code(&mut self, s: &str) -> &mut Self {
+        self.logo(s, None)
+    }
+    /// `s` as inline code, with `icon` before it.
+    fn logo(&mut self, s: &str, icon: Option<rune::InlineIcon>) -> &mut Self {
+        let at = self.text.len();
+        self.text.push_str(s);
+        self.spans.push(rune::Span::new(at, self.text.len()).bg(self.code_bg, 3.5));
+        if let Some(i) = icon {
+            self.icons.push((at, i));
+        }
+        self
+    }
+    fn empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+    fn build(self, font: TextStyle, color: rune::Color) -> El {
+        let mut e = rune::rich(self.text, self.spans).font(font).color(color).wrap().w_full();
+        for (at, i) in self.icons {
+            e = e.inline_icon(at, i);
+        }
+        e
+    }
+}
+
+/// An AI assistant's mark, bare, from the name an engine goes by ("claude Default", "codex GPT-6.1").
+fn ai_icon(engine: &str) -> Option<rune::InlineIcon> {
+    let first = engine.split_whitespace().next().unwrap_or(engine).to_lowercase();
+    let key = crate::brands::model_brand(engine, &first);
+    let icon = match crate::brands::brand(&key).1 {
+        crate::brands::Mark::Icon(i) | crate::brands::Mark::Inverted(i) => rune::InlineIcon::glyph(i).size(15.0).gap(5.0),
+        _ => return None,
+    };
+    Some(match brand_tint(&key) {
+        Some(c) => icon.color(c),
+        None => icon,
+    })
+}
+
+/// A mark's own colour where the brand has one; the text colour otherwise (OpenAI, X).
+fn brand_tint(key: &str) -> Option<rune::Color> {
+    Some(crate::theme::hex(match key {
+        "claude" | "anthropic" | "claude-code" => "#D97757",
+        "google" | "googlesearch" => "#4285F4",
+        "gemini" => "#4E86F8",
+        "perplexity" => "#20808D",
+        "mistral" => "#FA520F",
+        "deepseek" => "#4D6BFE",
+        "qwen" => "#615CED",
+        "meta" | "metaai" | "llama" => "#0668E1",
+        _ => return None,
+    }))
+}
+
+/// A site's own icon, once read.
+fn site_px(s: &App, domain: &str) -> Option<rune::Pixels> {
+    let host = domain.trim().trim_start_matches("www.").to_ascii_lowercase();
+    s.logo(&crate::logos::site_key(&host)).cloned()
+}
+
+fn site_icon(s: &App, domain: &str) -> Option<rune::InlineIcon> {
+    site_px(s, domain).map(|px| rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0))
+}
+
+/// A brand's logo: the business's own, a competitor's from its site, or its lettered mark.
+fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+    if own {
+        if let Some(id) = s.active.as_deref() {
+            return business_logo(s, t, id, name, size, size * 0.27);
+        }
+    }
+    match s.brand_domain(name).and_then(|d| site_px(s, &d)) {
+        Some(px) => shadows(
+            el().size(size, size).radius(size * 0.27).clip_rounded(size * 0.27).fill(rune::Color::WHITE).border(1.0, t.border).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden(),
+            &t.mark_shadow,
+        ),
+        None => crate::ui::widgets::business_mark(t, Some(name), size, size * 0.27),
+    }
+}
+
+/// A brand named inline: its logo when its site is known and read.
+fn brand_icon(s: &App, name: &str, own: bool) -> Option<rune::InlineIcon> {
+    if own {
+        let px = s.active.as_deref().and_then(|id| s.logo(id)).cloned()?;
+        return Some(rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0));
+    }
+    s.brand_domain(name).and_then(|d| site_icon(s, &d))
+}
+
+/// The written read under the strip: one short paragraph each for AI answers (AEO), the
+/// sources they use (GEO), and search and the site (SEO), figures and names as inline code
+/// with their logos.
+fn home_read(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insights>) -> Vec<(&'static str, Para)> {
+    let mut out = Vec::new();
+    if let Some(r) = s.ai_search.ready().and_then(|p| p.report.as_ref()) {
+        let h = &r.headline;
+        if h.mentioned.d > 0 {
+            let mut p = Para::new(t);
+            p.t("Asked about what you sell, AI assistants name ").logo(brand, brand_icon(s, brand, true)).t(" in ").code(&format!("{} of {}", h.mentioned.n, h.mentioned.d)).t(" answers");
+            match h.average_position {
+                Some(pos) => {
+                    p.t(", usually around position ").code(&format!("#{pos:.1}")).t(".");
+                }
+                None => {
+                    p.t(".");
+                }
+            }
+            let engines: Vec<&crate::ai_search::EngineRow> = r.engines.iter().filter(|e| e.brand_mentioned.d > 0 && !e.engine.is_empty()).take(3).collect();
+            if engines.len() > 1 {
+                p.t(" By assistant: ");
+                for (j, e) in engines.iter().enumerate() {
+                    if j > 0 {
+                        p.t(", ");
+                    }
+                    p.logo(&e.engine, ai_icon(&e.engine)).t(&format!(" in {} of {}", e.brand_mentioned.n, e.brand_mentioned.d));
+                }
+                p.t(".");
+            }
+            if let Some(leader) = r.share_of_voice.iter().filter(|b| !b.is_business).max_by_key(|b| b.answers.n) {
+                p.t(" The brand named most is ").logo(&leader.brand, brand_icon(s, &leader.brand, false)).t(", in ").code(&format!("{} of {}", leader.answers.n, leader.answers.d.max(leader.answers.n))).t(".");
+            }
+            let asked: Vec<&crate::ai_search::QuestionRow> = r.per_question.iter().filter(|q| q.brand_mentioned.d > 0).collect();
+            let rate = |q: &crate::ai_search::QuestionRow| q.brand_mentioned.n as f64 / q.brand_mentioned.d as f64;
+            if asked.len() > 1 {
+                if let (Some(best), Some(worst)) = (asked.iter().copied().max_by(|a, b| rate(a).total_cmp(&rate(b))), asked.iter().copied().min_by(|a, b| rate(a).total_cmp(&rate(b)))) {
+                    p.t(&format!(" You come up most for \"{}\" and least for \"{}\".", best.prompt, worst.prompt));
+                }
+            }
+            out.push(("In AI answers", p));
+        }
+        let own = &h.answers_citing_own_site;
+        let mut p = Para::new(t);
+        if own.d > 0 {
+            p.t("Your site is a source in ").code(&format!("{} of {}", own.n, own.d)).t(" answers");
+            let c = &r.citations.competitor_sites;
+            if c.d > 0 && c.n > 0 {
+                p.t(", while competitor sites are cited in ").code(&format!("{} of {}", c.n, c.d));
+            }
+            p.t(".");
+        }
+        let top: Vec<&crate::ai_search::Domain> = r.citations.top_domains.iter().take(3).collect();
+        if !top.is_empty() {
+            p.t(" The answers lean most on ");
+            for (j, d) in top.iter().enumerate() {
+                if j > 0 {
+                    p.t(if j + 1 == top.len() { " and " } else { ", " });
+                }
+                p.logo(&d.domain, site_icon(s, &d.domain));
+            }
+            p.t(".");
+        }
+        let searched: Vec<&crate::ai_search::Searched> = r.fan_out.iter().take(2).collect();
+        if !searched.is_empty() {
+            p.t(" Before answering they searched for ");
+            for (j, q) in searched.iter().enumerate() {
+                if j > 0 {
+                    p.t(" and ");
+                }
+                p.code(&q.query);
+            }
+            p.t(", so pages that rank there are the ones that get quoted.");
+        }
+        if !p.empty() {
+            out.push(("Where answers get their facts", p));
+        }
+    }
+    if let Some(i) = i {
+        let mut p = Para::new(t);
+        let google = crate::brands::brand("google").1;
+        let g_icon = match google {
+            crate::brands::Mark::Icon(ic) => Some(rune::InlineIcon::glyph(ic).size(15.0).gap(5.0).color(crate::theme::hex("#4285F4"))),
+            _ => None,
+        };
+        if let Some((v, d)) = home_metric(&i.search, "Impressions") {
+            p.t("In ").logo("Google", g_icon).t(&format!(", {brand} was seen ")).code(&crate::insights::int(v)).t(" times");
+            if let Some((c, cd)) = home_metric(&i.search, "Clicks") {
+                p.t(" and clicked ").code(&crate::insights::int(c)).t(" times");
+                if let Some(cd) = cd {
+                    p.t(&format!(" ({} {:.0}% on the period before)", if cd >= 0.0 { "up" } else { "down" }, cd.abs() * 100.0));
+                }
+            } else if let Some(d) = d {
+                p.t(&format!(" ({} {:.0}%)", if d >= 0.0 { "up" } else { "down" }, d.abs() * 100.0));
+            }
+            p.t(".");
+        }
+        if !p.empty() {
+            out.push(("In Google search", p));
+        }
+    }
+    out
+}
+
+/// A section of the brief, as the read above it: a serif heading with an optional link on
+/// the right, then (added by the caller) its paragraph and its visual.
+fn home_card(t: &Theme, key: &str, title: &str, link: Option<(&'static str, fn(&mut App))>) -> El {
+    let mut head = row().w_full().gap(10.0).center_y().child(label(title.to_string(), TextStyle::new(22.0, 500.0).lh(30.0).family(SERIF), t.foreground).role("heading").grow(1.0).min_w(0.0));
+    if let Some((text, go)) = link {
+        head = head.child(
+            row()
+                .key(format!("{key}-open"))
+                .h(26.0)
+                .px(8.0)
+                .gap(4.0)
+                .radius(6.0)
+                .center_y()
+                .role("button")
+                .label(text)
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .on_press(go)
+                .child(label(text, type_::XS_MEDIUM, t.muted_foreground))
+                .child(ico(&icons::CHEVRON_RIGHT, 12.0, t.muted_foreground)),
+        );
+    }
+    col().key(key.to_string()).w_full().gap(10.0).pt(8.0).child(head)
+}
+
+/// A section's paragraph, set as the read's are.
+fn home_para(t: &Theme, p: Para) -> El {
+    p.build(TextStyle::new(15.5, 400.0).lh(27.0), t.foreground.alpha(0.78)).max_w(820.0)
+}
+
+/// The frame a section's visual sits in, as a chart sits in a chat reply.
+fn home_visual(t: &Theme, key: &str) -> El {
+    col().key(key.to_string()).w_full().mt(6.0).gap(14.0).radius(14.0).border(1.0, t.border).fill(t.card).px(20.0).py(18.0)
+}
+
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (1, 11) | (2, 12) | (3, 13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// A search source's metric by name, with its change.
+fn home_metric(src: &crate::insights::Source, name: &str) -> Option<(f64, Option<f64>)> {
+    match src {
+        crate::insights::Source::Reports(list) => list
+            .first()
+            .and_then(|r| r.metrics.iter().find(|m| m.label == name))
+            .and_then(|m| crate::ui::overview::number(&m.value).map(|v| (v, m.delta))),
+        _ => None,
+    }
+}
+
+/// AEO, GEO, SEO and the site right now, as one tinted strip of four figures.
+fn home_strip(s: &App, t: &Theme, i: Option<&crate::insights::Insights>) -> El {
+    let report = s.ai_search.ready().and_then(|p| p.report.as_ref());
+    let (named, named_change) = match report {
+        Some(r) if r.headline.mentioned.d > 0 => {
+            let halves = (r.trend.len() >= 4).then(|| {
+                let half = r.trend.len() / 2;
+                let share = |d: &[crate::ai_search::Day]| {
+                    let (n, a) = d.iter().fold((0u32, 0u32), |(n, a), x| (n + x.brand_mentioned, a + x.answers));
+                    (a > 0).then(|| n as f64 * 100.0 / a as f64)
+                };
+                share(&r.trend[..half]).zip(share(&r.trend[half..])).map(|(a, b)| b - a)
+            });
+            (frac_text(&r.headline.mentioned), halves.flatten().map(|p| crate::ui::kit::points_chip(t, p, true)))
+        }
+        _ => ("—".to_string(), None),
+    };
+    let cited = report.filter(|r| r.headline.answers_citing_own_site.d > 0).map(|r| frac_text(&r.headline.answers_citing_own_site)).unwrap_or_else(|| "—".into());
+    let clicks = i.and_then(|i| home_metric(&i.search, "Clicks"));
+    let seo = match clicks {
+        Some((v, d)) => (crate::insights::int(v), d.map(|d| crate::ui::kit::change_chip(t, d, true)), "Clicks from Google".to_string()),
+        None => ("—".to_string(), None, "Connect Search Console".to_string()),
+    };
+    let live = i.and_then(|i| i.realtime.as_ref());
+    let tile = |key: &str, kicker: &str, value: String, chip: Option<El>, foot: String, first: bool| {
+        let mut c = col()
+            .key(key.to_string())
+            .w(0.0)
+            .grow(1.0)
+            .min_w(150.0)
+            .px(18.0)
+            .py(14.0)
+            .gap(4.0)
+            .child(label(kicker.to_string(), type_::XS_MEDIUM, t.muted_foreground))
+            .child(row().gap(8.0).center_y().child(label(value, TextStyle::new(26.0, 500.0).lh(32.0).features("'tnum' 1"), t.foreground)).children(chip))
+            .child(label(foot, type_::XS, t.muted_foreground).truncate());
+        // No frame around the strip: the first figure lines up with the text, the rest stand
+        // apart by a thin rule.
+        if first {
+            c = c.pl(0.0);
+        } else {
+            c = c.border_sides([0.0, 0.0, 0.0, 1.0], t.border);
+        }
+        c
+    };
+    row()
+        .key("home-strip")
+        .w_full()
+        .flex_wrap()
+        .child(tile("home-strip-aeo", "AEO", named, named_change, "Named in AI answers".into(), true))
+        .child(tile("home-strip-geo", "GEO", cited, None, "Answers citing your site".into(), false))
+        .child(tile("home-strip-seo", "SEO", seo.0, seo.1, seo.2, false))
+        .child(tile(
+            "home-strip-live",
+            "Live",
+            live.map(|r| crate::insights::int(r.active)).unwrap_or_else(|| "—".into()),
+            None,
+            if live.is_some() { "On the site now".into() } else { "Connect Google Analytics".into() },
+            false,
+        ))
+}
+
+/// Who AI answers name, ranked: each brand's mark, how often it is named, and a bar.
+fn home_names(s: &App, t: &Theme, brand: &str) -> El {
+    let c = home_card(t, "home-names", "Who AI answers name", Some(("Report", |s: &mut App| s.show_page(Page::AiSearch))));
+    let Some(report) = s.ai_search.ready().and_then(|p| p.report.as_ref()) else {
+        let mut p = Para::new(t);
+        p.t(&format!("{brand} has no checked answers yet. Once the first check runs, this shows which brands AI assistants put forward and where you rank among them."));
+        return c.child(home_para(t, p));
+    };
+    let mut brands: Vec<&crate::ai_search::BrandRow> = report.share_of_voice.iter().filter(|b| b.answers.d > 0).collect();
+    brands.sort_by(|a, b| b.answers.n.cmp(&a.answers.n));
+    let mut p = Para::new(t);
+    if let Some(leader) = brands.first() {
+        let of = |b: &crate::ai_search::BrandRow| format!("{} of {}", b.answers.n, b.answers.d);
+        if leader.is_business {
+            p.logo(&leader.brand, brand_icon(s, &leader.brand, true)).t(" leads: AI assistants name you in ").code(&of(leader)).t(" answers");
+            match leader.average_position {
+                Some(pos) => p.t(", usually around ").code(&format!("#{pos:.1}")).t("."),
+                None => p.t("."),
+            };
+            if let Some(next) = brands.get(1) {
+                p.t(" The closest is ").logo(&next.brand, brand_icon(s, &next.brand, false)).t(", in ").code(&of(next)).t(".");
+            }
+        } else {
+            p.logo(&leader.brand, brand_icon(s, &leader.brand, false)).t(" leads, named in ").code(&of(leader)).t(" answers");
+            match leader.average_position {
+                Some(pos) => p.t(" and usually around ").code(&format!("#{pos:.1}")).t("."),
+                None => p.t("."),
+            };
+            match brands.iter().position(|b| b.is_business) {
+                Some(at) => {
+                    let you = brands[at];
+                    p.t(" ").logo(brand, brand_icon(s, brand, true)).t(&format!(" comes {} of {} brands, in ", ordinal(at + 1), brands.len())).code(&of(you));
+                    let behind = leader.answers.n.saturating_sub(you.answers.n);
+                    if behind > 0 {
+                        p.t(", ").code(&behind.to_string()).t(&format!(" {} behind the lead", if behind == 1 { "answer" } else { "answers" }));
+                    }
+                    p.t(".");
+                }
+                None => {
+                    p.t(&format!(" {brand} is not among the brands these answers name yet."));
+                }
+            }
+        }
+        let others: Vec<&&crate::ai_search::BrandRow> = brands.iter().filter(|b| !b.is_business).skip(1).take(2).collect();
+        if !leader.is_business && !others.is_empty() {
+            p.t(" Also named: ");
+            for (j, b) in others.iter().enumerate() {
+                if j > 0 {
+                    p.t(" and ");
+                }
+                p.logo(&b.brand, brand_icon(s, &b.brand, false)).t(" (").code(&of(b)).t(")");
+            }
+            p.t(".");
+        }
+    } else {
+        p.t("No brand was named in the saved answers yet.");
+    }
+    let mut list = col().w_full().gap(14.0);
+    for (k, b) in brands.iter().take(5).enumerate() {
+        let share = b.answers.n as f64 / b.answers.d.max(1) as f64;
+        let ink = if b.is_business { t.chart.primary } else { t.chart.tone(k + 1).alpha(0.75) };
+        let pos = b.average_position.map(|p| format!(", around #{p:.1}")).unwrap_or_default();
+        list = list.child(
+            col()
+                .key(format!("home-names-{k}"))
+                .w_full()
+                .gap(7.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .child(brand_logo(s, t, &b.brand, b.is_business, 26.0))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(label(if b.is_business { format!("{} (you)", b.brand) } else { b.brand.clone() }, type_::SM_MEDIUM, t.foreground).truncate())
+                                .child(label(format!("{} of {} answers{pos}", b.answers.n, b.answers.d), type_::XS11, t.muted_foreground).truncate()),
+                        )
+                        .child(label(format!("{:.0}%", share * 100.0), TextStyle::new(15.0, 500.0).lh(20.0).features("'tnum' 1"), t.foreground)),
+                )
+                .child(row().w_full().h(4.0).radius(2.0).fill(t.foreground.alpha(0.06)).child(el().w_frac(share.clamp(0.0, 1.0) as f32).h_full().radius(2.0).fill(ink))),
+        );
+    }
+    let c = c.child(home_para(t, p));
+    if brands.is_empty() {
+        c
+    } else {
+        c.child(home_visual(t, "home-names-list").child(label("Share of answers that name each brand", type_::XS_MEDIUM, t.muted_foreground)).child(list))
+    }
+}
+
+/// Who is on the site now: how many, where they are and what they read, then the map.
+fn home_live(s: &App, t: &Theme, i: Option<&crate::insights::Insights>) -> El {
+    let Some(r) = i.and_then(|i| i.realtime.as_ref()) else {
+        let mut p = Para::new(t);
+        p.t("Google Analytics is not connected, so there is no live picture yet: who is on the site, where they are and what they read. Connect it and the map fills in.");
+        return home_card(t, "home-live", "On the site now", None)
+            .child(home_para(t, p))
+            .child(row().pt(4.0).child(button(t, "home-live-connect", "Connect Google Analytics", Variant::Outline).on_press(|s: &mut App| s.show_page(Page::Channels))));
+    };
+    let mut p = Para::new(t);
+    p.code(&crate::insights::int(r.active)).t(if r.active == 1.0 { " person is" } else { " people are" }).t(" on the site right now");
+    match (r.visitors, r.views) {
+        (Some(v), Some(w)) => {
+            p.t(", with ").code(&crate::insights::int(v)).t(" visitors and ").code(&crate::insights::int(w)).t(" page views in the last 30 minutes.");
+        }
+        _ => {
+            p.t(".");
+        }
+    }
+    let flag = |code: &str| -> String { code.to_uppercase().chars().filter(|c| c.is_ascii_uppercase()).map(|c| char::from_u32(0x1F1E6 + (c as u32 - 'A' as u32)).unwrap_or(c)).collect() };
+    let places: Vec<&(String, String, f64)> = r.countries.iter().take(3).collect();
+    if !places.is_empty() {
+        p.t(" Most are in ");
+        for (j, (code, name, users)) in places.iter().enumerate() {
+            if j > 0 {
+                p.t(if j + 1 == places.len() { " and " } else { ", " });
+            }
+            p.t(&format!("{} {name} (", flag(code))).code(&crate::insights::int(*users)).t(")");
+        }
+        p.t(".");
+    }
+    if let Some((page, n)) = r.pages.first() {
+        p.t(" The page read most is ").code(page).t(" with ").code(&crate::insights::int(*n)).t(" reading.");
+    }
+    home_card(t, "home-live", "On the site now", Some(("Realtime", |s: &mut App| s.show_section(crate::insights::Section::Realtime))))
+        .child(home_para(t, p))
+        .child(home_visual(t, "home-live-map").px(12.0).py(12.0).child(crate::ui::world::terrain(s, t, 260.0, &r.countries)))
+}
+
+/// The journey from being seen to paying: a column per step, each headed by its icon and
+/// name, one band flowing through them that narrows as people drop off (soft layers around
+/// it), the share still there in the middle, and the count and its change at the foot.
+fn home_journey(s: &App, t: &Theme, i: Option<&crate::insights::Insights>) -> El {
+    let steps = i.map(crate::ui::overview::funnel_steps).unwrap_or_default();
+    let days = i.map(|i| i.days).unwrap_or(s.days);
+    let c = home_card(t, "home-journey", "The journey", Some(("Funnel", |s: &mut App| s.show_section(crate::insights::Section::Funnel))));
+    if steps.len() < 2 {
+        let mut p = Para::new(t);
+        p.t("There are not enough sources connected to follow people from seeing you to paying. Search Console shows who sees and clicks, a goal counts what they do, and Stripe counts who pays.");
+        return c.child(home_para(t, p));
+    }
+    let mut p = Para::new(t);
+    // Each step as what people did: "saw you in Google", "clicked through", "paid"; a goal reads "reached …".
+    let did = |name: &str| -> String {
+        match name {
+            "Saw you in Google" => "saw you in Google".into(),
+            "Clicked through" => "clicked through".into(),
+            "Paid" => "paid".into(),
+            other => {
+                let mut c = other.chars();
+                let first = c.next().map(|f| f.to_lowercase().collect::<String>()).unwrap_or_default();
+                format!("reached {first}{}", c.as_str())
+            }
+        }
+    };
+    p.t(&format!("Over the last {days} days, of the ")).code(&crate::insights::int(steps[0].1)).t(&format!(" people who {}", did(&steps[0].0)));
+    for (j, st) in steps.iter().enumerate().skip(1) {
+        p.t(if j + 1 == steps.len() { " and " } else { ", " }).code(&crate::insights::int(st.1)).t(&format!(" {}", did(&st.0)));
+    }
+    let last = &steps[steps.len() - 1];
+    p.t(": ").code(&format!("{:.2}%", last.1 / steps[0].1.max(1.0) * 100.0)).t(" of where it started.");
+    if let Some((from, to, rate)) = steps.windows(2).filter(|w| w[0].1 > 0.0).map(|w| (w[0].0.clone(), w[1].0.clone(), w[1].1 / w[0].1)).min_by(|a, b| a.2.total_cmp(&b.2)) {
+        p.t(&format!(" The biggest drop is from \"{from}\" to \"{to}\", where only ")).code(&format!("{:.1}%", rate * 100.0)).t(" go on, so that hand-off is where a fix pays most.");
+    }
+    let c = c.child(home_para(t, p));
+    const W: f32 = 1000.0;
+    const H: f32 = 200.0;
+    let n = steps.len();
+    let top = steps[0].1.max(1.0);
+    // Half-heights by the square root of the share still there: the band thins sharply as
+    // people drop off, and a step a thousand times smaller still shows as a line.
+    let halves: Vec<f32> = steps.iter().map(|st| (0.44 * H * (st.1.max(0.0) / top).sqrt() as f32).clamp(1.5, 0.44 * H)).collect();
+    let colw = W / n as f32;
+    let half_at = |x: f32| -> f32 {
+        let c = ((x / colw).floor() as usize).min(n - 1);
+        let local = x - c as f32 * colw;
+        // Flat across most of a column, then easing into the next across the boundary.
+        let (from, to, p) = if local > 0.62 * colw && c + 1 < n {
+            (halves[c], halves[c + 1], (local - 0.62 * colw) / (0.76 * colw))
+        } else if local < 0.38 * colw && c > 0 {
+            (halves[c - 1], halves[c], (local + 0.38 * colw) / (0.76 * colw))
+        } else {
+            (halves[c], halves[c], 0.0)
+        };
+        let e = p.clamp(0.0, 1.0);
+        let e = e * e * (3.0 - 2.0 * e);
+        from + (to - from) * e
+    };
+    let mid = H / 2.0;
+    let band = |grow: f32, pad: f32| {
+        let xs: Vec<f32> = (0..=200).map(|k| k as f32 * W / 200.0).collect();
+        let mut pts: Vec<[f32; 2]> = xs.iter().map(|&x| [x, mid - (half_at(x) * grow + pad)]).collect();
+        pts.extend(xs.iter().rev().map(|&x| [x, mid + (half_at(x) * grow + pad)]));
+        pts
+    };
+    let ink = t.chart.primary;
+    let mut sh = rune::Shape::new();
+    sh = sh.fill(band(1.0, 26.0).into_iter().map(|[x, y]| [x, y.clamp(0.0, H)]).collect::<Vec<_>>(), ink.alpha(0.06));
+    sh = sh.fill(band(1.0, 13.0).into_iter().map(|[x, y]| [x, y.clamp(0.0, H)]).collect::<Vec<_>>(), ink.alpha(0.12));
+    sh = sh.fill(band(1.0, 0.0), ink.alpha(if t.dark { 0.75 } else { 0.9 }));
+    let flow = rune::canvas(sh.view_box(W, H)).w_full().h(H).a11y_hidden();
+    let icon_of = |k: usize| match k {
+        0 => &icons::SEARCH,
+        1 => &icons::LINK,
+        _ if k + 1 == n => &icons::CHECK,
+        _ => &icons::TARGET,
+    };
+    let mut heads = row().w_full();
+    let mut middles = row().w_full().h(H).pin(Some(0.0), Some(0.0), None, Some(0.0));
+    let mut feet = row().w_full();
+    for (k, (name, v, d, src)) in steps.iter().enumerate() {
+        let divider = |e: El| if k == 0 { e } else { e.border_sides([0.0, 0.0, 0.0, 1.0], t.border) };
+        heads = heads.child(divider(
+            col().key(format!("home-journey-head-{k}")).w(0.0).grow(1.0).min_w(0.0).gap(6.0).pt(4.0).pb(14.0).items_center()
+                .child(ico(icon_of(k), 16.0, ink))
+                .child(label(name.to_uppercase(), TextStyle::new(10.5, 600.0).lh(14.0).tracking(0.6), t.foreground).truncate()),
+        ));
+        let share = *v / top * 100.0;
+        let share_text = if share >= 10.0 { format!("{share:.0}%") } else if share >= 1.0 { format!("{share:.1}%") } else { format!("{share:.2}%") };
+        let on_band = halves[k] > 16.0;
+        middles = middles.child(divider(
+            col().w(0.0).grow(1.0).min_w(0.0).h_full().center()
+                // On a thin band the share sits just above it, not across the line.
+                .child(label(share_text, TextStyle::new(22.0, 500.0).lh(28.0).features("'tnum' 1"), if on_band { rune::Color::WHITE } else { t.foreground }).offset(0.0, if on_band { 0.0 } else { -(halves[k] + 30.0) })),
+        ));
+        feet = feet.child(divider(
+            col().key(format!("home-journey-foot-{k}")).w(0.0).grow(1.0).min_w(0.0).gap(4.0).pt(14.0).items_center()
+                .child(row().gap(6.0).center_y()
+                    .child(label(crate::insights::int(*v), TextStyle::new(13.0, 500.0).lh(18.0).features("'tnum' 1"), t.foreground))
+                    .children(d.map(|d| crate::ui::kit::change_chip(t, d, true))))
+                .child(label(src.to_string(), type_::XS11, t.muted_foreground)),
+        ));
+    }
+    c.child(home_visual(t, "home-journey-visual").child(
+        col()
+            .key("home-journey-flow")
+            .w_full()
+            .child(heads)
+            .child(col().w_full().h(H).child(flow).child(middles))
+            .child(feet),
+    ))
+}
+
+/// What to pay attention to, as the read above it: a line on how much there is, then each
+/// point as a short paragraph (what is happening, why it matters, what fixes it), most
+/// pressing first, each opening where it is fixed.
+fn home_attention(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insights>) -> El {
+    let mut items: Vec<(u8, rune::Color, Para, Box<dyn Fn(&mut App)>)> = Vec::new();
+    let report = s.ai_search.ready().and_then(|p| p.report.as_ref());
+    let wrong = s.issues.ready().map(|l| l.iter().filter(|x| x.state == "WRONG").count()).unwrap_or(0);
+    if wrong > 0 {
+        let mut p = Para::new(t);
+        p.b(&format!("{} {} a fact about {brand} wrong.", wrong, if wrong == 1 { "AI answer gets" } else { "AI answers get" }))
+            .t(" They contradict facts you approved, and buyers repeat what assistants tell them. Correcting the page the answer draws on is the quickest fix.");
+        items.push((0, t.wrong, p, Box::new(|s: &mut App| s.show_page(Page::AiAnswers))));
+    }
+    if let Some(r) = report {
+        if let Some(leader) = r.share_of_voice.iter().filter(|b| !b.is_business).max_by_key(|b| b.answers.n) {
+            if leader.answers.n > r.headline.mentioned.n {
+                let mut p = Para::new(t);
+                p.logo(&leader.brand, brand_icon(s, &leader.brand, false)).b(" is named more often than you.").t(" It appears in ").code(&format!("{} of {}", leader.answers.n, leader.answers.d.max(leader.answers.n))).t(" answers against ").code(&format!("{} of {}", r.headline.mentioned.n, r.headline.mentioned.d)).t(&format!(" for {brand}. The questions where it wins are the ones to write for."));
+                items.push((1, t.partial, p, Box::new(|s: &mut App| s.show_page(Page::AiSearch))));
+            }
+        }
+        if r.headline.negative_mentions > 0 {
+            let n = r.headline.negative_mentions;
+            let mut p = Para::new(t);
+            p.b(&format!("{} {} as negative.", n, if n == 1 { "answer reads" } else { "answers read" })).t(" Read what they say and which sources they lean on: a review or forum thread is often behind it.");
+            items.push((1, t.partial, p, Box::new(|s: &mut App| s.show_page(Page::AiSearch))));
+        }
+        let own = &r.headline.answers_citing_own_site;
+        if own.d > 0 && (own.n as f64) < own.d as f64 * 0.25 {
+            let mut p = Para::new(t);
+            p.b("Answers rarely use your site.").t(" It is a source in only ").code(&format!("{} of {}", own.n, own.d)).t(" answers");
+            if let Some(d) = r.citations.top_domains.first() {
+                p.t(", while ").logo(&d.domain, site_icon(s, &d.domain)).t(" is cited ").code(&d.citations.to_string()).t(" times");
+            }
+            p.t(". Pages that state prices, features and comparisons plainly are the ones assistants quote.");
+            items.push((2, t.unknown, p, Box::new(|s: &mut App| s.show_page(Page::AiSearch))));
+        }
+    }
+    if let Some(i) = i {
+        if let Some((_, Some(d))) = home_metric(&i.search, "Clicks") {
+            if d <= -0.1 {
+                let mut p = Para::new(t);
+                p.b(&format!("Google clicks fell {:.0}%.", -d * 100.0)).t(" Against the period before. The pages and searches that lost the most show where to look first.");
+                items.push((0, t.wrong, p, Box::new(|s: &mut App| s.show_section(crate::insights::Section::Performance))));
+            }
+        }
+        if i.health.open_findings > 0 {
+            let n = i.health.open_findings;
+            let mut p = Para::new(t);
+            p.b(&format!("{} site {} open.", n, if n == 1 { "issue is" } else { "issues are" })).t(" Found when the site was last inspected. Each one can keep a page out of search and out of answers.");
+            items.push((1, t.partial, p, Box::new(|s: &mut App| s.show_page(Page::Overview))));
+        }
+        if matches!(i.search, crate::insights::Source::NotConnected(_)) {
+            let mut p = Para::new(t);
+            p.b("Search Console is not connected.").t(" Without it there is no SEO picture: the searches you show up for, the clicks and the pages behind them.");
+            items.push((2, t.unknown, p, Box::new(|s: &mut App| s.show_page(Page::Channels))));
+        }
+        if i.realtime.is_none() {
+            let mut p = Para::new(t);
+            p.b("Google Analytics is not connected.").t(" Connect it to see visitors, the live map and the journey from first visit to paying.");
+            items.push((2, t.unknown, p, Box::new(|s: &mut App| s.show_page(Page::Channels))));
+        }
+    }
+    items.sort_by_key(|x| x.0);
+    let n = items.len();
+    let words = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+    let count = words.get(n).map(|w| w.to_string()).unwrap_or_else(|| n.to_string());
+    let mut intro = Para::new(t);
+    if n == 0 {
+        intro.t("Nothing needs you right now. The answers, the site and search are all where they should be.");
+    } else {
+        intro.t(&format!("{count} {} the numbers point at, the most pressing first. Each opens where it is fixed.", if n == 1 { "thing" } else { "things" }));
+    }
+    let mut c = home_card(t, "home-attention", "Pay attention to", None).child(home_para(t, intro));
+    let mut list = col().w_full().gap(4.0).pt(4.0);
+    for (j, (_, tone, p, go)) in items.into_iter().enumerate() {
+        list = list.child(
+            row()
+                .key(format!("home-attention-{j}"))
+                .w_full()
+                .max_w(860.0)
+                .px(12.0)
+                .py(10.0)
+                .mx(-12.0)
+                .gap(12.0)
+                .radius(10.0)
+                .items_start()
+                .role("button")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .motion(CONTROL)
+                .on_press(move |s: &mut App| go(s))
+                .child(el().size(8.0, 8.0).mt(10.0).radius(4.0).fill(tone))
+                .child(col().grow(1.0).min_w(0.0).child(home_para(t, p)))
+                .child(ico(&icons::CHEVRON_RIGHT, 14.0, t.muted_foreground).mt(7.0)),
+        );
+    }
+    if n > 0 {
+        c = c.child(list);
+    }
+    c
+}
+
+/// The brief's prose: sans body at `size`, serif headings a clear step above it.
+fn home_prose(t: &Theme, k: &Kit, size: f32, line: f32) -> MarkdownStyle {
+    MarkdownStyle::from_kit(k)
+        .text(t.foreground)
+        .body_font(TextStyle::new(size, 400.0).lh(line))
+        .strong_weight(600.0)
+        .heading_font(1, TextStyle::new(28.0, 500.0).lh(36.0).family(SERIF))
+        .heading_font(2, TextStyle::new(25.0, 500.0).lh(34.0).family(SERIF))
+        .heading_font(3, TextStyle::new(19.0, 500.0).lh(28.0).family(SERIF))
+}
+
+/// What waits in the Inbox, low in the report column: each decision opens there to be
+/// decided. `scroll` lets its items scroll in the space left (the wide layout).
+fn home_inbox(s: &App, t: &Theme, scroll: bool) -> El {
+    let items = s.inbox();
+    let now = crate::format::now();
+    let count = match items.len() {
+        0 => "Nothing waiting".to_string(),
+        1 => "1 waiting".to_string(),
+        n => format!("{n} waiting"),
+    };
+    let header = row()
+        .w_full()
+        .h(28.0)
+        .center_y()
+        .child(label("Inbox", TextStyle::new(16.0, 600.0).lh(22.0), t.foreground).role("heading").grow(1.0))
+        .child(label(count, type_::XS, t.muted_foreground));
+    let mut c = col().key("home-inbox").w_full().gap(8.0).pt(28.0).child(header);
+    if scroll {
+        c = c.grow(1.0).min_h(0.0);
+    }
+    if items.is_empty() {
+        return c.child(label("Nothing is waiting on you. Work the agent prepares for your approval shows up here.", type_::XS.lh(18.0), t.muted_foreground).wrap());
+    }
+    let mut list = col().key("home-inbox-list").w_full().gap(8.0);
+    for d in items.iter() {
+        let key = d.key.clone();
+        list = list.child(
+            col()
+                .key(format!("home-inbox-{}", d.key))
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .gap(4.0)
+                .radius(12.0)
+                .border(1.0, t.border)
+                .fill(t.card)
+                .role("button")
+                .label(d.title.clone())
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .motion(CONTROL)
+                .on_press(move |s: &mut App| {
+                    s.show_page(Page::Inbox);
+                    s.select_decision(&key);
+                })
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(label(d.label.clone(), type_::XS11, t.muted_foreground).truncate().grow(1.0).min_w(0.0))
+                        .child(label(crate::format::relative(d.created_at.as_deref(), now), type_::XS11, t.muted_foreground)),
+                )
+                .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap().max_lines(2)),
+        );
+    }
+    if scroll {
+        c.child(col().key("home-inbox-scroll").w_full().grow(1.0).min_h(0.0).child(list).scroll(ScrollSpec { stick_bottom: false }))
+    } else {
+        c.child(list)
+    }
+}
+
+fn home_figure(t: &Theme, key: &str, value: &str, name: &str) -> El {
+    col()
+        .key(key)
+        .w(0.0)
+        .grow(1.0)
+        .gap(2.0)
+        .child(label(value, TextStyle::new(22.0, 500.0).lh(28.0).features("'tnum' 1"), t.foreground))
+        .child(label(name, type_::XS, t.muted_foreground))
+}
+
+fn home_row(t: &Theme, key: &str, kind: &str, body: &str, dot: rune::Color, page: Page) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .px(16.0)
+        .py(13.0)
+        .gap(6.0)
+        .radius(12.0)
+        .border(1.0, t.border)
+        .fill(t.card)
+        .role("button")
+        .label(format!("{kind}. {body}"))
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(t.hover_tint)
+        .motion(CONTROL)
+        .on_press(move |s: &mut App| s.show_page(page))
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
+                .child(label(kind, type_::SM_MEDIUM, t.foreground).grow(1.0).min_w(0.0))
+                .child(ico(&icons::MAXIMIZE_2, 13.0, t.muted_foreground)),
+        )
+        .child(label(body, type_::XS.lh(18.0), t.muted_foreground).wrap().pl(16.0))
+}
+
+/// Visibility score, how often the brand is named, its usual position, and how often its site is cited.
+fn home_figures(s: &App) -> (String, String, String, String) {
+    let Some(report) = s.ai_search.ready().and_then(|p| p.report.as_ref()) else {
+        return ("—".into(), "—".into(), "—".into(), "—".into());
+    };
+    let h = &report.headline;
+    let score = h.visibility_score.map(|n| format!("{n:.0}")).unwrap_or_else(|| "—".into());
+    let named = h.mentioned.share.map(|n| format!("{n:.0}%")).unwrap_or_else(|| if h.mentioned.d == 0 { "—".into() } else { format!("{} of {}", h.mentioned.n, h.mentioned.d) });
+    let position = h.average_position.map(|n| format!("#{n:.1}")).unwrap_or_else(|| "—".into());
+    let cited = h.answers_citing_own_site.share.map(|n| format!("{n:.0}%")).unwrap_or_else(|| if h.answers_citing_own_site.d == 0 { "—".into() } else { format!("{} of {}", h.answers_citing_own_site.n, h.answers_citing_own_site.d) });
+    (score, named, position, cited)
+}
+
+/// A share as a whole percent, or "n of d" when no share was recorded.
+fn frac_text(f: &crate::ai_search::Frac) -> String {
+    f.share.map(|p| format!("{p:.0}%")).unwrap_or_else(|| format!("{} of {}", f.n, f.d))
+}
+
+/// The brief's copy: a one-line takeaway (figures as inline code), when it was last checked,
+/// and the one next step as its title, its reason and the request it sends the agent.
+fn home_copy(s: &App, brand: &str) -> (String, Option<String>, Option<(String, String, String)>) {
+    use std::fmt::Write;
+    let Some(page) = s.ai_search.ready() else {
+        let lead = match &s.ai_search {
+            Load::Failed(e) => format!("The latest answers could not be read. {e}"),
+            _ => format!("{brand} has no checked AI answers on screen yet."),
+        };
+        return (lead, None, None);
+    };
+    let tr = &page.tracking;
+    let now = crate::format::now();
+    let fresh = if tr.running {
+        Some("Asking the tracked questions now. This page updates when the answers are in.".to_string())
+    } else {
+        tr.last_run_at.as_deref().map(|last| {
+            let mut f = format!("Checked {}", crate::format::relative(Some(last), now));
+            if !tr.prompts.is_empty() {
+                let _ = write!(f, " across {} questions", tr.prompts.len());
+            }
+            if tr.enabled {
+                if let Some(next) = tr.next_run_at.as_deref() {
+                    let _ = write!(f, ". The next check is {}, so come back then to see what moved", crate::format::relative(Some(next), now));
+                }
+            }
+            f.push('.');
+            f
+        })
+    };
+    let Some(report) = &page.report else {
+        return (format!("{brand} has not been checked in AI answers yet. The first check fills this page with where you stand and what to do next."), fresh, None);
+    };
+    let h = &report.headline;
+    let days = page.days.max(1);
+    let halves = (report.trend.len() >= 4).then(|| {
+        let half = report.trend.len() / 2;
+        let share = |d: &[crate::ai_search::Day]| {
+            let (n, a) = d.iter().fold((0u32, 0u32), |(n, a), x| (n + x.brand_mentioned, a + x.answers));
+            (a > 0).then(|| n as f64 * 100.0 / a as f64)
+        };
+        (share(&report.trend[..half]), share(&report.trend[half..]))
+    });
+    // The takeaway.
+    let lead = if h.mentioned.d == 0 {
+        format!("How often AI answers name {brand} is not measured yet.")
+    } else {
+        let mut l = format!("**{brand} is named in `{}` of AI answers** over the last {days} days", frac_text(&h.mentioned));
+        match halves {
+            Some((Some(a), Some(b))) if (b - a).abs() >= 3.0 => {
+                let _ = write!(l, ", {} from `{a:.0}%` early in the period to `{b:.0}%` lately.", if b > a { "rising" } else { "falling" });
+            }
+            _ => l.push('.'),
+        }
+        if let Some(p) = h.average_position {
+            let _ = write!(l, " When named, you land around position `#{p:.1}`.");
+        }
+        l
+    };
+    // The one next step.
+    let next = report.content_gaps.first().map(|gap| {
+        let who = if gap.competitors_named.is_empty() { "other brands".to_string() } else { gap.competitors_named.join(", ") };
+        let mut body = format!("Buyers ask \"{}\" and the answers name **{who}**, not {brand}.", gap.prompt);
+        if !gap.sources_cited.is_empty() {
+            let cited: Vec<String> = gap.sources_cited.iter().take(3).map(|x| format!("`{x}`")).collect();
+            let _ = write!(body, " Those answers cite {}.", cited.join(", "));
+        }
+        match &gap.closest_own_page {
+            Some(p) => {
+                let _ = write!(body, " Your closest page is `{p}`, and the answers do not use it yet.");
+            }
+            None => body.push_str(" No page on your site answers it yet."),
+        }
+        let request = format!(
+            "Buyers ask \"{}\" and AI answers name {who} instead of {brand}. Look at what those answers cite and propose the page or change that would get {brand} named there, for me to approve.",
+            gap.prompt
+        );
+        ("Get into the answers you're missing".to_string(), body, request)
+    });
+    (lead, fresh, next)
+}
+
+fn home_competitor(s: &App) -> String {
+    let Some(report) = s.ai_search.ready().and_then(|p| p.report.as_ref()) else {
+        return "No competitor mentions are saved yet.".into();
+    };
+    let Some(leader) = report.share_of_voice.iter().filter(|b| !b.is_business).max_by_key(|b| b.answers.n) else {
+        return "No competitor was named in the saved answers.".into();
+    };
+    let pos = leader.average_position.map(|p| format!(" around position {p:.1}")).unwrap_or_default();
+    format!("{} showed up in {} of {} answers{pos}.", leader.brand, leader.answers.n, leader.answers.d.max(leader.answers.n))
+}
+
+fn home_brand(s: &App, brand: &str) -> String {
+    let Some(report) = s.ai_search.ready().and_then(|p| p.report.as_ref()) else {
+        return format!("Nothing saved yet about how answers describe {brand}.");
+    };
+    let own = &report.headline.answers_citing_own_site;
+    let cite = if own.d == 0 { "Citations of the site are not measured yet.".into() } else { format!("The site was cited in {} of {} answers.", own.n, own.d) };
+    let tone = match report.headline.negative_mentions {
+        0 => "None of the saved answers read as negative.".into(),
+        1 => "1 saved answer reads as negative.".into(),
+        n => format!("{n} saved answers read as negative."),
+    };
+    format!("{cite} {tone}")
+}
+
+fn home_improvement(s: &App) -> String {
+    if let Some(gap) = s.ai_search.ready().and_then(|p| p.report.as_ref()).and_then(|r| r.content_gaps.first()) {
+        let who = if gap.competitors_named.is_empty() { "other brands".into() } else { gap.competitors_named.join(", ") };
+        return format!("Buyers ask \"{}\" and the answers name {who} instead.", gap.prompt);
+    }
+    let wrong = s.issues.ready().map(|list| list.iter().filter(|i| i.state == "WRONG").count()).unwrap_or(0);
+    if wrong > 0 {
+        return format!("{wrong} saved answers still disagree with an approved fact.");
+    }
+    "No gap is waiting in the saved answers.".into()
+}
+
 fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
     let side = layout == ChatLayout::Side;
+    if !side && s.home && s.chat_id.is_none() && !s.general {
+        return home_board(s, t, k);
+    }
     // The side chat keeps the same reading width: dragged wide in split view, its lines would otherwise run edge to edge.
     let column = s.prefs.chat_width.max();
     let split = !side && s.side_shown() && !s.side_panel_duplicates_page();
@@ -2222,7 +3325,13 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
                         s.open_chat_picker();
                     }
                 })
-                .child(ico(&icons::FOLDER, 14.0, t.muted_foreground).group_color(t.foreground))
+                .child(if s.general {
+                    ico(&icons::FOLDER, 14.0, t.muted_foreground).group_color(t.foreground)
+                } else if let Some(b) = s.active_business() {
+                    business_logo(s, t, &b.id, &b.name, 14.0, 4.0)
+                } else {
+                    ico(&icons::FOLDER, 14.0, t.muted_foreground).group_color(t.foreground)
+                })
                 .child(label(name, type_::XS, t.muted_foreground).group_color(t.foreground).truncate())
         })
         .child(el().grow(1.0));

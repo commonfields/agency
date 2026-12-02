@@ -1,5 +1,5 @@
-//! AI answers, as the web's `routes/issues.tsx` lays it out: the AI discovery
-//! summary, the totals by state (each a filter), a prompt to rate what is
+//! AI answers, as the web's `routes/issues.tsx` lays it out: the totals by
+//! state (each a filter), a prompt to rate what is
 //! waiting, then one panel with the "By claim" and "Every answer" views, a
 //! search, the model, fact and sort pickers, and the rows.
 
@@ -13,7 +13,7 @@ use crate::format;
 use crate::icons;
 use crate::state::{App, IssueQuery, Load, Menu};
 use crate::theme::{Theme, shadows, type_};
-use crate::ui::widgets::{AutofocusIf, CONTROL, Variant, button, empty_state_panel, failure, ico, label, page_header, skeleton};
+use crate::ui::widgets::{AutofocusIf, CONTROL, Variant, button, empty_state_panel, failure, ico, label, skeleton};
 
 const PAGE_SIZE: usize = 25;
 const XS11_MEDIUM: rune::TextStyle = rune::TextStyle::new(11.0, 500.0).lh(16.0);
@@ -222,14 +222,7 @@ fn sparkline(values: &[f64; 10], tone: Color) -> El {
 
 pub fn view(s: &App, t: &Theme) -> El {
     let q = &s.issue_query;
-    let export = button(t, "issues-export", "Export CSV", Variant::Outline).on_press(|s: &mut App| s.export_issues());
-    let head = row()
-        .w_full()
-        .gap(16.0)
-        .items_start()
-        .child(col().grow(1.0).min_w(0.0).child(page_header(t, "AI answers", "Review what AI assistants say about your business and compare it with your approved facts.")))
-        .child(export);
-    let mut page = col().w_full().grow(1.0).min_h(0.0).gap(16.0).child(head).child(discovery(s, t));
+    let mut page = col().w_full().grow(1.0).min_h(0.0).gap(16.0);
     let issues = match &s.issues {
         Load::Ready(l) => l,
         Load::Failed(e) => return page.child(failure(t, "issues-failed", &format!("Issues could not load. {e}"), |s: &mut App| s.refresh())),
@@ -349,48 +342,6 @@ pub fn view(s: &App, t: &Theme) -> El {
     page.child(panel)
 }
 
-/// The web's `DiscoveryOverview`: what sampled AI answers say, and separately, AI-referred visits.
-fn discovery(s: &App, t: &Theme) -> El {
-    let body = match &s.insights {
-        Load::Ready(i) => match &i.discovery {
-            Ok(Some(d)) => {
-                let mut c = col().w_full().gap(10.0);
-                c = c.child(match &d.period {
-                    Some((surface, reviewed, mentions, owned, range)) => col()
-                        .gap(2.0)
-                        .child(label(format!("AI answers on {surface}"), type_::XS_MEDIUM, t.foreground))
-                        .child(label(format!("Reviewed: {reviewed} successful samples. Confirmed mentions: {mentions} clear mention reviews. Owned-site citations: {owned} successful samples."), type_::XS, t.foreground).wrap())
-                        .child(label(format!("{range}. Citations are reported by the provider, not verified support."), type_::XS, t.muted_foreground).wrap()),
-                    None => label("AI answer discovery: not measured yet.", type_::XS, t.foreground),
-                });
-                c.child(match &d.referral {
-                    Some((ai, total, range, signups)) => col()
-                        .gap(2.0)
-                        .child(label("AI-attributed website sessions, from a GA4 export", type_::XS_MEDIUM, t.foreground))
-                        .child(label(
-                            format!("{} of {} sessions, {range}. {}", crate::insights::int(*ai), crate::insights::int(*total), signups.map(|n| format!("{} signups reported.", crate::insights::int(n))).unwrap_or_else(|| "Signups not measured.".into())),
-                            type_::XS,
-                            t.foreground,
-                        ).wrap())
-                        .child(label("This is a separate data source; it does not show that a sampled AI answer caused a visit or signup.", type_::XS, t.muted_foreground).wrap()),
-                    None => label("AI-attributed website sessions and signups: not measured.", type_::XS, t.foreground),
-                })
-                .child(row().child(button(t, "issues-discovery", "See the full report", Variant::Outline).on_press(|s: &mut App| s.show_section(crate::insights::Section::Answers))))
-            }
-            Ok(None) => col()
-                .gap(4.0)
-                .child(label("AI answer discovery: not measured yet.", type_::XS, t.foreground))
-                .child(label("AI-attributed website sessions and signups: not measured.", type_::XS, t.foreground)),
-            Err(_) => label("This could not load right now. That does not mean there is nothing to show.", type_::XS, t.muted_foreground).wrap(),
-        },
-        Load::Failed(_) => label("This could not load right now. That does not mean there is nothing to show.", type_::XS, t.muted_foreground).wrap(),
-        _ => el().w_full().h(56.0).radius(8.0).fill(t.accent),
-    };
-    shadows(col().key("issues-discovery-card").w_full().px(16.0).py(14.0).gap(10.0).radius(12.0).fill(t.card), &t.card_shadow)
-        .child(col().gap(2.0).child(label("AI discovery and referrals", type_::SM_MEDIUM, t.foreground).role("heading")).child(label("What sampled AI answers say, and separately, visits attributed to AI assistants.", type_::XS, t.muted_foreground)))
-        .child(body)
-}
-
 fn count(t: &Theme, n: usize) -> El {
     row().h(16.0).px(6.0).radius(8.0).center().fill(t.accent).child(label(n.to_string(), XS11_MEDIUM.features("'tnum' 1"), t.muted_foreground))
 }
@@ -496,6 +447,7 @@ fn toolbar(s: &App, t: &Theme, issues: &[Issue], groups: usize, answers: usize) 
         .child(picker(t, "issue-model", model, 128.0, Menu::IssueModel, s.menu == Some(Menu::IssueModel)))
         .child(picker(t, "issue-fact", fact, 128.0, Menu::IssueFact, s.menu == Some(Menu::IssueFact)))
         .child(picker(t, "issue-sort", sort.to_string(), 124.0, Menu::IssueSort, s.menu == Some(Menu::IssueSort)))
+        .child(button(t, "issues-export", "Export CSV", Variant::Outline).h(32.0).on_press(|s: &mut App| s.export_issues()))
 }
 
 /// The toolbar's open picker, anchored under it.

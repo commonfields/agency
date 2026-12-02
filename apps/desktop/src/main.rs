@@ -7,6 +7,7 @@
 //! `cargo run -- --snap agent.png --scene agent [--theme dark]`.
 
 mod account;
+mod ai_search;
 mod artifacts;
 mod backdrop;
 mod native_preview;
@@ -52,6 +53,7 @@ use rune::{AppSpec, Chrome, KeyEvent, Tx, Waker};
 use crate::state::App;
 
 fn setup(s: &mut App, waker: Waker) {
+    s.images = Some(std::sync::Arc::new(rune::ImageCache::new(waker.clone())));
     s.net.set_waker(waker);
     s.start();
 }
@@ -231,6 +233,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("ai-answer", fixtures::ai_answer),
     ("ai-answer-review", fixtures::ai_answer_review),
     ("channels", fixtures::channels),
+    ("ai-search", fixtures::ai_search),
+    ("home", fixtures::home_brief),
     ("collapsed", fixtures::collapsed),
     ("collapsed-peek", fixtures::collapsed_peek),
     ("business-menu", fixtures::business_menu),

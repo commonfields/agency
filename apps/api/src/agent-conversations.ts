@@ -139,7 +139,9 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
       c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now() OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
         AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now()))) AS working, c.user_archived_at,
       jsonb_array_length(c.messages) AS message_count,
-      (SELECT m->>'text' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i) WHERE m->>'role' = 'user' ORDER BY i LIMIT 1) AS first_message,
+      -- The first question asked, or while the first turn still runs (its message is stored when it ends), what was sent.
+      coalesce((SELECT m->>'text' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i) WHERE m->>'role' = 'user' ORDER BY i LIMIT 1),
+        (SELECT j.payload->>'message' FROM agent_request_jobs j WHERE j.conversation_id = c.id ORDER BY j.created_at LIMIT 1)) AS first_message,
       (SELECT m->'inference'->>'provider' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i)
         WHERE m->>'role' = 'agent' ORDER BY i DESC LIMIT 1) AS last_provider,
       (SELECT coalesce(jsonb_agg(p ORDER BY first), '[]'::jsonb) FROM (SELECT m->'inference'->>'provider' AS p, min(i) AS first
@@ -149,7 +151,12 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
     JOIN account_users au ON au.account_id = c.account_id AND au.user_id = c.user_id
     LEFT JOIN record_profiles rp ON rp.business_id = c.business_id
     WHERE c.account_id = ${scope.accountId} AND c.user_id = ${scope.userId}
-      AND c.expires_at > now() AND jsonb_array_length(c.messages) > 0
+      AND c.expires_at > now()
+      -- A chat shows from its first message: stored, or still being answered.
+      AND (jsonb_array_length(c.messages) > 0 OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
+        AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now())))
+      -- Setup's own drafting run (its instructions and a JSON brief) is not a chat the person had.
+      AND NOT EXISTS (SELECT 1 FROM business_setups s WHERE s.draft_conversation_id = c.id)
       AND (c.user_archived_at IS NOT NULL) = ${archived}
     ORDER BY c.updated_at DESC LIMIT ${archived ? 100 : 30}`
   return rows.map((r): ConversationSummary => ({

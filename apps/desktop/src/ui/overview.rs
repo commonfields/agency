@@ -1,5 +1,5 @@
 //! The Overview and its sections (`routes/today.tsx`): Summary, Performance,
-//! Revenue, Funnel, Events, Realtime and AI discovery.
+//! Revenue, Funnel, Events and Realtime. AI discovery is a tab of AI presence.
 
 use rune::{Color, Cursor, El, col, el, row};
 
@@ -10,10 +10,8 @@ use crate::theme::{Theme, shadows, type_};
 use crate::ui::{charts, discovery, kit};
 use crate::ui::widgets::{CONTROL, Variant, button, card, failure, label, skeleton, track_hover};
 
-/// Space around the analytics sheet on the left, right and bottom so the
-/// panel background reads as a gutter (a little more than Inbox's 12pt).
+/// Space at the left and right of the analytics sheet, inside the content panel.
 const PAGE_INSET_X: f32 = 20.0;
-const PAGE_INSET_BOTTOM: f32 = 20.0;
 
 pub fn view(s: &App, t: &Theme, in_side: bool) -> El {
     let sec = s.section;
@@ -45,16 +43,8 @@ pub fn view(s: &App, t: &Theme, in_side: bool) -> El {
         .min_h(0.0)
         .child(col().w_full().pt(20.0).px(28.0).pb(28.0).child(inner))
         .scroll(rune::ScrollSpec { stick_bottom: false });
-    let sheet = col()
-        .key("analytics-sheet")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .border(1.0, t.border)
-        .fill(t.card)
-        .child(content);
+    // Straight on the page, with no inset card behind it.
+    let sheet = col().key("analytics-sheet").w_full().grow(1.0).min_h(0.0).child(content);
     let slot = in_side as usize;
     col()
         .key("overview-shell")
@@ -71,7 +61,6 @@ pub fn view(s: &App, t: &Theme, in_side: bool) -> El {
         })
         .child(section_picker(s, t))
         .child(sheet)
-        .child(el().key("analytics-bottom-gutter").w_full().h(PAGE_INSET_BOTTOM))
 }
 
 /// Section chips between the breadcrumbs and the sheet.
@@ -131,7 +120,7 @@ fn ask(request: &'static str) -> impl Fn(&mut App) + 'static {
 }
 
 /// The 7, 30 and 90 day switch.
-fn periods(s: &App, t: &Theme) -> El {
+pub(crate) fn periods(s: &App, t: &Theme) -> El {
     // Kobbe's text tabs: plain labels, the chosen one on a soft pill.
     let mut r = row().w_full().min_h(28.0).flex_wrap().gap(2.0).role("radiogroup").label("Time range");
     for d in PERIODS {
@@ -547,9 +536,11 @@ fn questions(t: &Theme, a: &Analytics, days: u32, height: f32) -> El {
 
 // ---- AI discovery -----------------------------------------------------------
 
-fn answers(s: &App, t: &Theme, i: &Insights) -> El {
+pub(crate) fn answers(s: &App, t: &Theme, i: &Insights) -> El {
     let mut c = col().w_full().gap(24.0);
-    c = c.child(discovery_panel(t, &i.discovery));
+    if let Some(panel) = discovery_panel(t, &i.discovery) {
+        c = c.child(panel);
+    }
     match &i.analytics {
         Ok(a) => {
             let st = discovery::stats(a);
@@ -595,11 +586,11 @@ fn of_pair(s: &str) -> Option<(f64, f64)> {
 }
 
 /// What AI assistants say about you, and visits they sent, as four tiles.
-fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
+fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> Option<El> {
     let d = match d {
         Ok(Some(d)) => d,
-        Ok(None) => return label("Nothing measured yet. Answers and visits from AI assistants show here once they are checked.", type_::SM_13, t.muted_foreground).wrap(),
-        Err(_) => return label("This could not load right now. That does not mean there is nothing to show.", type_::SM_13, t.muted_foreground).wrap(),
+        Ok(None) => return Some(label("Nothing measured yet. Answers and visits from AI assistants show here once they are checked.", type_::SM_13, t.muted_foreground).wrap()),
+        Err(_) => return Some(label("This could not load right now. That does not mean there is nothing to show.", type_::SM_13, t.muted_foreground).wrap()),
     };
     let (surface, range) = d.period.as_ref().map(|p| (p.0.clone(), p.4.clone())).unwrap_or_default();
     let mentions = d.period.as_ref().and_then(|p| of_pair(&p.2));
@@ -607,14 +598,14 @@ fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
     let visits = d.referral.as_ref().map(|r| (r.0, r.1));
     let signups = d.referral.as_ref().and_then(|r| r.3);
     if mentions.is_none() && cited.is_none() && visits.is_none() && signups.is_none() {
-        return label("Mentions, links and visits from AI assistants show here once they are measured. Ask the agent to set this up.", type_::SM_13, t.muted_foreground).wrap();
+        return None;
     }
     let signup_tile = card(t).key("ai-signups").w(0.0).grow(1.0).min_w(170.0).h(128.0).px(18.0).py(16.0).gap(6.0)
         .child(label("Sign-ups after those visits", type_::XS_MEDIUM, t.muted_foreground).truncate())
         .child(label(signups.map(int).unwrap_or_else(|| "No data".into()), rune::TextStyle::new(24.0, 600.0).lh(30.0).features("'tnum' 1"), t.figure))
         .child(el().grow(1.0))
         .child(label(d.referral.as_ref().map(|r| r.2.clone()).unwrap_or_else(|| "Not measured yet".into()), type_::XS, t.muted_foreground).truncate());
-    col().key("discovery").w_full().gap(10.0)
+    Some(col().key("discovery").w_full().gap(10.0)
         .child(row().w_full().gap(16.0).flex_wrap()
             .child(share_tile(t, "ai-mentions", "Answers that mention you", mentions, "answers"))
             .child(share_tile(t, "ai-cited", "Answers that link to your site", cited, "answers"))
@@ -622,7 +613,7 @@ fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
             .child(signup_tile))
         .child(label(
             if surface.is_empty() { "Visits come from your Google Analytics export and are counted separately from the answers.".to_string() } else { format!("Answers from {surface}, {range}. Visits come from your Google Analytics export and are counted separately.") },
-            type_::XS, t.muted_foreground).wrap())
+            type_::XS, t.muted_foreground).wrap()))
 }
 
 /// How every answer of the period was rated, against the period before.
@@ -899,7 +890,8 @@ fn revenue(s: &App, t: &Theme, i: &Insights) -> El {
 /// The journey as a funnel: seen in search, clicked, the goal, paid. Each
 /// step is a band narrowing to the next, with its count, its change and the
 /// share that reached the next step.
-fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
+/// The journey's steps from what is connected: seen in Google, clicked, the goal, paid.
+pub(crate) fn funnel_steps(i: &Insights) -> Vec<crate::ui::sources::Step<'static>> {
     let metric = |src: &Source, name: &str| match src {
         Source::Reports(list) => list.first().and_then(|r| r.metrics.iter().find(|m| m.label == name)).and_then(|m| number(&m.value).map(|v| (v, m.delta))),
         _ => None,
@@ -912,7 +904,7 @@ fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
         let before: f64 = g.points.iter().filter(|(d, _)| d.as_str() <= cut.as_str() && d.as_str() > start.as_str()).map(|p| p.1).sum();
         (g.label.clone(), now, (before > 0.0).then(|| (now - before) / before))
     });
-    let mut steps: Vec<(String, f64, Option<f64>, &str)> = Vec::new();
+    let mut steps: Vec<crate::ui::sources::Step<'static>> = Vec::new();
     if let Some((v, d)) = metric(&i.search, "Impressions") {
         steps.push(("Saw you in Google".into(), v, d, "Search Console"));
     }
@@ -925,6 +917,11 @@ fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
     if let Some(r) = &i.revenue_data {
         steps.push(("Paid".into(), r.paying.0, (r.paying.1 > 0.0).then(|| (r.paying.0 - r.paying.1) / r.paying.1), "Stripe"));
     }
+    steps
+}
+
+fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
+    let steps = funnel_steps(i);
     if steps.len() < 2 {
         return panel(t, "funnel", "Not enough connected yet to draw the journey", None)
             .child(note(t, "The funnel needs at least two steps: Search Console for how people find you, a goal for what they do, and Stripe for who pays."))

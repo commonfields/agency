@@ -575,6 +575,10 @@ pub fn overview_agent(s: &mut App) {
 fn section(s: &mut App, sec: Section) {
     overview(s);
     s.section = sec;
+    // AI discovery is the Discovery tab of AI presence now, not an Analytics section.
+    if sec == Section::Answers {
+        s.page = Page::AiDiscovery;
+    }
 }
 
 pub fn overview_answers(s: &mut App) {
@@ -1429,6 +1433,71 @@ pub fn agent_timeline(s: &mut App) {
             let mut reply = Message::user(format!("## Step {i}\n\n{}", "Read the saved campaign criteria, check the evidence, and prepare the next deliverable for review.\n\n".repeat(4)));
             reply.role = "agent".into();
             c.messages.push(reply);
+        }
+    }
+}
+
+/// Home: the brief and the news cards, not an empty chat.
+pub fn home_brief(s: &mut App) {
+    ai_search(s);
+    s.insights = Load::Ready(insights());
+    s.view = View::Agent;
+    s.home = true;
+    s.chat_id = None;
+    s.general = false;
+    s.conversation = Load::Idle;
+    s.turn = Turn::Idle;
+}
+
+/// The AI search page with a few weeks of sample answers.
+pub fn ai_search(s: &mut App) {
+    page(s, Page::AiSearch);
+    let sample: crate::ai_search::AiSearch = serde_json::from_value(serde_json::json!({
+        "brand": "Northstar Analytics", "competitors": ["Metricly", "Lumen BI"], "competitorsFound": [{ "name": "Datacove", "answers": 17, "domain": "datacove.io" }, { "name": "Chartbeam", "answers": 6, "domain": null }], "days": 28,
+        "engines": [{ "id": "a", "label": "Codex (gpt-5.5)", "model": "gpt-5.5", "driver": "codex" }, { "id": "b", "label": "Claude Code (claude-opus-5-5)", "model": "claude-opus-5-5", "driver": "claude" }],
+        "tracking": { "enabled": true, "running": false, "lastRunAt": "2026-11-30T09:00:00Z",
+            "prompts": ["What is the best analytics software for small agencies?", "Which dashboard tool would you recommend for client reporting?", "What are the best alternatives to Metricly?"], "promptsFrom": "question set", "dailyLimit": 120 },
+        "report": {
+            "answers": 48,
+            "headline": { "visibilityScore": 38, "mentioned": { "n": 22, "d": 48, "share": 45.8 }, "averagePosition": 2.4, "answersCitingOwnSite": { "n": 7, "d": 48, "share": 14.6 }, "negativeMentions": 1 },
+            "engines": [
+                { "engine": "Codex (gpt-5.5)", "answers": 24, "visibilityScore": 44, "brandMentioned": { "n": 13, "d": 24, "share": 54.2 }, "averagePosition": 2.1 },
+                { "engine": "Claude Code (claude-opus-5-5)", "answers": 24, "visibilityScore": 31, "brandMentioned": { "n": 9, "d": 24, "share": 37.5 }, "averagePosition": 2.8 }],
+            "shareOfVoice": [
+                { "brand": "Metricly", "averagePosition": 1.4, "isBusiness": false, "visibilityScore": 71, "answers": { "n": 40, "d": 48, "share": 83.3 }, "shareOfMentions": { "n": 40, "d": 110, "share": 36.4 }, "namedFirst": 26, "negativeCues": 0 },
+                { "brand": "Lumen BI", "averagePosition": 2.2, "isBusiness": false, "visibilityScore": 52, "answers": { "n": 31, "d": 48, "share": 64.6 }, "shareOfMentions": { "n": 31, "d": 110, "share": 28.2 }, "namedFirst": 9, "negativeCues": 2 },
+                { "brand": "Northstar Analytics", "averagePosition": 2.4, "isBusiness": true, "visibilityScore": 38, "answers": { "n": 22, "d": 48, "share": 45.8 }, "shareOfMentions": { "n": 22, "d": 110, "share": 20.0 }, "namedFirst": 6, "negativeCues": 1 },
+                { "brand": "Datacove", "averagePosition": 3.1, "isBusiness": false, "visibilityScore": 17, "answers": { "n": 17, "d": 48, "share": 35.4 }, "shareOfMentions": { "n": 17, "d": 110, "share": 15.5 }, "namedFirst": 2, "negativeCues": 0 }],
+            "perQuestion": [
+                { "prompt": "What is the best analytics software for small agencies?", "answers": 16, "visibilityScore": 61, "brandMentioned": { "n": 11, "d": 16, "share": 68.8 }, "averagePosition": 1.9, "competitors": { "Metricly": 15, "Lumen BI": 9 }, "cited": ["g2.com", "northstar.test"] },
+                { "prompt": "Which dashboard tool would you recommend for client reporting?", "answers": 16, "visibilityScore": 42, "brandMentioned": { "n": 9, "d": 16, "share": 56.3 }, "averagePosition": 2.6, "competitors": { "Metricly": 14, "Datacove": 10 }, "cited": ["capterra.com"] },
+                { "prompt": "What are the best alternatives to Metricly?", "answers": 16, "visibilityScore": 11, "brandMentioned": { "n": 2, "d": 16, "share": 12.5 }, "averagePosition": 3.5, "competitors": { "Lumen BI": 16, "Datacove": 7 }, "cited": ["reddit.com", "zapier.com"] }],
+            "citations": { "total": 96, "ownSite": { "n": 9, "d": 96, "share": 9.4 }, "competitorSites": { "n": 31, "d": 96, "share": 32.3 }, "bySourceType": { "REVIEW_SITE": 22, "FORUM": 14, "COMPARISON": 12 },
+                "topDomains": [
+                    { "domain": "g2.com", "citations": 18, "owner": "OTHER", "sourceType": "REVIEW_SITE", "competitor": null },
+                    { "domain": "metricly.io", "citations": 17, "owner": "COMPETITOR", "sourceType": "WEBSITE", "competitor": "Metricly" },
+                    { "domain": "reddit.com", "citations": 14, "owner": "OTHER", "sourceType": "FORUM", "competitor": null },
+                    { "domain": "zapier.com", "citations": 9, "owner": "OTHER", "sourceType": "COMPARISON", "competitor": null },
+                    { "domain": "northstar.test", "citations": 9, "owner": "OWNED", "sourceType": "OWNED_SITE", "competitor": null },
+                    { "domain": "capterra.com", "citations": 6, "owner": "OTHER", "sourceType": "REVIEW_SITE", "competitor": null }],
+                "topPages": [] },
+            "trend": [
+                { "day": "2026-11-09", "answers": 12, "brandMentioned": 4, "visibilityScore": 27 },
+                { "day": "2026-11-16", "answers": 12, "brandMentioned": 5, "visibilityScore": 31 },
+                { "day": "2026-11-23", "answers": 12, "brandMentioned": 6, "visibilityScore": 40 },
+                { "day": "2026-11-30", "answers": 12, "brandMentioned": 7, "visibilityScore": 48 }],
+            "fanOut": [{ "query": "best agency reporting dashboard 2026", "answers": 9 }, { "query": "metricly alternatives", "answers": 7 }, { "query": "client reporting tool small agency", "answers": 5 }, { "query": "g2 analytics software agencies", "answers": 3 }],
+            "contentGaps": [
+                { "prompt": "What are the best alternatives to Metricly?", "competitorsNamed": ["Lumen BI", "Datacove"], "sourcesCited": ["reddit.com", "zapier.com", "g2.com"], "closestOwnPage": null, "ownPagesChecked": 14 }] },
+        "method": "Each tracked question is asked once on each connected AI subscription, with its own web search and a neutral instruction that never names the business."
+    }))
+    .expect("sample AI search page");
+    s.ai_search = Load::Ready(sample);
+    // A reply typed and not sent, and a new chat begun: both show as drafts in the list.
+    if let Some(c) = s.chats.first().cloned() {
+        s.drafts.set(&format!("{}:{}", c.business_id.clone().unwrap_or_default(), c.id), "Can you also check the pricing page copy");
+        if let Some(b) = c.business_id.clone() {
+            s.drafts.set(&format!("{b}:new"), "Compare us with Lumen BI for agencies");
         }
     }
 }

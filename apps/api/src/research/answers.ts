@@ -53,6 +53,8 @@ export const liveEngines: AnswerEnginesService = {
     Effect.catchAll(e => Effect.succeed({ failed: (e as { reason?: string }).reason ?? "UNAVAILABLE" }))),
 }
 const engines = Effect.map(Effect.serviceOption(AnswerEngines), o => Option.getOrElse(o, () => liveEngines))
+/** The answer engines in use: a provided AnswerEngines (tests), else the team's bridge subscriptions. */
+export const answerEngines = engines
 
 // ---------------------------------------------------------------- brands
 
@@ -122,13 +124,16 @@ export const qualifiedByOther = (answer: string, start: number, owned: ReadonlyA
   if (m[2]) return true
   return /^\p{Lu}/u.test(word) && !atSentenceStart && !/^(The|A|An|And|Or|Use|Try|Like|With|For|From|Is|Choose|Consider)$/.test(word)
 }
-export const analyse = (answer: string, brands: Brands, meta: { engine: string; model: string; prompt: string; answeredAt: string; context?: { persona?: string | undefined; location?: string | undefined } | undefined }, searched?: { searches?: ReadonlyArray<string> | undefined; sources?: ReadonlyArray<{ url: string }> | undefined }): AnalysedAnswer => {
+/** The brands an answer names, in the order it first names them. */
+const mentionsIn = (answer: string, brands: Brands): AnalysedAnswer["mentions"] => {
   const found = detectMentions(answer, brands.target, brands.competitors)
     .filter(m => m.role !== "TARGET" || !qualifiedByOther(answer, m.start, brands.owned))
   const firstByBrand = new Map<string, (typeof found)[number]>()
   for (const m of [...found].sort((a, b) => a.start - b.start)) if (!firstByBrand.has(m.brand)) firstByBrand.set(m.brand, m)
-  const ordered = [...firstByBrand.values()]
-  const mentions = ordered.map((m, i) => ({ brand: m.brand, role: m.role, position: i + 1, negativeCue: found.some(x => x.brand === m.brand && x.hints.includes("NEGATIVE_CUE")), sentence: clean(m.sentence, 300) ?? "" }))
+  return [...firstByBrand.values()].map((m, i) => ({ brand: m.brand, role: m.role, position: i + 1, negativeCue: found.some(x => x.brand === m.brand && x.hints.includes("NEGATIVE_CUE")), sentence: clean(m.sentence, 300) ?? "" }))
+}
+export const analyse = (answer: string, brands: Brands, meta: { engine: string; model: string; prompt: string; answeredAt: string; context?: { persona?: string | undefined; location?: string | undefined } | undefined }, searched?: { searches?: ReadonlyArray<string> | undefined; sources?: ReadonlyArray<{ url: string }> | undefined }): AnalysedAnswer => {
+  const mentions = mentionsIn(answer, brands)
   const target = mentions.find(m => m.role === "TARGET")
   return {
     ...meta, text: answer.slice(0, 8000), brandMentioned: !!target, brandPosition: target?.position ?? null, mentions,
@@ -139,6 +144,89 @@ export const analyse = (answer: string, brands: Brands, meta: { engine: string; 
   }
 }
 
+// ---------------------------------------------------------------- competitors found in answers
+
+/** Bold or list-leading words that are headings, labels or verdicts, not brands. */
+const NOT_BRANDS = new Set(["best", "top", "pros", "cons", "pricing", "price", "prices", "features", "feature", "overview", "why", "summary", "bottom", "line", "key",
+  "note", "notes", "sources", "source", "option", "options", "alternative", "alternatives", "verdict", "recommendation", "recommendations", "conclusion", "tip", "tips",
+  "step", "steps", "faq", "takeaway", "takeaways", "choice", "overall", "important", "caveat", "caveats", "limitations", "considerations", "example", "examples", "yes", "no",
+  "free", "paid", "cost", "costs", "fees", "budget", "value", "winner", "runner", "honorable", "mentions", "my", "pick", "picks", "shortlist", "quick", "short", "answer", "tl;dr",
+  "update", "updated", "disclaimer", "warning", "good", "great", "strong", "weak", "also", "other", "others", "more", "less", "if", "when", "what", "which", "how", "who"])
+
+/** Names an answer puts forward as options: bold names and the names that lead list items. */
+export const candidatesIn = (text: string): string[] => {
+  const out: string[] = []
+  const take = (raw: string) => {
+    const name = raw.replace(/\s+/g, " ").trim()
+      // The name ends where its description starts: a dash, colon, comma, bracket or "formerly".
+      .split(/\s+[—–-]\s+|:|,|\s*\(|\s+formerly\b|\s+is\b|\s+for\b/i)[0]!.replace(/[*_.!?;]+$/g, "").trim()
+    const words = name.split(" ")
+    if (name.length < 2 || name.length > 40 || words.length > 4 || /^\d+$/.test(name)) return
+    // A brand is written as a name: every word starts with a capital or a digit ("BILL Spend & Expense").
+    if (!words.every(w => /^[\p{Lu}\p{N}]/u.test(w) || w === "&" || w === "and" || w === "of")) return
+    if (words.every(w => NOT_BRANDS.has(w.toLowerCase().replace(/[^\p{L};]/gu, "")))) return
+    out.push(name)
+  }
+  for (const m of text.matchAll(/\*\*\s*([^*\n]{2,80}?)\s*\*\*/g)) take(m[1]!)
+  for (const m of text.matchAll(/^\s*(?:\d+[.)]|[-*•])\s+(?!\*)([\p{Lu}\p{N}][^\n]{1,80})$/gmu)) take(m[1]!)
+  return [...new Set(out)]
+}
+
+export interface FoundCompetitor { readonly name: string; readonly answers: number; readonly domain: string | null }
+
+/** Competitors the answers put forward that the business had not named: each
+ * named as an option in at least two answers, or in one when a page of its own
+ * site was cited. The business and its known competitors are left out. */
+export const discoverCompetitors = (answers: ReadonlyArray<Pick<AnalysedAnswer, "text" | "citations">>, brands: Brands, max = 12): FoundCompetitor[] => {
+  const key = (n: string) => n.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "")
+  const known = [brands.target, ...brands.competitors].flatMap(b => [b.name, ...b.aliases]).map(key).filter(Boolean)
+  const tally = new Map<string, { spellings: Map<string, number>; answers: number }>()
+  for (const a of answers) {
+    for (const name of candidatesIn(a.text)) {
+      const k = key(name)
+      if (!k || known.some(x => x === k)) continue
+      const t = tally.get(k) ?? { spellings: new Map(), answers: 0 }
+      t.answers++
+      t.spellings.set(name, (t.spellings.get(name) ?? 0) + 1)
+      tally.set(k, t)
+    }
+  }
+  // A cited site whose name is the candidate's (rho.co for Rho, relayfi.com for Relay).
+  const roots = new Map<string, string>()
+  for (const a of answers) for (const c of a.citations) if (c.domain && c.owner !== "OWNED") {
+    const root = key(c.domain.replace(/^www\./, "").split(".")[0] ?? "")
+    if (root && !roots.has(root)) roots.set(root, c.domain)
+  }
+  const domainFor = (k: string) => roots.get(k) ?? [...roots.entries()].find(([r]) => r.length > k.length && r.startsWith(k) && r.length - k.length <= 3)?.[1] ?? null
+  return [...tally.entries()]
+    .map(([k, t]) => ({ name: [...t.spellings.entries()].sort((a, b) => b[1] - a[1])[0]![0], answers: t.answers, domain: domainFor(k) }))
+    .filter(c => c.answers >= 2 || (c.domain !== null && c.answers >= 1))
+    .sort((a, b) => b.answers - a.answers || a.name.localeCompare(b.name))
+    .slice(0, max)
+}
+
+/** The brands with the competitors the answers put forward added; found names match by case, so a common word is not taken for a brand. */
+export const withFound = (brands: Brands, found: ReadonlyArray<FoundCompetitor>): Brands => ({
+  ...brands,
+  competitors: [...brands.competitors, ...found.map((f): BrandSpec => ({ name: f.name, aliases: [], domains: f.domain ? [f.domain] : [], matchCase: true, ambiguity: null }))],
+})
+
+/** A saved answer read again against more brands: who it names and in what order, and whose sites it cites. */
+export const reanalyse = (a: AnalysedAnswer, brands: Brands): AnalysedAnswer => {
+  const mentions = mentionsIn(a.text, brands)
+  const target = mentions.find(m => m.role === "TARGET")
+  const siteOf = (domain: string | null) => domain ? brands.competitors.find(c => c.domains.some(d => domain === d || domain.endsWith(`.${d}`)))?.name ?? null : null
+  return { ...a, mentions, brandMentioned: !!target, brandPosition: target?.position ?? null,
+    citations: a.citations.map(c => { const competitor = c.owner === "OTHER" ? siteOf(c.domain) : null; return competitor ? { ...c, owner: "COMPETITOR", competitor } : c }) }
+}
+
+/** Saved answers read with the competitors they put forward, and those competitors. */
+export const withDiscovered = (answers: ReadonlyArray<AnalysedAnswer>, brands: Brands) => {
+  const found = discoverCompetitors(answers, brands)
+  const all = withFound(brands, found)
+  return { found, brands: all, answers: found.length ? answers.map(a => reanalyse(a, all)) : answers }
+}
+
 // ---------------------------------------------------------------- tracking
 
 const EngineRef = Schema.Struct({ instanceId: Schema.UUID, model: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(120)) })
@@ -146,7 +234,7 @@ const TrackInput = Schema.Struct({
   prompts: Schema.optional(Schema.Array(Schema.String.pipe(Schema.minLength(5), Schema.maxLength(500))).pipe(Schema.minItems(1), Schema.maxItems(8))),
   questionSetId: Schema.optional(Schema.UUID),
   offset: Schema.optional(Schema.Int.pipe(Schema.between(0, 59))),
-  engines: Schema.optional(Schema.Array(EngineRef).pipe(Schema.minItems(1), Schema.maxItems(3))),
+  engines: Schema.optional(Schema.Array(EngineRef).pipe(Schema.minItems(1), Schema.maxItems(4))),
   competitors: Schema.optional(Schema.Array(Schema.String.pipe(Schema.minLength(2), Schema.maxLength(80))).pipe(Schema.maxItems(10))),
   /** Who is asking, as the asker would say it (for example "a dentist's office manager"). */
   persona: Schema.optional(Schema.String.pipe(Schema.minLength(3), Schema.maxLength(160), Schema.pattern(/^[^\n]+$/))),
@@ -216,23 +304,42 @@ export const savedAnswers = (businessId: string, days: number) => Effect.gen(fun
 })
 const frac = (n: number, d: number) => ({ n, d, share: d ? Math.round((n / d) * 1000) / 10 : null })
 
+/** How prominently one answer puts a brand, 0 to 100: 100 when it is the only
+ * brand named, 90 named first among several, 70 second, 55 third, 35 later,
+ * 0 not named. Prominence only: a critical mention scores as its place does. */
+export const answerScore = (a: Pick<AnalysedAnswer, "mentions">, brand: string): number => {
+  const m = a.mentions.find(x => x.brand === brand)
+  if (!m) return 0
+  if (a.mentions.length === 1) return 100
+  return m.position === 1 ? 90 : m.position === 2 ? 70 : m.position === 3 ? 55 : 35
+}
+/** The visibility score over answers: the average answer score, zeros included; null with no answers. */
+export const visibilityScore = (answers: ReadonlyArray<Pick<AnalysedAnswer, "mentions">>, brand: string): number | null =>
+  answers.length ? Math.round(answers.reduce((s, a) => s + answerScore(a, brand), 0) / answers.length) : null
+
 export const visibilityReport = (answers: ReadonlyArray<AnalysedAnswer>, brand: string, ownPages: ReadonlyArray<{ url: string; title: string | null }> = []) => {
   const byEngine = new Map<string, AnalysedAnswer[]>()
   for (const a of answers) byEngine.set(`${a.engine}`, [...(byEngine.get(a.engine) ?? []), a])
   const engines = [...byEngine.entries()].map(([engine, list]) => {
     const pos = list.filter(a => a.brandPosition !== null).map(a => a.brandPosition!)
-    return { engine, answers: list.length, brandMentioned: frac(list.filter(a => a.brandMentioned).length, list.length), averagePosition: pos.length ? Math.round((pos.reduce((s, x) => s + x, 0) / pos.length) * 10) / 10 : null }
+    return { engine, answers: list.length, visibilityScore: visibilityScore(list, brand), brandMentioned: frac(list.filter(a => a.brandMentioned).length, list.length), averagePosition: pos.length ? Math.round((pos.reduce((s, x) => s + x, 0) / pos.length) * 10) / 10 : null }
   })
-  const brandCounts = new Map<string, { answers: number; first: number; negative: number }>()
-  for (const a of answers) for (const m of a.mentions) { const c = brandCounts.get(m.brand) ?? { answers: 0, first: 0, negative: 0 }; c.answers++; if (m.position === 1) c.first++; if (m.negativeCue) c.negative++; brandCounts.set(m.brand, c) }
+  const brandCounts = new Map<string, { answers: number; first: number; negative: number; positions: number }>()
+  for (const a of answers) for (const m of a.mentions) { const c = brandCounts.get(m.brand) ?? { answers: 0, first: 0, negative: 0, positions: 0 }; c.answers++; c.positions += m.position; if (m.position === 1) c.first++; if (m.negativeCue) c.negative++; brandCounts.set(m.brand, c) }
   const totalMentions = [...brandCounts.values()].reduce((s, c) => s + c.answers, 0)
-  const shareOfVoice = [...brandCounts.entries()].sort((a, b) => b[1].answers - a[1].answers).map(([b, c]) => ({ brand: b, isBusiness: b === brand, answers: frac(c.answers, answers.length), shareOfMentions: frac(c.answers, totalMentions), namedFirst: c.first, negativeCues: c.negative }))
+  const shareOfVoice = [...brandCounts.entries()].sort((a, b) => b[1].answers - a[1].answers).map(([b, c]) => ({ brand: b, isBusiness: b === brand, visibilityScore: visibilityScore(answers, b), answers: frac(c.answers, answers.length), shareOfMentions: frac(c.answers, totalMentions), namedFirst: c.first,
+    averagePosition: Math.round((c.positions / c.answers) * 10) / 10, negativeCues: c.negative }))
+    // The leaderboard's order: the most prominent first.
+    .sort((x, y) => (y.visibilityScore ?? 0) - (x.visibilityScore ?? 0) || y.answers.n - x.answers.n)
   const prompts = new Map<string, AnalysedAnswer[]>()
   for (const a of answers) prompts.set(a.prompt, [...(prompts.get(a.prompt) ?? []), a])
   const perQuestion = [...prompts.entries()].map(([prompt, list]) => {
     const comps = new Map<string, number>()
     for (const a of list) for (const m of a.mentions) if (m.role === "COMPETITOR") comps.set(m.brand, (comps.get(m.brand) ?? 0) + 1)
-    return { prompt, answers: list.length, brandMentioned: frac(list.filter(a => a.brandMentioned).length, list.length), competitors: Object.fromEntries(comps) }
+    const pos = list.filter(a => a.brandPosition !== null).map(a => a.brandPosition!)
+    return { prompt, answers: list.length, visibilityScore: visibilityScore(list, brand), brandMentioned: frac(list.filter(a => a.brandMentioned).length, list.length),
+      averagePosition: pos.length ? Math.round((pos.reduce((s, x) => s + x, 0) / pos.length) * 10) / 10 : null, competitors: Object.fromEntries(comps),
+      engines: [...new Set(list.map(a => a.engine))], cited: [...new Set(list.flatMap(a => a.citations.map(c => c.domain)).filter((d): d is string => !!d))].slice(0, 6) }
   })
   const domains = new Map<string, { citations: number; owner: string; sourceType: string; competitor: string | null }>()
   const urls = new Map<string, number>()
@@ -253,12 +360,19 @@ export const visibilityReport = (answers: ReadonlyArray<AnalysedAnswer>, brand: 
     return { prompt: q.prompt, competitorsNamed: Object.keys(q.competitors), sourcesCited: cited,
       closestOwnPage: page && page.overlap >= 2 ? page.p.url : null, ownPagesChecked: ownPages.length }
   })
+  const positions = answers.filter(a => a.brandPosition !== null).map(a => a.brandPosition!)
+  const ownCited = answers.filter(a => a.citations.some(c => c.owner === "OWNED")).length
   return {
-    answers: answers.length, engines, shareOfVoice, perQuestion,
+    answers: answers.length,
+    // The numbers at the top: how prominently, how often and where the business is named, and how often its own site is a source.
+    headline: { visibilityScore: visibilityScore(answers, brand), mentioned: frac(answers.filter(a => a.brandMentioned).length, answers.length),
+      averagePosition: positions.length ? Math.round((positions.reduce((s, x) => s + x, 0) / positions.length) * 10) / 10 : null,
+      answersCitingOwnSite: frac(ownCited, answers.length), negativeMentions: answers.filter(a => a.mentions.some(m => m.role === "TARGET" && m.negativeCue)).length },
+    engines, shareOfVoice, perQuestion,
     citations: { total: allCitations.length, ownSite: frac(allCitations.filter(c => c.owner === "OWNED").length, allCitations.length), competitorSites: frac(allCitations.filter(c => c.owner === "COMPETITOR").length, allCitations.length),
       bySourceType, topDomains: [...domains.entries()].sort((a, b) => b[1].citations - a[1].citations).slice(0, 15).map(([domain, d]) => ({ domain, ...d })),
       topPages: [...urls.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([url, n]) => ({ url, citations: n })) },
-    trend: [...days.entries()].sort().map(([day, list]) => ({ day, answers: list.length, brandMentioned: list.filter(a => a.brandMentioned).length })),
+    trend: [...days.entries()].sort().map(([day, list]) => ({ day, answers: list.length, brandMentioned: list.filter(a => a.brandMentioned).length, visibilityScore: visibilityScore(list, brand) })),
     byContext: (() => { const m = new Map<string, AnalysedAnswer[]>()
       for (const a of answers) { const k = [a.context?.persona, a.context?.location].filter(Boolean).join(", ") || "no persona or location"; m.set(k, [...(m.get(k) ?? []), a]) }
       return [...m.entries()].map(([context, list]) => ({ context, answers: list.length, brandMentioned: frac(list.filter(a => a.brandMentioned).length, list.length) })) })(),
@@ -283,9 +397,10 @@ const reportRun = (ctx: RunContext, input: typeof ReportInput.Type) => Effect.ge
   const days = input.days ?? 28
   const answers = yield* savedAnswers(ctx.businessId, days)
   if (!answers.length) return { status: "NO_DATA", findings: {}, coverage: { days, note: "No AI answers saved in this period. Run ai.answers first; no answers is unknown visibility, not zero." } } satisfies Observed
-  const brands = yield* brandsFor(ctx.businessId)
+  const known = yield* brandsFor(ctx.businessId)
+  const { found, brands, answers: read } = withDiscovered(answers, known)
   const own = yield* ownPagesOf(ctx.businessId, brands.owned)
-  const report = visibilityReport(answers, brands.target.name, own)
+  const report = { ...visibilityReport(read, brands.target.name, own), competitorsFound: found }
   return {
     status: "OBSERVED", citations: report.citations.topPages.slice(0, 5).map(p => ({ kind: "web", id: p.url, text: `Cited in AI answers (${p.citations})` })),
     findings: { label: "SEEN", brand: brands.target.name, ...report },

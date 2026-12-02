@@ -1,6 +1,7 @@
 //! The window's view: sign in, or the workspace shell around the page on screen.
 
 mod account_pages;
+mod ai_search;
 mod agent;
 /// The model-switch note between replies, for the web-view transcript too.
 pub(crate) use agent::handover as agent_handover;
@@ -196,6 +197,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             if s.menu == Some(crate::state::Menu::HelperModel) {
                 layers.push(agent::model_menu(s, &t));
             }
+            if s.menu == Some(crate::state::Menu::WeeklyBrief) {
+                layers.push(settings::weekly_brief_menu(s, &t));
+            }
         }
         if let Some(note) = &s.notice {
             layers.push(notice_toast(&t, note));
@@ -284,9 +288,9 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
             col().key("page-analytics").w_full().grow(1.0).min_h(0.0).child(overview::view(s, t, false)),
             None,
         ),
-        View::Workspace if s.page == crate::state::Page::AiAnswers => (
-            col().key("answers-page").w_full().grow(1.0).min_h(0.0)
-                .px(40.0).pt(32.0).pb(16.0).child(pages::view(s, t)),
+        // AI presence: visibility and accuracy as tabs over one sheet, as Analytics draws its sections.
+        View::Workspace if s.page.ai() => (
+            col().key("page-ai").w_full().grow(1.0).min_h(0.0).child(ai_search::shell(s, t)),
             None,
         ),
         View::Workspace => {
