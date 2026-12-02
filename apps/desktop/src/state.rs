@@ -43,6 +43,10 @@ pub enum View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Inbox,
+    /// How the business shows up in AI search answers (`ai_search`).
+    AiSearch,
+    /// Measured AI answer checks and the visits AI assistants send: the third AI presence tab.
+    AiDiscovery,
     Overview,
     Campaigns,
     AiAnswers,
@@ -54,14 +58,21 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [Page::Inbox, Page::Overview, Page::Campaigns, Page::AiAnswers, Page::Channels];
+    pub const ALL: [Page; 7] = [Page::Inbox, Page::AiSearch, Page::AiDiscovery, Page::Overview, Page::Campaigns, Page::AiAnswers, Page::Channels];
+
+    /// The AI presence tabs, one sidebar entry.
+    pub fn ai(self) -> bool {
+        matches!(self, Page::AiSearch | Page::AiAnswers | Page::AiDiscovery)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Page::Inbox => "Inbox",
-            Page::Overview => "Analytics",
+            Page::AiSearch => "AI visibility",
+            Page::AiDiscovery => "AI discovery",
+            Page::Overview => "Report",
             Page::Campaigns => "Campaigns",
-            Page::AiAnswers => "AI answers",
+            Page::AiAnswers => "AI accuracy",
             Page::Channels => "Channels",
             Page::Usage => "Usage",
             Page::Businesses => "Businesses",
@@ -77,6 +88,8 @@ impl Page {
     pub fn key(self) -> &'static str {
         match self {
             Page::Inbox => "inbox",
+            Page::AiSearch => "ai-search",
+            Page::AiDiscovery => "ai-discovery",
             Page::Overview => "overview",
             Page::Campaigns => "campaigns",
             Page::AiAnswers => "ai-answers",
@@ -457,7 +470,9 @@ pub struct App {
     pub transcript_h: f32,
     /// Each business's logo by id: `None` while it loads or when it has none,
     /// keyed with the icon address it was read from, so a new one is read again.
-    pub logos: std::collections::HashMap<String, (String, Option<rune::Pixels>)>,
+    pub logos: std::collections::HashMap<String, (String, Option<crate::logos::Logo>)>,
+    /// Decodes logos with their mips off the UI thread, so they shrink smoothly to any size.
+    pub images: Option<std::sync::Arc<rune::ImageCache>>,
     pub active: Option<String>,
     pub chats: Vec<ChatSummary>,
     pub show_all_chats: bool,
@@ -516,6 +531,11 @@ pub struct App {
     pub list_query: TextEdit,
     /// The Channels page: its account statuses and the channel being set up.
     pub channel_status: Load<crate::channel_status::Status>,
+    /// The AI search page, its period in days, whether a run is being asked for, and when it was last read.
+    pub ai_search: Load<crate::ai_search::AiSearch>,
+    pub ai_search_days: u32,
+    pub ai_search_starting: bool,
+    pub ai_search_read: std::time::Instant,
     /// "Check again" was pressed and the accounts are being checked.
     pub channels_checking: bool,
     pub channel_setup: Option<crate::channel_setup::Setup>,
@@ -528,6 +548,8 @@ pub struct App {
     pub split_w: f32,
     /// The Analytics folder's measured width, in the window and in the side panel, for laying out its tabs.
     pub analytics_w: [f32; 2],
+    /// Home's measured width, to put the report under the brief when the panel is narrow.
+    pub home_w: f32,
     /// The window's size in window points, measured, for the zoom.
     pub window: (f32, f32),
     /// The drag edge held right now, if any.
@@ -669,8 +691,6 @@ pub struct App {
     pub research_limit_error: Option<String>,
     pub providers: Load<crate::settings::Catalog>,
     pub open_models: std::collections::BTreeSet<String>,
-    /// Settings → Agent: the weekly brief business menu is expanded.
-    pub weekly_brief_settings_open: bool,
     pub pairing: Load<crate::settings::Pairing>,
     pub settings_error: Option<String>,
     /// The computer whose Disconnect is waiting for a second press.
@@ -767,7 +787,12 @@ impl App {
             pin_latest_turn: false,
             transcript_h: 0.0,
             channels_checking: false,
+            ai_search: Load::Idle,
+            ai_search_days: 28,
+            ai_search_starting: false,
+            ai_search_read: std::time::Instant::now(),
             logos: Default::default(),
+            images: None,
             active: None,
             chats: Vec::new(),
             show_all_chats: false,
@@ -813,6 +838,7 @@ impl App {
             issue_query: IssueQuery::default(),
             portfolio_sort: PortfolioSort::Attention,
             split_w: 0.0,
+            home_w: 0.0,
             analytics_w: [0.0; 2],
             window: (0.0, 0.0),
             resizing: None,
@@ -904,7 +930,6 @@ impl App {
             research_limit_error: None,
             providers: Load::Idle,
             open_models: Default::default(),
-            weekly_brief_settings_open: false,
             pairing: Load::Idle,
             settings_error: None,
             confirming_revoke: None,
@@ -1244,6 +1269,9 @@ impl App {
         self.answer = None;
         self.campaign_open = None;
         self.insights = Load::Idle;
+        // Home reads the AI search report: the last business's must not stay on screen.
+        self.ai_search = Load::Idle;
+        self.ai_search_starting = false;
         self.memory = Load::Idle;
         self.new_chat();
         // A business opens on the agent or its Overview, as the person chose.
@@ -1251,7 +1279,8 @@ impl App {
             self.view = View::Workspace;
             self.page = Page::Overview;
         } else {
-            self.home = true;
+            // Home, with this business's report, inbox and answers loaded for it.
+            self.go_home();
         }
         self.net.playbooks(Some(id.to_string()));
         self.proposals = Load::Loading;
@@ -1281,6 +1310,11 @@ impl App {
     }
 
     pub fn show_section(&mut self, section: Section) {
+        // Discovery lives on AI presence, not as an Analytics section.
+        if section == Section::Answers {
+            self.show_page(Page::AiDiscovery);
+            return;
+        }
         self.section = section;
         self.chart_hover = None;
         if (self.page != Page::Overview || self.view != View::Workspace) && !(self.view == View::Agent && matches!(self.side_tab(), crate::side::SideTab::Analytics | crate::side::SideTab::Page(Page::Overview))) {
@@ -1405,9 +1439,75 @@ impl App {
         }
     }
 
+    /// Reads the logos Home shows from each site itself: the competitors AI answers name
+    /// and the sites they cite most.
+    pub(crate) fn load_home_icons(&mut self) {
+        let Some(page) = self.ai_search.ready() else { return };
+        let mut hosts: Vec<String> = page.competitors_found.iter().filter_map(|c| c.domain.clone()).collect();
+        if let Some(r) = &page.report {
+            hosts.extend(r.citations.top_domains.iter().take(8).map(|d| d.domain.clone()));
+            hosts.extend(r.share_of_voice.iter().filter(|b| !b.is_business).filter_map(|b| self.brand_domain(&b.brand)));
+        }
+        for h in hosts {
+            let h = h.trim().trim_start_matches("www.").to_ascii_lowercase();
+            if h.is_empty() || !h.contains('.') {
+                continue;
+            }
+            let key = crate::logos::site_key(&h);
+            if self.logos.contains_key(&key) {
+                continue;
+            }
+            let urls = crate::logos::candidates(Some(&format!("https://{h}/")), None);
+            self.logos.insert(key.clone(), (urls[0].clone(), None));
+            self.net.logo(key, urls);
+        }
+    }
+
+    /// A brand's own site, as the saved answers know it: the domain found with it, or a
+    /// cited site whose name is the brand's. None rather than a guess, so no wrong logo shows.
+    pub fn brand_domain(&self, name: &str) -> Option<String> {
+        let page = self.ai_search.ready()?;
+        let slug: String = name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if let Some(d) = page.competitors_found.iter().find(|c| c.name.eq_ignore_ascii_case(name)).and_then(|c| c.domain.clone()) {
+            return Some(d);
+        }
+        if slug.len() < 3 {
+            return None;
+        }
+        let report = page.report.as_ref()?;
+        report
+            .citations
+            .top_domains
+            .iter()
+            .find(|d| d.competitor.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)) || {
+                let first: String = d.domain.trim_start_matches("www.").split('.').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                first == slug || (slug.ends_with("ai") && first == slug.trim_end_matches("ai"))
+            })
+            .map(|d| d.domain.clone())
+    }
+
     /// The business's logo once read.
     pub fn logo(&self, business: &str) -> Option<&rune::Pixels> {
-        self.logos.get(business).and_then(|(_, p)| p.as_ref())
+        self.logos.get(business).and_then(|(_, p)| p.as_ref()).and_then(crate::logos::Logo::pixels)
+    }
+
+    /// Asks the tracked questions on the AI search engines now.
+    pub fn run_ai_search(&mut self) {
+        let Some(b) = self.active.clone() else { return };
+        if self.ai_search_starting {
+            return;
+        }
+        self.ai_search_starting = true;
+        self.net.ai_search_run(b);
+    }
+
+    /// The AI search page over another period.
+    pub fn set_ai_search_days(&mut self, days: u32) {
+        self.ai_search_days = days;
+        if let Some(b) = self.active.clone() {
+            self.ai_search = keep_or_load(&self.ai_search);
+            self.net.ai_search(b, days);
+        }
     }
 
     /// "Check again" on Channels: the accounts are read again, and the button
@@ -1593,6 +1693,17 @@ impl App {
                     self.insights = Load::Loading;
                     self.net.insights(id, self.days);
                 }
+            }
+            Page::AiDiscovery => {
+                if !matches!(self.insights, Load::Ready(_) | Load::Loading) {
+                    self.insights = Load::Loading;
+                    self.net.insights(id, self.days);
+                }
+            }
+            Page::AiSearch => {
+                self.ai_search = keep_or_load(&self.ai_search);
+                self.ai_search_read = std::time::Instant::now();
+                self.net.ai_search(id, self.ai_search_days);
             }
             Page::Channels => {
                 self.channels = keep_or_load(&self.channels);
@@ -1922,12 +2033,36 @@ impl App {
         self.open_session(id);
     }
 
-    /// Home: the agent with a fresh chat for the business on screen, and what waits on the person.
+    /// Home: where the brand stands, and the news beside it. Not a new chat.
     pub fn go_home(&mut self) {
         self.menu = None;
-        self.new_chat();
+        self.sync_draft();
+        self.view = View::Agent;
+        self.general = false;
+        self.chat_id = None;
+        self.conversation = Load::Idle;
+        self.turn = Turn::Idle;
+        self.pin_latest_turn = false;
         self.home = true;
+        self.composer.replace_text("");
+        let Some(id) = self.active.clone() else { return };
+        self.draft_key = format!("{id}:home");
         self.net.decisions();
+        if !matches!(self.insights, Load::Ready(_) | Load::Loading) {
+            self.insights = Load::Loading;
+            self.net.insights(id.clone(), self.days);
+        }
+        // Read again on every visit, keeping what is on screen until it arrives: a check
+        // may have finished since, and Home is where the person comes back to see it.
+        if !matches!(self.ai_search, Load::Loading) {
+            self.ai_search = keep_or_load(&self.ai_search);
+            self.ai_search_read = std::time::Instant::now();
+            self.net.ai_search(id.clone(), self.ai_search_days);
+        }
+        if !matches!(self.issues, Load::Ready(_) | Load::Loading) {
+            self.issues = Load::Loading;
+            self.net.issues(id);
+        }
     }
 
     pub fn new_chat(&mut self) {
@@ -1951,6 +2086,7 @@ impl App {
         }
         // A chat without a business is a general chat.
         self.general = chat.business_id.is_none();
+        self.home = false;
         self.enter_agent();
         // An opened chat reads from its end, as it was left.
         self.pin_latest_turn = false;
@@ -2944,6 +3080,20 @@ impl App {
             tx.wake_after(std::time::Duration::from_millis(220));
             changed = true;
         }
+        // A run under way on the AI search page: read it again every eight seconds until it is done.
+        if ((self.view == View::Workspace && self.page == Page::AiSearch) || (self.view == View::Agent && self.home && self.chat_id.is_none())) && self.ai_search.ready().is_some_and(|p| p.tracking.running) {
+            let waited = self.ai_search_read.elapsed();
+            let every = std::time::Duration::from_secs(8);
+            if waited >= every {
+                if let Some(b) = self.active.clone() {
+                    self.ai_search_read = std::time::Instant::now();
+                    self.net.ai_search(b, self.ai_search_days);
+                }
+                tx.wake_after(every);
+            } else {
+                tx.wake_after(every - waited);
+            }
+        }
         // A folded chat folder with a chat at work inside turns the same glyph.
         if !self.prefs.reduce_motion && self.chats.iter().any(|c| c.working && self.prefs.chat_groups_collapsed.iter().any(|k| *k == c.business_id.clone().unwrap_or_else(|| "_general".into()))) {
             tx.wake_after(std::time::Duration::from_millis(220));
@@ -3124,9 +3274,7 @@ impl App {
             Reply::SignedOut => self.signed_out(None),
             Reply::Logo(id, found) => {
                 if let (Some(entry), Some((w, h, rgba))) = (self.logos.get_mut(&id), found) {
-                    let pixels = rune::Pixels::new();
-                    pixels.set(w, h, rgba);
-                    entry.1 = Some(pixels);
+                    entry.1 = Some(crate::logos::Logo::new(self.images.as_deref(), w, h, rgba));
                 }
             }
             Reply::Businesses(r) => {
@@ -3297,6 +3445,28 @@ impl App {
                     }
                 }
             },
+            Reply::AiSearch(b, r) if here(self, &b) => {
+                self.ai_search_starting = false;
+                self.ai_search = to_load(self.failed(r));
+                self.load_home_icons();
+            }
+            Reply::AiSearch(..) => {}
+            Reply::AiSearchStarted(b, r) => {
+                self.ai_search_starting = false;
+                match self.failed(r) {
+                    Ok(()) if here(self, &b) => {
+                        // The page says it is running, and reads itself again until it is done.
+                        if let Load::Ready(p) = &mut self.ai_search {
+                            p.tracking.running = true;
+                        }
+                        self.ai_search_read = std::time::Instant::now();
+                        self.net.ai_search(b, self.ai_search_days);
+                    }
+                    Ok(()) => {}
+                    Err(e) if e.is_empty() => {}
+                    Err(_) => self.notice = Some("Couldn't start the AI search run. Try again in a moment.".into()),
+                }
+            }
             Reply::ChannelStatus(b, r) if here(self, &b) => {
                 self.channels_checking = false;
                 self.channel_status = to_load(self.failed(r));
@@ -4109,5 +4279,22 @@ mod model_fallback_tests {
         assert!(!s.can_send_turn());
         s.catalog = Load::Ready(crate::chat::model_options(&serde_json::json!({ "instances": [instance("cl", "claude", "ready", &["opus"])] })));
         assert!(s.can_send_turn());
+    }
+}
+
+#[cfg(test)]
+mod home_business_tests {
+    use super::*;
+
+    #[test]
+    fn switching_business_drops_the_last_ones_report_from_home() {
+        let mut s = App::new();
+        s.active = Some("cueup".into());
+        s.ai_search = Load::Ready(crate::ai_search::AiSearch { brand: "Cueup".into(), ..Default::default() });
+        s.select_business("ramp");
+        assert!(s.ai_search.ready().is_none(), "Home must not show Cueup's report for Ramp");
+        if s.home {
+            assert!(matches!(s.ai_search, Load::Loading), "Home asks for Ramp's report");
+        }
     }
 }

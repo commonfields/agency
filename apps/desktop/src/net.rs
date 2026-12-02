@@ -19,6 +19,9 @@ pub enum Reply {
     SignedIn(ApiResult<()>),
     SignedOut,
     Businesses(ApiResult<Vec<Business>>),
+    /// The AI search page for a business, and a run of its tracked questions starting.
+    AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
+    AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
     Logo(String, Option<(u32, u32, Vec<u8>)>),
     ArchivedBusinesses(ApiResult<Vec<Business>>),
@@ -450,6 +453,20 @@ impl Net {
 
     pub fn start_setup(&self, website: String, goal: String, engagement: Option<&'static str>) {
         self.spawn(move |c, send| send(Reply::SetupStarted(c.start_setup(&website, &goal, engagement))));
+    }
+
+    pub fn ai_search(&self, business: String, days: u32) {
+        self.spawn(move |c, send| {
+            let r = c.ai_search(&business, days);
+            send(Reply::AiSearch(business, r));
+        });
+    }
+
+    pub fn ai_search_run(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.ai_search_run(&business);
+            send(Reply::AiSearchStarted(business, r));
+        });
     }
 
     pub fn channel_status(&self, business: String) {

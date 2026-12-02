@@ -42,6 +42,7 @@ impl App {
                 }
                 match *page {
                     "channels" => self.show_page(Page::Channels),
+                    "ai-search" | "geo" | "aeo" => self.show_page(Page::AiSearch),
                     "inbox" => self.show_page(Page::Inbox),
                     "campaigns" | "work" => self.show_page(Page::Campaigns),
                     "overview" | "results" => self.show_page(Page::Overview),

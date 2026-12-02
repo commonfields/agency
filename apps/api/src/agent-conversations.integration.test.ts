@@ -79,6 +79,25 @@ suite("private durable conversations (disposable TEST fixtures)", () => {
     expect(await run(loadConversation(f, id))).toMatchObject({ _tag: "Right", right: null })
     expect(await run(loadConversation({ ...general, ...(await fixture()), businessId: null }, id))).toMatchObject({ _tag: "Right", right: null })
   })
+  it("lists a new chat while its first turn runs, and never setup's own drafting run", async () => {
+    const f = await fixture(), id = randomUUID(), draftId = randomUUID(), requestId = randomUUID()
+    await run(createConversation(f, id))
+    // Its first message is stored when the turn ends; until then the queued request names it.
+    await pool.query("INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest) VALUES ($1,$2,$3,$4,$5,$6,'TEST')",
+      [requestId, f.accountId, f.userId, f.businessId, id, JSON.stringify({ message: "mercury.com, we want more opened accounts" })])
+    try {
+      const workingChat = expect.objectContaining({ id, title: "mercury.com, we want more opened accounts", working: true, messages: 0 })
+      expect(await run(listConversations(f))).toMatchObject({ _tag: "Right", right: [workingChat] })
+      // Setup drafts the brief in a conversation of its own: instructions and JSON, not a chat.
+      await run(createConversation(f, draftId))
+      expect(await run(sendConversation(f, { message: "Draft the setup for this business", requestId: randomUUID(), revision: 0, conversationId: draftId }, respond))).toMatchObject({ _tag: "Right" })
+      await pool.query("INSERT INTO business_setups(account_id,business_id,website_url,website_host,started_by_user_id,auto_advance,draft_conversation_id) VALUES ($1,$2,'https://mercury.test/','mercury.test',$3,true,$4)",
+        [f.accountId, f.businessId, f.userId, draftId])
+      expect(await run(listConversations(f))).toMatchObject({ _tag: "Right", right: [workingChat] })
+    } finally {
+      await pool.query("DELETE FROM agent_request_jobs WHERE request_id=$1", [requestId])
+    }
+  })
   it("archives a finished chat out of the history, lists it under archived, and brings it back on reply", async () => {
     const f = await fixture(), id = randomUUID()
     await run(createConversation(f, id))

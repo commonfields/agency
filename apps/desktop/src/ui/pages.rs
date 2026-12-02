@@ -15,6 +15,8 @@ pub fn view(s: &App, t: &Theme) -> El {
 pub fn view_page(s: &App, t: &Theme, page: Page) -> El {
     let body = match page {
         Page::Inbox => inbox(s, t),
+        Page::AiSearch => crate::ui::ai_search::view(s, t),
+        Page::AiDiscovery => crate::ui::ai_search::discovery(s, t),
         Page::Overview => crate::ui::overview::view(s, t, false),
         Page::Campaigns => crate::ui::campaigns::view(s, t),
         Page::AiAnswers => ai_answers(s, t),

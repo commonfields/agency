@@ -142,12 +142,15 @@ pub fn business_mark(t: &Theme, name: Option<&str>, size: f32, radius: f32) -> E
 /// mark until the logo has loaded, or when the site declares none.
 pub fn business_logo(s: &App, t: &Theme, id: &str, name: &str, size: f32, radius: f32) -> El {
     let Some(px) = s.logo(id) else { return business_mark(t, Some(name), size, radius) };
-    // The lettered tile's gloss over the logo: light from the top, a little
-    // shade at the foot, so a logo sits among the tiles as one of them.
+    // A glaze over the logo, as the lettered tiles have: light along the top,
+    // clear through the middle and only a breath of shade at the foot (more
+    // turned a white logo grey), with a hairline edge so a white tile reads as
+    // a finished tile on the dark sidebar rather than a pasted square.
     let gloss = el()
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(radius)
-        .linear_gradient(std::f32::consts::PI, [(0.0, Color::WHITE.alpha(0.3)), (0.5, Color::WHITE.alpha(0.05)), (1.0, Color::BLACK.alpha(0.16))]);
+        .linear_gradient(std::f32::consts::PI, [(0.0, Color::WHITE.alpha(0.26)), (0.45, Color::WHITE.alpha(0.0)), (1.0, Color::BLACK.alpha(0.07))])
+        .border(1.0, if t.dark { Color::WHITE.alpha(0.12) } else { Color::BLACK.alpha(0.08) });
     let tile = el()
         .size(size, size)
         .radius(radius)

@@ -19,8 +19,8 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 7] =
-        [Section::Summary, Section::Performance, Section::Revenue, Section::Funnel, Section::Events, Section::Realtime, Section::Answers];
+    /// The Analytics tabs. `Answers` is drawn under AI presence, as its Discovery tab.
+    pub const ALL: [Section; 6] = [Section::Summary, Section::Performance, Section::Revenue, Section::Funnel, Section::Events, Section::Realtime];
 
     pub fn label(self) -> &'static str {
         match self {

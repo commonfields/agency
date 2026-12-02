@@ -2,7 +2,7 @@
 //! `business-memory-settings.tsx`): a large dialog with the sections on the
 //! left and the chosen one on a panel on the right.
 
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text_input};
+use rune::{Align, Color, Cursor, El, ScrollSpec, Side, col, el, row, text_input};
 use rune_kit::Kit;
 
 use crate::brands;
@@ -10,7 +10,7 @@ use crate::icons;
 use crate::net::ProviderChange;
 use crate::prefs::{ChatWidth, Landing, Style, ThemePref};
 use crate::settings::{Bridge, Catalog, Instance, NOTE_KINDS, kind_label};
-use crate::state::{App, Load, Page, SettingsPage};
+use crate::state::{App, Load, Menu, Page, SettingsPage};
 use crate::ui::widgets::track_hover;
 use crate::theme::{Theme, shadows, type_};
 use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
@@ -591,73 +591,96 @@ fn weekly_brief_row_state(s: &App, business_id: &str) -> (bool, bool, String) {
     }
 }
 
-fn weekly_brief(s: &App, t: &Theme) -> El {
-    let open = s.weekly_brief_settings_open;
+fn weekly_brief_button(s: &App, t: &Theme) -> El {
+    let open = s.menu == Some(Menu::WeeklyBrief);
     let summary = weekly_brief_summary(s);
-    let trigger = row()
-        .key("weekly-brief-trigger")
-        .w_full()
-        .min_h(44.0)
-        .px(12.0)
-        .py(8.0)
-        .gap(12.0)
+    row()
+        .key("settings-weekly-brief")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
         .center_y()
         .radius(8.0)
+        .border(1.0, t.border)
+        .fill(if open { t.accent } else { t.card })
+        .hover(t.accent)
         .role("button")
-        .label("Weekly brief menu")
+        .label("Weekly brief schedules")
         .expanded(open)
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .hover(t.hover_tint)
-        .on_press(|s: &mut App| s.weekly_brief_settings_open = !s.weekly_brief_settings_open)
-        .child(ico(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 14.0, t.muted_foreground))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(label("Weekly brief", type_::SM, t.foreground))
-                .child(
-                    label(
-                        if s.businesses.is_empty() {
-                            "Add a business to schedule a weekly brief.".to_string()
-                        } else {
-                            format!("{summary}. Each business has its own schedule.")
-                        },
-                        type_::XS,
-                        t.muted_foreground,
-                    )
-                    .wrap(),
-                ),
-        )
-        .child(label(summary, type_::SM_MEDIUM, t.muted_foreground).truncate());
-    let mut body = col().w_full().gap(8.0).child(trigger);
-    if open && !s.businesses.is_empty() {
-        let mut menu = col()
-            .key("weekly-brief-menu")
-            .w_full()
-            .mx(8.0)
-            .mb(8.0)
-            .radius(8.0)
-            .fill(t.accent.alpha(0.5))
-            .clip_rounded(8.0)
-            .role("menu")
-            .label("Weekly brief by business");
-        for (i, b) in s.businesses.iter().enumerate() {
-            if i > 0 {
-                menu = menu.child(el().w_full().h(1.0).fill(t.border));
-            }
-            let (on, busy, detail) = weekly_brief_row_state(s, &b.id);
-            menu = menu.child(weekly_brief_menu_item(t, &b.name, &b.id, on, busy, &detail));
+        .max_w(240.0)
+        .on_press(|s: &mut App| {
+            s.menu = if s.menu == Some(Menu::WeeklyBrief) {
+                None
+            } else {
+                Some(Menu::WeeklyBrief)
+            };
+        })
+        .child(label(summary, type_::SM_13, t.foreground).truncate())
+        .child(ico(&icons::CHEVRONS_UP_DOWN, 12.0, t.muted_foreground))
+}
+
+/// Per-business weekly brief switches, opened from Settings → Agent.
+pub fn weekly_brief_menu(s: &App, t: &Theme) -> El {
+    let (surface, rim) = if t.dark {
+        (crate::theme::hex("#303030"), crate::theme::hex("#414141"))
+    } else {
+        (t.popover, t.border)
+    };
+    let mut rows = col().w_full().gap(0.0).role("menu").label("Weekly brief by business");
+    for (i, b) in s.businesses.iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(el().w_full().h(1.0).mx(8.0).fill(t.border));
         }
-        body = body.child(menu);
+        let (on, busy, detail) = weekly_brief_row_state(s, &b.id);
+        rows = rows.child(weekly_brief_menu_item(t, &b.name, &b.id, on, busy, &detail));
     }
+    let list = col()
+        .key("weekly-brief-list")
+        .w_full()
+        .max_h(256.0)
+        .mt(4.0)
+        .px(4.0)
+        .py(6.0)
+        .child(rows)
+        .scroll(ScrollSpec { stick_bottom: false });
+    shadows(
+        col()
+            .key("weekly-brief-menu")
+            .w(336.0)
+            .padding(8.0)
+            .radius(12.0)
+            .fill(surface)
+            .border(1.0, rim)
+            .child(label("Weekly brief by business", type_::SM_MEDIUM, t.foreground).px(8.0).pb(4.0))
+            .child(list),
+        &t.float_shadow,
+    )
+    .role("dialog")
+    .label("Weekly brief by business")
+    .anchored("settings-weekly-brief".to_string(), Side::Bottom, Align::End, 6.0)
+    .modal(true, |s: &mut App| s.menu = None)
+}
+
+fn weekly_brief(s: &App, t: &Theme) -> El {
+    let summary = weekly_brief_summary(s);
+    let note = if s.businesses.is_empty() {
+        "Add a business to schedule a weekly brief.".into()
+    } else {
+        format!("{summary}. Each business has its own schedule.")
+    };
     group(
         t,
         "weekly-brief",
         "Scheduling",
         Some("OpenRecord can draft a weekly brief in each business's chat."),
-        vec![body],
+        vec![setting(
+            t,
+            "Weekly brief",
+            Some(note),
+            if s.businesses.is_empty() { None } else { Some(weekly_brief_button(s, t)) },
+        )],
     )
 }
 
