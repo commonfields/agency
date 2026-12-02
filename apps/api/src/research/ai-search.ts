@@ -136,6 +136,9 @@ const page = (session: Session, businessId: string, days: number) => Effect.gen(
   const named = yield* brandsFor(businessId)
   const last = (yield* sql`SELECT max(observed_at) AS at FROM research_observations WHERE business_id = ${businessId} AND operation = 'ai.answers' AND status = 'OBSERVED'`)[0]?.["at"]
   const lastRunAt = last ? new Date(last as string).toISOString() : null
+  const next = (yield* sql`SELECT next_run_at FROM ai_answer_schedules
+    WHERE business_id = ${businessId} AND account_id = ${session.accountId} AND enabled`)[0]?.["next_run_at"]
+  const nextRunAt = next ? new Date(next as string).toISOString() : null
   const { prompts, source, competitors } = yield* promptsOf(businessId)
   // The competitors named so far (question set, then the brief's), and those the answers put forward.
   const known = { ...named, competitors: [...named.competitors, ...competitors.filter(c => !named.competitors.some(n => n.name.toLowerCase() === c.toLowerCase()))
@@ -146,7 +149,7 @@ const page = (session: Session, businessId: string, days: number) => Effect.gen(
     engines: engines.map(e => ({ id: e.instanceId, label: engineName(e), model: e.model, driver: e.driver })),
     tracking: {
       enabled: engines.length > 0, running: running.has(businessId), runningSince: running.get(businessId) ?? null, lastRunAt,
-      prompts, promptsFrom: source, dailyLimit: dailyAsks(),
+      nextRunAt, prompts, promptsFrom: source, dailyLimit: dailyAsks(),
     },
     days,
     report: answers.length ? visibilityReport(answers, brands.target.name) : null,

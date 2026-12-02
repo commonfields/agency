@@ -1036,10 +1036,8 @@ fn home_copy(s: &App, brand: &str) -> (String, Option<String>, Option<(String, S
             if !tr.prompts.is_empty() {
                 let _ = write!(f, " across {} questions", tr.prompts.len());
             }
-            if tr.enabled {
-                if let Some(next) = tr.next_run_at.as_deref() {
-                    let _ = write!(f, ". The next check is {}, so come back then to see what moved", crate::format::relative(Some(next), now));
-                }
+            if let Some(next) = tr.next_run_at.as_deref() {
+                let _ = write!(f, ". The next check is {}", crate::format::relative(Some(next), now));
             }
             f.push('.');
             f

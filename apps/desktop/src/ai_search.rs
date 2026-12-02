@@ -46,6 +46,7 @@ pub struct Tracking {
     pub enabled: bool,
     pub running: bool,
     pub last_run_at: Option<String>,
+    pub next_run_at: Option<String>,
     pub prompts: Vec<String>,
     pub prompts_from: String,
     pub daily_limit: u32,
