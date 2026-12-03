@@ -34,8 +34,6 @@ pub fn side_session(s: &App, t: &Theme, k: &Kit) -> El {
     chat_session(s, t, k, ChatLayout::Side)
 }
 
-/// Serif for the brief's headings, like a written report; the system's Charter, then Georgia.
-const SERIF: rune::Family = rune::Family::Named("Charter, Georgia");
 
 /// Home on the main panel itself, with no card around it: the brief on an inset paper panel
 /// filling the left, the score, the three report cards and the Inbox down the right. Only the
@@ -70,7 +68,7 @@ fn home_board(s: &App, t: &Theme, k: &Kit) -> El {
                         .a11y_hidden(),
                 )
                 .child(label("Visibility score", type_::SM_MEDIUM, t.foreground).grow(1.0).min_w(0.0))
-                .child(label(score, TextStyle::new(32.0, 500.0).lh(36.0).family(SERIF).features("'tnum' 1"), t.supported)),
+                .child(label(score, TextStyle::new(32.0, 600.0).lh(36.0).tracking(-0.6).features("'tnum' 1"), t.supported)),
         )
         .child(el().w_full().h(1.0).fill(t.border).mt(16.0))
         .child(
@@ -161,7 +159,7 @@ fn home_brief(s: &App, t: &Theme, k: &Kit, brand: &str, wide: bool) -> El {
                 col()
                     .w_full()
                     .gap(6.0)
-                    .child(label(heading, TextStyle::new(22.0, 500.0).lh(30.0).family(SERIF), t.foreground).role("heading"))
+                    .child(label(heading, TextStyle::new(21.0, 600.0).lh(28.0).tracking(-0.3), t.foreground).role("heading"))
                     .child(body.build(TextStyle::new(15.5, 400.0).lh(27.0), t.foreground.alpha(0.78))),
             );
         }
@@ -181,7 +179,7 @@ fn home_brief(s: &App, t: &Theme, k: &Kit, brand: &str, wide: bool) -> El {
                 .px(24.0)
                 .py(22.0)
                 .child(row().gap(8.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(t.chart.primary)).child(label("Your next step", type_::XS_MEDIUM, t.muted_foreground)))
-                .child(label(title, TextStyle::new(24.0, 500.0).lh(32.0).family(SERIF), t.foreground).wrap())
+                .child(label(title, TextStyle::new(22.0, 600.0).lh(30.0).tracking(-0.3), t.foreground).wrap())
                 .child(Markdown::new(&body).style(home_prose(t, k, 14.0, 22.0).text(t.muted_foreground)).build(k).w_full())
                 .child(row().pt(8.0).child(button(t, "home-next-ask", "Ask the agent to do this", Variant::Primary).on_press(move |s: &mut App| s.ask_agent(&request)))),
         );
@@ -194,7 +192,7 @@ fn home_brief(s: &App, t: &Theme, k: &Kit, brand: &str, wide: bool) -> El {
         .pt(if wide { 30.0 } else { 24.0 })
         .pb(if wide { 48.0 } else { 32.0 })
         .child(row().gap(8.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(t.foreground)).child(label(brand.to_string(), type_::SM_MEDIUM, t.foreground)))
-        .child(label("Where you stand", TextStyle::new(42.0, 500.0).lh(50.0).family(SERIF), t.foreground).role("heading").wrap().pt(10.0))
+        .child(label("Where you stand", TextStyle::new(56.0, 650.0).lh(62.0).tracking(-1.4), t.foreground).role("heading").wrap().pt(10.0))
         .child(column)
 }
 
@@ -204,12 +202,13 @@ struct Para {
     text: String,
     spans: Vec<rune::Span>,
     icons: Vec<(usize, rune::InlineIcon)>,
+    links: Vec<rune::Link>,
     code_bg: rune::Color,
 }
 
 impl Para {
     fn new(t: &Theme) -> Para {
-        Para { text: String::new(), spans: Vec::new(), icons: Vec::new(), code_bg: t.foreground.alpha(0.08) }
+        Para { text: String::new(), spans: Vec::new(), icons: Vec::new(), links: Vec::new(), code_bg: t.foreground.alpha(0.08) }
     }
     fn t(&mut self, s: &str) -> &mut Self {
         self.text.push_str(s);
@@ -223,6 +222,14 @@ impl Para {
     }
     fn code(&mut self, s: &str) -> &mut Self {
         self.logo(s, None)
+    }
+    fn link(&mut self, text: &str, url: &str, color: rune::Color) -> &mut Self {
+        let start = self.text.len();
+        self.text.push_str(text);
+        let end = self.text.len();
+        self.spans.push(rune::Span::new(start, end).color(color).underline(color));
+        self.links.push(rune::Link::new(start..end, url).help(url));
+        self
     }
     /// `s` as inline code, with `icon` before it.
     fn logo(&mut self, s: &str, icon: Option<rune::InlineIcon>) -> &mut Self {
@@ -241,6 +248,12 @@ impl Para {
         let mut e = rune::rich(self.text, self.spans).font(font).color(color).wrap().w_full();
         for (at, i) in self.icons {
             e = e.inline_icon(at, i);
+        }
+        if !self.links.is_empty() {
+            for link in self.links {
+                e = e.link(link);
+            }
+            e = e.on_link(|s: &mut App, url, tx| s.open_source(url, tx));
         }
         e
     }
@@ -285,29 +298,28 @@ fn site_icon(s: &App, domain: &str) -> Option<rune::InlineIcon> {
     site_px(s, domain).map(|px| rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0))
 }
 
-/// A brand's logo: the business's own, a competitor's from its site, or its lettered mark.
-fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+fn brand_pixels(s: &App, name: &str, own: bool) -> Option<rune::Pixels> {
     if own {
-        if let Some(id) = s.active.as_deref() {
-            return business_logo(s, t, id, name, size, size * 0.27);
-        }
+        return s.active.as_deref().and_then(|id| s.logo(id)).cloned();
     }
-    match s.brand_domain(name).and_then(|d| site_px(s, &d)) {
+    let domain = s.ai_search.ready()?.competitor_domain(name)?;
+    site_px(s, domain)
+}
+
+/// A website-declared brand mark in the ranking.
+fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+    match brand_pixels(s, name, own) {
         Some(px) => shadows(
             el().size(size, size).radius(size * 0.27).clip_rounded(size * 0.27).fill(rune::Color::WHITE).border(1.0, t.border).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden(),
             &t.mark_shadow,
         ),
-        None => crate::ui::widgets::business_mark(t, Some(name), size, size * 0.27),
+        None => el().size(size, size).a11y_hidden(),
     }
 }
 
 /// A brand named inline: its logo when its site is known and read.
 fn brand_icon(s: &App, name: &str, own: bool) -> Option<rune::InlineIcon> {
-    if own {
-        let px = s.active.as_deref().and_then(|id| s.logo(id)).cloned()?;
-        return Some(rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0));
-    }
-    s.brand_domain(name).and_then(|d| site_icon(s, &d))
+    brand_pixels(s, name, own).map(|px| rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0))
 }
 
 /// The written read under the strip: one short paragraph each for AI answers (AEO), the
@@ -354,7 +366,14 @@ fn home_read(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insigh
         let own = &h.answers_citing_own_site;
         let mut p = Para::new(t);
         if own.d > 0 {
-            p.t("Your site is a source in ").code(&format!("{} of {}", own.n, own.d)).t(" answers");
+            let website = s.active_business().and_then(|b| b.website_url.as_deref())
+                .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
+            if let Some(url) = website {
+                p.link("Your site", url, t.foreground);
+            } else {
+                p.t("Your site");
+            }
+            p.t(" is a source in ").code(&format!("{} of {}", own.n, own.d)).t(" answers");
             let c = &r.citations.competitor_sites;
             if c.d > 0 && c.n > 0 {
                 p.t(", while competitor sites are cited in ").code(&format!("{} of {}", c.n, c.d));
@@ -368,7 +387,7 @@ fn home_read(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insigh
                 if j > 0 {
                     p.t(if j + 1 == top.len() { " and " } else { ", " });
                 }
-                p.logo(&d.domain, site_icon(s, &d.domain));
+                p.link(&d.domain, &format!("https://{}", d.domain), t.foreground);
             }
             p.t(".");
         }
@@ -389,13 +408,8 @@ fn home_read(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insigh
     }
     if let Some(i) = i {
         let mut p = Para::new(t);
-        let google = crate::brands::brand("google").1;
-        let g_icon = match google {
-            crate::brands::Mark::Icon(ic) => Some(rune::InlineIcon::glyph(ic).size(15.0).gap(5.0).color(crate::theme::hex("#4285F4"))),
-            _ => None,
-        };
         if let Some((v, d)) = home_metric(&i.search, "Impressions") {
-            p.t("In ").logo("Google", g_icon).t(&format!(", {brand} was seen ")).code(&crate::insights::int(v)).t(" times");
+            p.t("In ").code("Google").t(&format!(", {brand} was seen ")).code(&crate::insights::int(v)).t(" times");
             if let Some((c, cd)) = home_metric(&i.search, "Clicks") {
                 p.t(" and clicked ").code(&crate::insights::int(c)).t(" times");
                 if let Some(cd) = cd {
@@ -413,10 +427,10 @@ fn home_read(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::Insigh
     out
 }
 
-/// A section of the brief, as the read above it: a serif heading with an optional link on
+/// A section of the brief, as the read above it: an Inter heading with an optional link on
 /// the right, then (added by the caller) its paragraph and its visual.
 fn home_card(t: &Theme, key: &str, title: &str, link: Option<(&'static str, fn(&mut App))>) -> El {
-    let mut head = row().w_full().gap(10.0).center_y().child(label(title.to_string(), TextStyle::new(22.0, 500.0).lh(30.0).family(SERIF), t.foreground).role("heading").grow(1.0).min_w(0.0));
+    let mut head = row().w_full().gap(10.0).center_y().child(label(title.to_string(), TextStyle::new(21.0, 600.0).lh(28.0).tracking(-0.3), t.foreground).role("heading").grow(1.0).min_w(0.0));
     if let Some((text, go)) = link {
         head = head.child(
             row()
@@ -622,7 +636,9 @@ fn home_names(s: &App, t: &Theme, brand: &str) -> El {
     if brands.is_empty() {
         c
     } else {
-        c.child(home_visual(t, "home-names-list").child(label("Share of answers that name each brand", type_::XS_MEDIUM, t.muted_foreground)).child(list))
+        c.child(col().key("home-names-list").w_full().mt(6.0).gap(14.0)
+            .child(label("Share of answers that name each brand", type_::XS_MEDIUM, t.muted_foreground))
+            .child(list))
     }
 }
 
@@ -883,15 +899,15 @@ fn home_attention(s: &App, t: &Theme, brand: &str, i: Option<&crate::insights::I
     c
 }
 
-/// The brief's prose: sans body at `size`, serif headings a clear step above it.
+/// The brief's prose: Inter body at `size`, headings a clear step above it.
 fn home_prose(t: &Theme, k: &Kit, size: f32, line: f32) -> MarkdownStyle {
     MarkdownStyle::from_kit(k)
         .text(t.foreground)
         .body_font(TextStyle::new(size, 400.0).lh(line))
         .strong_weight(600.0)
-        .heading_font(1, TextStyle::new(28.0, 500.0).lh(36.0).family(SERIF))
-        .heading_font(2, TextStyle::new(25.0, 500.0).lh(34.0).family(SERIF))
-        .heading_font(3, TextStyle::new(19.0, 500.0).lh(28.0).family(SERIF))
+        .heading_font(1, TextStyle::new(26.0, 600.0).lh(34.0).tracking(-0.4))
+        .heading_font(2, TextStyle::new(21.0, 600.0).lh(28.0).tracking(-0.3))
+        .heading_font(3, TextStyle::new(17.0, 600.0).lh(26.0))
 }
 
 /// What waits in the Inbox, low in the report column: each decision opens there to be

@@ -1,8 +1,8 @@
 # Jev Judgment Assay (research, not production)
 
 Evaluates whether TypeSafe AI's Jev can serve as OpenRecord's narrow
-probabilistic judgment layer. Read `PROTOCOL.md` first — it is
-preregistered and frozen.
+probabilistic judgment layer. Read the frozen, preregistered protocol first.
+[Assay protocol v1](jev-assay-protocol-v1.md)
 
 ## Status
 
@@ -20,8 +20,6 @@ Live execution requires ALL of: `TYPESAFE_API_KEY`, `OPENRECORD_LIVE_JEV=1`,
 
 ```text
 research/jev-assay/
-  README.md            this file
-  PROTOCOL.md          preregistered gates, frozen question-set/policy
   datasets/
     generate.py            deterministic synthetic corpus generator
     task_a_synthetic.jsonl 240 constructed cases (60/label)

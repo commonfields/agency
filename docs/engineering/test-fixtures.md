@@ -1,6 +1,6 @@
 # Test fixtures — provenance and limits
 
-All files in this directory are **synthetic shapes for parser tests**.
+The files in [`tests/fixtures/`](../../tests/fixtures/) are **synthetic shapes for parser tests**.
 None is a genuine authorized Google export, and none has been near a real
 Search Console property.
 
@@ -20,6 +20,6 @@ Search Console property.
   `generateContent` response shapes exercising the grounded adapter
   (chunks, spans, empty metadata). Not real API responses.
 
-Rules for contributors: never commit a real export, key, or property name
-here. If a genuine authorized AI-report sample becomes available, validate
+Keep real exports, keys, and property names out of the fixture directory.
+If a genuine authorized AI-report sample becomes available, validate
 `parse_ai_csv` against it and remove the UNVERIFIED marking with evidence.

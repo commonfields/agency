@@ -43,7 +43,7 @@ Method: real headless Chromium (Helium), driven with Playwright `fill`, role/lab
 | Loading and recoverable error | Holding a real profile response exposed the loading skeleton; release of the response restored the workspace. Explicit browser-network HTTP 503 fault injection showed the readable error and Try again recovered after removing the injected fault. This is error-state testing, not provider evidence. |
 | Cross-account | A second account signed up through the UI; navigating directly to the first account's Growth workspace showed an error without its initiative/evidence. |
 
-Selected actual rendered captures are committed under [`docs/validation/combined-release-v1/`](docs/validation/combined-release-v1/): empty state, evaluation reasons, published/revoked state, mobile stage strip, anonymous revoked view, loading, retryable error, and cross-account denial. Browser storage-state files and session cookies are not committed.
+Selected actual rendered captures are committed under [`docs/validation/combined-release-v1/`](combined-release-v1/): empty state, evaluation reasons, published/revoked state, mobile stage strip, anonymous revoked view, loading, retryable error, and cross-account denial. Browser storage-state files and session cookies are not committed.
 
 ## Deployment, security and recovery
 

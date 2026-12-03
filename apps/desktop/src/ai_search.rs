@@ -14,6 +14,7 @@ use crate::api::{ApiResult, Client, enc};
 pub struct AiSearch {
     pub brand: String,
     pub competitors: Vec<String>,
+    pub competitor_domains: BTreeMap<String, String>,
     /// Competitors the answers put forward that the business had not named.
     pub competitors_found: Vec<Found>,
     pub engines: Vec<SearchEngine>,
@@ -21,6 +22,20 @@ pub struct AiSearch {
     pub days: u32,
     pub report: Option<Report>,
     pub method: String,
+}
+
+impl AiSearch {
+    pub fn competitor_domain(&self, name: &str) -> Option<&str> {
+        self.competitor_domains.iter()
+            .find(|(brand, _)| brand.eq_ignore_ascii_case(name))
+            .map(|(_, domain)| domain.as_str())
+            .or_else(|| self.competitors_found.iter()
+                .find(|c| c.name.eq_ignore_ascii_case(name))
+                .and_then(|c| c.domain.as_deref()))
+            .or_else(|| self.report.as_ref()?.citations.top_domains.iter()
+                .find(|d| d.competitor.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)))
+                .map(|d| d.domain.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
@@ -209,7 +224,7 @@ mod tests {
     #[test]
     fn reads_the_page_and_an_empty_one() {
         let page: AiSearch = serde_json::from_value(serde_json::json!({
-            "brand": "Mercury", "competitors": ["Brex"], "competitorsFound": [{ "name": "Rho", "answers": 8, "domain": "rho.co" }], "days": 28,
+            "brand": "Mercury", "competitors": ["Brex"], "competitorDomains": { "Brex": "brex.com" }, "competitorsFound": [{ "name": "Rho", "answers": 8, "domain": "rho.co" }], "days": 28,
             "engines": [{ "id": "6f1c2a40-5e0b-4c8e-9a51-0b7e1a6c0001", "label": "Codex (gpt-5.5)", "model": "gpt-5.5", "driver": "codex" }],
             "tracking": { "enabled": true, "running": false, "lastRunAt": null, "prompts": ["What is the best bank?"], "promptsFrom": "question set", "dailyLimit": 120 },
             "report": { "answers": 2, "headline": { "visibilityScore": 45, "mentioned": { "n": 1, "d": 2, "share": 50.0 }, "averagePosition": 2.0, "answersCitingOwnSite": { "n": 0, "d": 2, "share": 0.0 }, "negativeMentions": 0 },
@@ -222,11 +237,15 @@ mod tests {
         }))
         .expect("page");
         assert_eq!(page.competitors_found[0].domain.as_deref(), Some("rho.co"));
+        assert_eq!(page.competitor_domain("BREX"), Some("brex.com"));
+        assert_eq!(page.competitor_domain("Rho"), Some("rho.co"));
+        assert_eq!(page.competitor_domain("NerdWallet"), None);
         let r = page.report.expect("report");
         assert_eq!(r.headline.visibility_score, Some(45.0));
         assert_eq!(r.per_question[0].competitors.get("Brex"), Some(&2));
         assert_eq!(source_kind(&r.citations.top_domains[0].source_type), "Review site");
         let empty: AiSearch = serde_json::from_value(serde_json::json!({ "brand": "X", "tracking": { "enabled": false }, "report": null })).expect("empty");
         assert!(empty.report.is_none() && !empty.tracking.enabled);
+        assert!(empty.competitor_domains.is_empty());
     }
 }
