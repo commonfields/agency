@@ -69,6 +69,19 @@ pub fn follow_drawn(rt: &rune::Runtime<App>) {
         static COVERED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
     let s = &rt.state;
+    if let Some((r, _)) = rt.presented("ugc-video") {
+        if let Some(url) = s.ugc_catalog.selected.as_ref().and_then(|p| p.video_url.as_deref()) {
+            if s.native_view_clear() && r[1] >= 48.0 && !s.side_shown() {
+                crate::native_preview::preview_keep(&[]);
+                crate::native_preview::conceal(false);
+                crate::native_preview::show_video(url, r);
+                crate::native_preview::place(r);
+                crate::native_preview::preview_pass_through(true);
+            } else { crate::native_preview::clear(); }
+            return;
+        }
+    }
+
     if !s.page_shot_moving() { COVERED.with(|c| c.set(0)); }
     match rt.presented("artifact-html") {
         // While its picture moves in its place the page stays where it was, hidden (`page_shot`).

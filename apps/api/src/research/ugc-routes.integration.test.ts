@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto"
-import { HttpApp } from "@effect/platform"
+import { HttpApp, HttpRouter } from "@effect/platform"
 import { PgClient } from "@effect/sql-pg"
 import { AuthRepositoryLive, BusinessRepositoryLive } from "@openrecord/db"
 import { Effect, Layer, Redacted } from "effect"
 import pg from "pg"
 import { afterAll, describe, expect, it } from "vitest"
+import type { WithSession } from "../record-routes.js"
 import { requireSession } from "../router.js"
-import { ugcApi } from "./ugc-routes.js"
+import { ugcApi, ugcCatalogApi } from "./ugc-routes.js"
 
 const testDb = process.env["TEST_DATABASE_URL"] ?? ""
 
@@ -14,7 +15,8 @@ describe.skipIf(!testDb)("GET /api/businesses/:id/ugc", () => {
   const db = new pg.Pool({ connectionString: testDb })
   const layer = Layer.mergeAll(AuthRepositoryLive, BusinessRepositoryLive, PgClient.layer({ url: Redacted.make(testDb) }))
     .pipe(Layer.provide(PgClient.layer({ url: Redacted.make(testDb) })))
-  const web = HttpApp.toWebHandlerLayer(ugcApi(run => Effect.flatMap(requireSession, ({ session }) => run(session))), layer)
+  const withSession: WithSession = run => Effect.flatMap(requireSession, ({ session }) => run(session))
+  const web = HttpApp.toWebHandlerLayer(HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)), layer)
   afterAll(async () => { await web.dispose(); await db.end() })
 
   const scope = async () => {
@@ -43,6 +45,12 @@ describe.skipIf(!testDb)("GET /api/businesses/:id/ugc", () => {
     expect((await call(owner.business, other.token)).status).toBe(404)
     expect((await call("invalid", owner.token)).status).toBe(422)
     expect(await (await call(owner.business, owner.token)).json()).toEqual({ reports: [] })
+
+    for (const path of ["catalog", "brands", "posts/sample"]) {
+      const request = (token?: string) => web.handler(new Request(`http://localhost/api/businesses/${owner.business}/ugc/${path}`, { headers: token ? { cookie: `or_session=${token}` } : {} }))
+      expect((await request()).status).toBe(401)
+      expect((await request(other.token)).status).toBe(404)
+    }
 
     const url = "https://www.tiktok.com/@example/video/1234567890123456789"
     const single = await insert("social.tiktok_post", "OBSERVED", {

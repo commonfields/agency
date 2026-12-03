@@ -13,8 +13,9 @@ use crate::ui::widgets::{
 const RESEARCH_REQUEST: &str = "Compare UGC formats using formats.compare for these public TikTok post links or creator handles:\n\n";
 
 pub fn view(s: &App, t: &Theme) -> El {
+    if let Some(post) = &s.ugc_catalog.selected { return post_detail(s, t, post); }
     let tab = |key: &str, name: &str, saved: bool| {
-        let active = s.ugc_catalog.saved == saved;
+        let active = !s.ugc_catalog.brands_tab && s.ugc_catalog.saved == saved;
         button(
             t,
             key,
@@ -27,6 +28,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         )
         .checked(active)
         .on_press(move |app: &mut App| {
+            app.ugc_catalog.brands_tab = false;
             app.ugc_catalog.saved = saved;
             if saved {
                 app.refresh_ugc();
@@ -42,9 +44,12 @@ pub fn view(s: &App, t: &Theme) -> El {
             row()
                 .gap(6.0)
                 .child(tab("ugc-posts-tab", "Post library", false))
+                .child(button(t, "ugc-brands-tab", "Brands", if s.ugc_catalog.brands_tab { Variant::Outline } else { Variant::Ghost }).on_press(|s: &mut App| { s.ugc_catalog.brands_tab = true; if !matches!(s.ugc_catalog.brands, Load::Ready(_) | Load::Loading) { s.load_ugc_brands(); } }))
                 .child(tab("ugc-saved-tab", "Saved research", true)),
         )
-        .child(if s.ugc_catalog.saved {
+        .child(if s.ugc_catalog.brands_tab {
+            brands_view(s, t)
+        } else if s.ugc_catalog.saved {
             research_view(s, t)
         } else {
             catalog_view(s, t)
@@ -390,6 +395,11 @@ fn catalog_view(s: &App, t: &Theme) -> El {
         .on_edit(|s: &mut App| &mut s.ugc_catalog.input)
         .on_submit(|s: &mut App, _| s.search_ugc_catalog());
     let mut filters = row().w_full().gap(6.0).flex_wrap();
+    if let Some(brand) = &query.brand {
+        filters = filters.child(button(t, "ugc-clear-brand", &format!("{brand} ×"), Variant::Outline).on_press(|s: &mut App| {
+            s.ugc_catalog.query.brand = None; s.search_ugc_catalog();
+        }));
+    }
     for platform in [
         CatalogPlatform::All,
         CatalogPlatform::TikTok,
@@ -555,7 +565,7 @@ fn catalog_card(s: &App, t: &Theme, post: &CatalogPost) -> El {
         .unwrap_or("Open the source post for details.");
     let line: String = line.chars().take(155).collect();
     let slug = post.slug.clone();
-    let url = post.url.clone();
+    let selected = post.clone();
     let tag = [
         post.platform.as_deref(),
         post.hook.as_deref(),
@@ -576,8 +586,8 @@ fn catalog_card(s: &App, t: &Theme, post: &CatalogPost) -> El {
         metrics.push(crate::format::date(date));
     }
     let mut actions = row().gap(4.0).flex_wrap()
-        .child(button(t, &format!("ugc-open-{slug}"), "Source details", Variant::Outline)
-            .on_press_tx(move |s: &mut App, tx| s.open_source(&url, tx)))
+        .child(button(t, &format!("ugc-open-{slug}"), "Post details", Variant::Outline)
+            .on_press(move |s: &mut App| s.open_ugc_post(selected.clone())))
         .child(button(t, &format!("ugc-ask-{slug}"), "Ask agent", Variant::Ghost)
             .on_press(move |s: &mut App| {
                 s.ask_agent(&format!("Read UGC Formats post {slug} with ugc.catalog_post. Explain the opening hook, give two original ways to adapt it for this business, and cite the source."));
@@ -624,13 +634,13 @@ fn catalog_card(s: &App, t: &Theme, post: &CatalogPost) -> El {
             .wrap(),
         );
     }
-    let playback = post.video_url.clone().unwrap_or_else(|| post.url.clone());
+    let selected = post.clone();
     preview = preview
         .role("button")
         .label("Play post")
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
-        .on_press_tx(move |s: &mut App, tx| s.open_source(&playback, tx))
+        .on_press(move |s: &mut App| s.open_ugc_post(selected.clone()))
         .child(
             row().w_full().grow(1.0).items_end().padding(8.0).child(
                 label(
@@ -657,4 +667,95 @@ fn catalog_card(s: &App, t: &Theme, post: &CatalogPost) -> El {
         .child(label(metrics.join(" · "), type_::XS, t.muted_foreground).wrap())
         .child(label(tag, type_::XS, t.muted_foreground).wrap())
         .child(actions)
+}
+
+fn info_panel(t: &Theme, title: &str, body: &str) -> El {
+    col().w_full().gap(8.0).padding(16.0).radius(10.0).fill(t.accent)
+        .child(label(title, type_::SM_MEDIUM, t.foreground))
+        .child(label(body, type_::SM, t.muted_foreground).wrap())
+}
+
+fn post_detail(s: &App, t: &Theme, post: &CatalogPost) -> El {
+    let slug = post.slug.clone();
+    let original = post.source_url.clone().unwrap_or_else(|| post.url.clone());
+    let header = row().w_full().gap(12.0).center_y().flex_wrap()
+        .child(button(t, "ugc-detail-back", "← Back to library", Variant::Outline).on_press(App::close_ugc_post))
+        .child(label(post.brand.as_deref().unwrap_or("Creator post"), type_::SM_MEDIUM, t.foreground))
+        .child(button(t, "ugc-detail-ask", "Ask agent to adapt this", Variant::Primary).on_press(move |s: &mut App| {
+            s.ask_agent(&format!("Read UGC Formats post {slug} using ugc.catalog_post, including its transcript, caption and performance. Draft an original creator brief for this business with source attribution, shot list, hook and a measurable test. Separate inspiration from evidence of sales."));
+        }))
+        .child(button(t, "ugc-detail-original", "Open original", Variant::Ghost).on_press_tx(move |s: &mut App, tx| s.open_source(&original, tx)));
+    let mut player = col().w(270.0).h(480.0).radius(10.0);
+    if post.video_url.is_some() {
+        player = player.key("ugc-video").label("UGC video player");
+    } else if let Some(pixels) = s.ugc_catalog.covers.get(&post.slug).and_then(|x| x.as_ref()).and_then(|x| x.pixels()) {
+        player = player.pixels_fit(pixels, rune::SurfaceFit::Fill);
+    } else { player = player.fill(t.accent).child(label("Video not supplied for this post", type_::SM, t.muted_foreground).wrap()); }
+    let metric = |v: Option<f64>| v.map(|n| format!("{n:.0}")).unwrap_or_else(|| "Unavailable".into());
+    let performance = format!("{} views   ·   {} likes   ·   {} comments\n{} saves   ·   {} shares", metric(post.views), metric(post.likes), metric(post.comments), metric(post.saves), metric(post.shares));
+    let creator = format!("@{} · {}\n{} followers · {}\nPosted {}", post.creator.as_deref().unwrap_or("Unknown"), post.platform.as_deref().unwrap_or("Unknown platform"), metric(post.followers), post.region.as_deref().unwrap_or("Region unavailable"), post.published_at.as_deref().unwrap_or("Date unavailable"));
+    let mut transcript = post.opening_line.clone().unwrap_or_else(|| "Opening hook unavailable".into());
+    if post.transcript.is_empty() {
+        transcript.push_str("\n\nNo speech transcript supplied. The hook may be on-screen text or taken from the caption.");
+    } else {
+        transcript.push_str("\n\n");
+        transcript.push_str(&post.transcript.iter().map(|line| format!("{:02}:{:02}  {}", line.t as u64 / 60, line.t as u64 % 60, line.text)).collect::<Vec<_>>().join("\n"));
+    }
+    let mut detail = col().grow(1.0).min_w(280.0).gap(12.0)
+        .child(label([post.hook.as_deref(), post.style.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · "), type_::SM, t.muted_foreground))
+        .child(info_panel(t, "Performance", &performance))
+        .child(row().w_full().gap(12.0).items_start()
+            .child(col().grow(1.0).min_w(180.0).max_h(280.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(info_panel(t, "Hook & transcript", &transcript)))
+            .child(col().grow(1.0).min_w(180.0).gap(12.0)
+                .child(info_panel(t, "Caption", post.caption.as_deref().unwrap_or("Caption not supplied")))
+                .child(info_panel(t, "Creator", &creator))));
+    match &s.ugc_catalog.detail {
+        Load::Loading => detail = detail.child(label("Loading full post details…", type_::SM, t.muted_foreground)),
+        Load::Failed(_) => { let post = post.clone(); detail = detail.child(button(t, "ugc-detail-retry", "Retry post details", Variant::Outline).on_press(move |s: &mut App| s.open_ugc_post(post.clone()))); }
+        _ => {}
+    }
+    let mut page = col().w_full().gap(20.0).child(header)
+        .child(row().w_full().gap(24.0).items_start().flex_wrap().child(player).child(detail))
+        .child(label("Source: UGC Formats · Provider-reported metrics; views and engagement do not establish sales or ROI.", type_::XS, t.muted_foreground).wrap());
+    if let Load::Ready(data) = &s.ugc_catalog.detail {
+        if !data.related.is_empty() {
+            let mut related = row().gap(12.0).flex_wrap();
+            for post in data.related.iter().take(6) { related = related.child(catalog_card(s, t, post)); }
+            page = page.child(label("More with this hook", type_::SM_MEDIUM, t.foreground)).child(related);
+        }
+    }
+    page
+}
+
+fn brands_view(s: &App, t: &Theme) -> El {
+    let input = field_input(&s.ugc_catalog.input, type_::SM, t).key("ugc-brand-search").w_full()
+        .placeholder("Search brands or industries", t.muted_foreground).label("Search UGC brands")
+        .on_edit(|s: &mut App| &mut s.ugc_catalog.input).on_submit(|s: &mut App, _| s.load_ugc_brands());
+    let mut page = col().w_full().gap(16.0).child(page_header(t, "Brands", "Find brand examples and compare the formats used in their creator posts.")).child(row().w_full().gap(8.0).child(input).child(button(t, "ugc-brand-search-submit", "Search", Variant::Primary).on_press(App::load_ugc_brands)));
+    match &s.ugc_catalog.brands {
+        Load::Ready(data) => {
+            page = page.child(label(format!("{} brands · UGC Formats catalog aggregates", data.count), type_::SM, t.muted_foreground));
+            let mut cards = row().w_full().gap(12.0).flex_wrap();
+            if data.brands.len() < data.count { page = page.child(label(format!("Showing {} accessible brands. Search by name to find more; the provider limits public results.", data.brands.len()), type_::SM, t.muted_foreground).wrap()); }
+            for brand in &data.brands {
+                let name = brand.name.clone(); let ask = name.clone();
+                let num = |v: Option<f64>| v.map(|n| format!("{n:.0}")).unwrap_or_else(|| "—".into());
+                cards = cards.child(col().key(format!("ugc-brand-{}", brand.slug)).w(280.0).padding(16.0).gap(10.0).radius(10.0).fill(t.accent)
+                    .child(label(&brand.name, type_::SM_MEDIUM, t.foreground).wrap())
+                    .child(label(format!("{} · {}", brand.category.as_deref().unwrap_or(""), brand.kind.as_deref().unwrap_or("")), type_::XS, t.muted_foreground))
+                    .child(label(brand.about.as_deref().unwrap_or(""), type_::SM, t.muted_foreground).wrap())
+                    .child(label(format!("{} views · {} posts\n{} median views · {} creators", num(brand.views), num(brand.posts), num(brand.median_views), num(brand.creators)), type_::SM, t.foreground).wrap())
+                    .child(label(format!("Data as of {}", brand.data_as_of.as_deref().unwrap_or("unspecified")), type_::XS, t.muted_foreground))
+                    .child(row().gap(6.0).child(button(t, &format!("ugc-brand-posts-{}", brand.slug), "View posts", Variant::Outline).on_press(move |s: &mut App| {
+                        s.ugc_catalog.query = crate::ugc::CatalogQuery { brand: Some(name.clone()), ..Default::default() };
+                        s.ugc_catalog.input.text.clear(); s.ugc_catalog.previous.clear(); s.ugc_catalog.saved = false; s.ugc_catalog.brands_tab = false; s.load_ugc_catalog();
+                    })).child(button(t, &format!("ugc-brand-ask-{}", brand.slug), "Ask agent", Variant::Ghost).on_press(move |s: &mut App| {
+                        s.ask_agent(&format!("Use ugc.catalog_brands with q {ask:?}, then ugc.catalog_search with category {ask:?}. Compare its hooks, styles and performance, cite sources and propose an original UGC test for this business."));
+                    }))));
+            }
+            page.child(cards)
+        }
+        Load::Failed(_) => page.child(failure(t, "ugc-brands-failed", "The brand directory is unavailable.", App::load_ugc_brands)),
+        _ => page.child(skeleton(t, 3)),
+    }
 }

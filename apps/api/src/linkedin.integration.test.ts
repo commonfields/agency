@@ -1,9 +1,13 @@
+import type { CampaignBrief } from "@openrecord/contracts"
+import { campaignResults, proposeCampaignReview } from "./campaign-results.js"
+import { prepareCampaignDistribution, readCampaignDistribution } from "./campaign-distribution.js"
+import { readCampaignRuns } from "./campaign-engine.js"
 // LinkedIn posts as account actions, against a scripted LinkedIn: prepared
 // without posting, published once on approval and read back, never posted
 // twice after an interruption, failed when LinkedIn holds other text, read
 // back with page statistics, undone by deleting, and scoped to the account.
 // Passing here is a stand-in result, never a live platform result.
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { HttpApp, HttpRouter } from "@effect/platform"
 import { Effect, Either, Exit, Layer, Redacted, Scope } from "effect"
@@ -167,6 +171,80 @@ suite("LinkedIn posts (scripted LinkedIn)", () => {
     await run(executeAgentWorkWith((await run(claimAgentWorkById(job)))!, () => carryOutAction(a.accountId, a.business, againId)))
     expect((await pool.query("SELECT status, failure FROM account_actions WHERE id=$1", [againId])).rows[0]).toEqual({ status: "FAILED", failure: "OutcomeUnknown" })
     expect(writes.length).toBe(sent)
+    // Campaign-bound distribution: a verified landing receipt, exact copy, approval and outcome reads.
+    const makeDistribution = async () => {
+      const campaignId = randomUUID(), runId = randomUUID(), websiteTaskId = randomUUID(), taskId = randomUUID()
+      const brief: CampaignBrief = { title: "TEST launch", goal: "More demos", audience: "Teams", offer: "Demo", message: "Clear setup", hypothesis: "Useful proof", metric: "Demo requests", baseline: "Unknown", target: "10 demos", owner: "Marketing", launchDate: "2026-11-01", reviewDate: "2026-12-15", status: "DRAFT", decision: "UNDECIDED", result: "", learning: "", nextMove: "", tasks: [
+        { id: websiteTaskId, title: "Landing page", channel: "WEBSITE", owner: "Marketing", due: "2026-12-10", status: "TODO", note: "Landing copy" },
+        { id: taskId, title: "LinkedIn post", channel: "SOCIAL", owner: "Marketing", due: "2026-12-10", status: "TODO", note: "Post copy" },
+      ] }
+      await pool.query("INSERT INTO marketing_campaigns(id,business_id,created_by_user_id,brief) VALUES($1,$2,$3,$4)", [campaignId,a.business,a.userId,brief])
+      await pool.query("INSERT INTO marketing_campaign_revisions(campaign_id,revision,actor_user_id,brief) VALUES($1,1,$2,$3)", [campaignId,a.userId,brief])
+      await pool.query("INSERT INTO marketing_campaign_runs(id,business_id,campaign_id,campaign_revision,created_by_user_id,snapshot) VALUES($1,$2,$3,1,$4,$5)", [runId,a.business,campaignId,a.userId,brief])
+      const artifact = async (content: string, task = taskId) => {
+        const artifactId = randomUUID(), bindingId = randomUUID(), digest = createHash("sha256").update(content).digest("hex")
+        await pool.query("INSERT INTO agent_artifacts(id,account_id,business_id,kind,format,title,created_by_user_id) VALUES($1,$2,$3,$4,'MARKDOWN','TEST copy',$5)", [artifactId,a.accountId,a.business,task===taskId ? "SOCIAL_POST" : "LANDING_PAGE",a.userId])
+        await pool.query("INSERT INTO agent_artifact_versions(artifact_id,version,title,content,content_digest,source,created_by_user_id) VALUES($1,1,'TEST',$2,$3,'ASSISTANT',$4)", [artifactId,content,digest,a.userId])
+        await pool.query("INSERT INTO campaign_artifact_bindings(id,business_id,campaign_id,campaign_revision,task_id,artifact_id,artifact_version,content_digest,created_by_user_id) VALUES($1,$2,$3,1,$4,$5,1,$6,$7)", [bindingId,a.business,campaignId,task,artifactId,digest,a.userId])
+        return { artifactId, bindingId }
+      }
+      const landing = await artifact("TEST landing",websiteTaskId), post = await artifact("TEST post without a tracked link")
+      const publication = randomUUID(), ticket = createHash("sha256").update(randomUUID()).digest("hex")
+      await pool.query("INSERT INTO campaign_publications(id,business_id,binding_id,page_token,destination,cta_label,privacy_notice,prepared_by_user_id) VALUES($1,$2,$3,$4,$5,'Demo','TEST notice',$6)", [publication,a.business,landing.bindingId,randomUUID().replaceAll("-","")+"abcdefghijk",`https://example.test/launch/${campaignId}`,a.userId])
+      const input = { runId, taskId, websiteTaskId, bindingId: post.bindingId, author: PAGE, rationale: "Test campaign distribution" }
+      const prepare = (value = input) => run(prepareCampaignDistribution(ctx, value))
+      expect(await run(Effect.either(prepareCampaignDistribution(ctx,input)))).toMatchObject({ _tag: "Left", left: { reason: "LandingPageNotObserved" } })
+      await pool.query("INSERT INTO campaign_form_tickets(token_digest,publication_id,purpose) VALUES($1,$2,'TEST')", [ticket,publication])
+      await pool.query("INSERT INTO campaign_inquiries(publication_id,ticket_digest,purpose) VALUES($1,$2,'TEST')", [publication,ticket])
+      await pool.query("UPDATE campaign_publications SET status='PUBLISHED',decided_by_user_id=$2,decided_at=now(),published_at=now() WHERE id=$1", [publication,a.userId])
+      const tracking = await prepare()
+      expect(tracking.data).toMatchObject({ status: "NEEDS_TRACKING_LINK" })
+      const text = `TEST campaign post\n${tracking.data.trackedUrl}`
+      const pinned = await artifact(text)
+      return { campaignId, runId, taskId, pinned, input: { ...input, bindingId: pinned.bindingId } }
+    }
+    const distribution = await makeDistribution(), countBefore = writes.length
+    const preparedDistribution = await Promise.all([0,1].map(() => run(prepareCampaignDistribution(ctx,distribution.input))))
+    const actionId = preparedDistribution[0]!.data.accountActionId!
+    expect(preparedDistribution[1]!.data.accountActionId).toBe(actionId)
+    expect(writes).toHaveLength(countBefore)
+    expect(await run(Effect.either(prepareCampaignDistribution({ accountId: other.accountId, userId: other.userId, businessId: other.business },distribution.input)))).toMatchObject({ _tag: "Left" })
+    expect((await call(other,"POST",`/api/businesses/${a.business}/account-actions/${actionId}/approve`)).status).toBe(404)
+    await run(approveAction({accountId:a.accountId,userId:a.userId},a.business,actionId))
+    await run(carryOutAction(a.accountId,a.business,actionId))
+    expect(writes).toHaveLength(countBefore+1)
+    await run(carryOutAction(a.accountId,a.business,actionId))
+    expect((await run(prepareCampaignDistribution(ctx,distribution.input))).data.accountActionId).toBe(actionId)
+    expect(writes).toHaveLength(countBefore+1)
+    const observed = await run(readCampaignDistribution(ctx,distribution.campaignId))
+    expect(observed.deliveries[0]).toMatchObject({ accountActionId: actionId, status: "DONE", metrics: { results: { impressions: 1200 } } })
+    expect(observed.deliveries[0]!.trackedUrl).toContain(`utm_content=${distribution.taskId}`)
+    expect((await run(readCampaignRuns(ctx,distribution.campaignId))).data.runs[0]!.tasks.find(t=>t.taskId===distribution.taskId)).toMatchObject({ state:"DELIVERY_OBSERVED",accountActionId:actionId })
+    await expect(pool.query("UPDATE account_actions SET after_values='{}' WHERE id=$1",[actionId])).rejects.toMatchObject({ code:"23514" })
+
+    const reviewEvidence = await run(campaignResults(ctx,distribution.campaignId))
+    expect(reviewEvidence.distribution).toEqual([expect.objectContaining({ state:"DELIVERY_OBSERVED", accountActionId:actionId, trackedUrl:expect.stringContaining("utm_content=") })])
+    expect(reviewEvidence.sufficiency.sufficient).toBe(false)
+    const review = { campaignId:distribution.campaignId, verdict:"KEEP", summary:"Not enough measured traffic yet", nextExperiment:{ hypothesis:"Test a different hook",change:"Change the opening line" } }
+    expect(await run(Effect.either(proposeCampaignReview(ctx,review)))).toMatchObject({ _tag:"Left",left:{ reason:"EvidenceInsufficient" } })
+    const proposedReview = await run(proposeCampaignReview(ctx,{ ...review,verdict:"INCONCLUSIVE" }))
+    expect(proposedReview.reviewId).toBeTruthy()
+
+    const stale = await makeDistribution()
+    const pending = (await run(prepareCampaignDistribution(ctx,stale.input))).data.accountActionId!
+    // Archive after preparation: both direct approval and scheduled execution fail closed.
+    await pool.query("UPDATE agent_artifacts SET archived_at=now() WHERE id=$1",[stale.pinned.artifactId])
+    expect((await call(a,"POST",`/api/businesses/${a.business}/account-actions/${pending}/approve`)).status).toBe(409)
+    const scheduledCase = await makeDistribution()
+    const scheduledInput = {...scheduledCase.input,scheduleAt:new Date(Date.now()+3600000).toISOString()}
+    const scheduledId = (await run(prepareCampaignDistribution(ctx,scheduledInput))).data.accountActionId!
+    await run(approveAction({accountId:a.accountId,userId:a.userId},a.business,scheduledId))
+    await pool.query("UPDATE agent_artifacts SET archived_at=now() WHERE id=$1",[scheduledCase.pinned.artifactId])
+    await pool.query("UPDATE account_actions SET scheduled_for=now()-interval '1 minute' WHERE id=$1",[scheduledId])
+    const sentBeforeStale = writes.length
+    expect(await run(carryOutAction(a.accountId,a.business,scheduledId))).toMatchObject({ status:"FAILED",failure:"CampaignDistributionStale" })
+    expect(writes).toHaveLength(sentBeforeStale)
+
   })
   it("signs in, checks the granted scopes, lists pages and profile, and binds one", async () => {
     let grant = "openid,profile,w_member_social,w_organization_social,r_organization_social,rw_organization_admin"

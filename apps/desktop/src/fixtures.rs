@@ -889,6 +889,8 @@ pub fn ugc_catalog(s: &mut App) {
             { "slug": "example-trail", "title": "How I organize a weekend pack", "brand": "Acme Outdoors",
               "platform": "TikTok", "hook": "Tutorial", "style": "Talking head", "views": 140000,
               "publishedAt": "2026-12-01", "openingLine": "Packing for two days does not need two bags.",
+              "followers": 12000, "caption": "Two days, one pack. Here is what earns its place.", "region": "US", "likes": 4200, "comments": 86, "saves": 910, "shares": 340,
+              "transcript": [{"t":0,"text":"Packing for two days does not need two bags."},{"t":3,"text":"Start with what you will actually use."}],
               "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
               "coverUrl": "https://ugcformatsmedia.com/covers/example.jpg", "videoUrl": "https://ugcformatsmedia.com/videos/example.mp4",
               "url": "https://www.ugcformats.com/formats/example-trail" },
@@ -897,6 +899,24 @@ pub fn ugc_catalog(s: &mut App) {
               "url": "https://www.ugcformats.com/formats/example-pack" }
         ]
     })).expect("UGC catalog scene"));
+}
+
+pub fn ugc_detail(s: &mut App) {
+    ugc_catalog(s);
+    if let Load::Ready(page) = &s.ugc_catalog.page {
+        s.ugc_catalog.selected = page.posts.first().cloned();
+        if let Some(post) = &s.ugc_catalog.selected {
+            s.ugc_catalog.detail = Load::Ready(crate::ugc::PostDetail { post: post.clone(), related: page.posts.iter().skip(1).cloned().collect() });
+        }
+    }
+}
+pub fn ugc_brands(s: &mut App) {
+    ugc_catalog(s);
+    s.ugc_catalog.brands_tab = true;
+    s.ugc_catalog.brands = Load::Ready(serde_json::from_value(json!({"count": 1, "brands": [{
+        "slug": "acme-outdoors", "name": "Acme Outdoors", "category": "Outdoors", "industry": "Travel", "kind": "Product",
+        "about": "Equipment for lighter weekends outside.", "creators": 12, "medianViews": 32000, "posts": 18, "views": 640000, "dataAsOf": "2026-12-01"
+    }]})).expect("UGC brands scene"));
 }
 
 pub fn ugc(s: &mut App) {
@@ -1092,7 +1112,9 @@ pub fn campaign_open(s: &mut App) {
     }));
     s.campaign_runs = Load::Ready(vec![crate::api::CampaignRun {
         campaign_revision: 4, status: "WAITING_FOR_APPROVAL".into(), stale: false,
-        tasks: vec![crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },
+        tasks: vec![crate::api::CampaignRunTask { title: "LinkedIn launch post".into(), state: "SCHEDULED".into(), next: "Approved; waiting for the scheduled publishing job. Campaign results will distinguish visits from conversions.".into(),
+            task_id: Some("22222222-2222-4222-8222-222222222222".into()), account_action_id: Some("33333333-3333-4333-8333-333333333333".into()), tracked_link: Some("https://northstar.test/pricing-guide?utm_source=linkedin&utm_medium=social&utm_campaign=or-test&utm_content=22222222".into()), ..Default::default() },
+            crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },
             crate::api::CampaignRunTask { title: "Email the trial list".into(), state: "HUMAN_HANDOFF".into(), next: "Give the owner the draft and channel handoff.".into(), ..Default::default() }],
     }]);
 }

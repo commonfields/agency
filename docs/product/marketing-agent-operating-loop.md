@@ -55,7 +55,7 @@ truncated assessment as the complete business portfolio.
 | Measured outcomes | Source-bound immutable readings with metric definition, window, baseline comparability, freshness and explicit attribution limitations. |
 | Review rhythm | Opt-in durable scheduled reviews with budgets, cancellation and duplicate prevention; a review date is not a scheduler. |
 | Quality acceptance | Independent brand, factual-claim, offer and tracking checks tied to the exact deliverable revision, not the drafting agent's own approval. |
-| Delivery breadth | More campaign-bound adapters and receipts. The current campaign playbook links WordPress only; separate supported account actions are not campaign receipts. Email/social delivery remains a handoff. |
+| Delivery breadth | More campaign-bound adapters and receipts. Campaign receipts cover WordPress, GitHub and exact artifact-bound LinkedIn posts. Email and other social platforms remain handoffs. |
 | Coordination | Real scoped member assignments, dependencies and notifications; owner labels do not assign or notify a person. |
 | Compounding learning | Relevant outcome-backed learning demonstrably improves the next decision compared with a generic-agent baseline; returning prior notes is not proof. |
 
@@ -86,3 +86,38 @@ or facts the model can assert into existence.
 Next implementation priority: verified prelaunch tracking and campaign-bound
 outcome evidence, followed by durable review scheduling. Finish the web loop
 before starting Rune desktop development.
+
+## Campaign-bound LinkedIn distribution
+
+LinkedIn now uses `prepare_campaign_distribution`: current run + SOCIAL task +
+exact SOCIAL_POST artifact binding + WEBSITE task with an observed live destination.
+It returns the tracked URL first when missing from the copy; the agent edits and
+rebinds the artifact, then prepares the post. The operator reviews the exact post,
+author and optional schedule through the existing account-action approval card.
+Approval does not come from the agent. Existing durable publishing and read-back
+produce the receipt. Campaign/ artifact changes are checked before approval and
+before claiming a write; the binding and prepared values are immutable.
+
+`read_campaign_distribution` reports saved states and available LinkedIn company
+page statistics. Profiles have no post statistics. `read_campaign_results` reads
+tagged GA4 sessions/key events starting no earlier than the observed distribution.
+A descriptive review needs seven days, 100 tagged sessions and no withheld counts;
+this is an operational review threshold, not statistical significance, qualified
+customers, revenue attribution or causal lift. Unknown measurements remain unknown.
+The native campaign view links to approval, the published post and an agent-led
+results review. Email and other social platforms remain manual handoffs. Scheduled
+campaign review automation and live customer outcomes are not established by this
+implementation. The integration proof uses a disposable database and scripted
+LinkedIn; no real account is posted to by the test.
+
+## Native UGC library
+
+The desktop post library opens an in-page portrait player with provider-reported
+engagement, caption, creator and timed transcript. Related posts use the same hook.
+Brands lists public catalog aggregates and opens exact brand-filtered posts.
+`ugc.catalog_brands`, `ugc.catalog_search` (including `category`) and
+`ugc.catalog_post` expose the same source metadata to the agent through saved
+research observations. Missing transcripts and metrics remain unavailable.
+Public post and brand searches retain the provider's signed-out limit of 24 per search;
+a total count does not imply all results are accessible. Catalog views and
+engagement are inspiration evidence, not customer acquisition or ROI.

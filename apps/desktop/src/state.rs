@@ -1283,8 +1283,12 @@ impl App {
         self.ugc = Load::Idle;
         self.ugc_browse = crate::ugc::Browse::default();
         let generation = self.ugc_catalog.generation.wrapping_add(1);
+        let detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
+        let brands_generation = self.ugc_catalog.brands_generation.wrapping_add(1);
         self.ugc_catalog = crate::ugc::CatalogView::default();
         self.ugc_catalog.generation = generation;
+        self.ugc_catalog.detail_generation = detail_generation;
+        self.ugc_catalog.brands_generation = brands_generation;
 
         self.ai_search_starting = false;
         self.memory = Load::Idle;
@@ -1928,6 +1932,25 @@ impl App {
         a.rechecking = true;
         a.error = None;
         self.net.recheck(business, a.claim.clone(), latest);
+    }
+
+    pub fn open_ugc_post(&mut self, post: crate::ugc::CatalogPost) {
+        let Some(business) = self.active.clone() else { return; };
+        self.ugc_catalog.detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
+        self.ugc_catalog.detail = Load::Loading;
+        self.net.ugc_post(business, self.ugc_catalog.detail_generation, post.slug.clone());
+        self.ugc_catalog.selected = Some(post);
+    }
+    pub fn load_ugc_brands(&mut self) {
+        let Some(business) = self.active.clone() else { return; };
+        self.ugc_catalog.brands = Load::Loading;
+        self.ugc_catalog.brands_generation = self.ugc_catalog.brands_generation.wrapping_add(1);
+        self.net.ugc_brands(business, self.ugc_catalog.brands_generation, self.ugc_catalog.input.text.trim().chars().take(100).collect());
+    }
+    pub fn close_ugc_post(&mut self) {
+        self.ugc_catalog.selected = None;
+        self.ugc_catalog.detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
+        crate::native_preview::clear();
     }
 
     pub fn load_ugc_catalog(&mut self) {
@@ -3496,6 +3519,21 @@ impl App {
                     }
                 }
             },
+            Reply::UgcPost(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.detail_generation => {
+                self.ugc_catalog.detail = to_load(self.failed(result));
+                if let Load::Ready(detail) = &self.ugc_catalog.detail {
+                    self.ugc_catalog.selected = Some(detail.post.clone());
+                    for post in &detail.related {
+                        if let Some(url) = &post.cover_url {
+                            self.net.ugc_cover(b.clone(), self.ugc_catalog.generation, post.slug.clone(), url.clone());
+                        }
+                    }
+                }
+            }
+            Reply::UgcBrands(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.brands_generation => {
+                self.ugc_catalog.brands = to_load(self.failed(result));
+            }
+            Reply::UgcPost(..) | Reply::UgcBrands(..) => {}
             Reply::UgcCatalog(b, generation, result)
                 if here(self, &b) && generation == self.ugc_catalog.generation =>
             {

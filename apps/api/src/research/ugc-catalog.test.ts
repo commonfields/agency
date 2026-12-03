@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { readUgcCatalog } from "./ugc-catalog.js"
+import { readUgcCatalog, readUgcPost, readUgcBrands } from "./ugc-catalog.js"
 import type { ResearchNetService } from "./net.js"
 
 const fixtureNet = (body: unknown, finalUrl?: string) => ({
@@ -30,4 +30,25 @@ describe("UGC Formats catalog", () => {
     expect(await readUgcCatalog(fixtureNet(body, "https://example.org/formats"), {}, 18)).toBeNull()
     expect(await readUgcCatalog(fixtureNet({ count: "unknown" }), {}, 18)).toBeNull()
   })
+  it("preserves real transcript and engagement fields without accepting arbitrary media", async () => {
+    const post = await readUgcPost(fixtureNet({ slug: "sample", durationSec: 7,
+      media: { video: "https://ugcformatsmedia.com/videos/sample.mp4" },
+      source: { caption: "Original caption", region: "US", followers: 99,
+        stats: { likes: 54, comments: 2, shares: 8, saves: 3 }, transcript: [{ t: 0, text: "Opening hook" }] },
+    }), "sample")
+    expect(post).toMatchObject({ durationSec: 7, caption: "Original caption", followers: 99, likes: 54, comments: 2,
+      shares: 8, saves: 3, transcript: [{ t: 0, text: "Opening hook" }] })
+    const net = fixtureNet({})
+    expect(await readUgcPost(net, "../private")).toBeNull()
+    expect(net.api).not.toHaveBeenCalled()
+  })
+  it("reads attributed brand aggregates and supports exact brand filtering", async () => {
+    const net = fixtureNet({ count: 1, brands: [{ slug: "bloom", name: "Bloom", totals: { posts: 14, views: 541000 }, creators: 12, medianViews: 20000, dataAsOf: "2026-12-01" }] })
+    expect(await readUgcBrands(net, { q: "Bloom" })).toMatchObject({ count: 1, brands: [{ name: "Bloom", posts: 14, views: 541000, url: "https://www.ugcformats.com/brands/bloom" }] })
+    expect(net.api).toHaveBeenCalledWith("https://www.ugcformats.com/api/brands?q=Bloom", "json")
+    const catalog = fixtureNet({ count: 0, formats: [] })
+    await readUgcCatalog(catalog, { category: "Bath & Body Works" }, 18)
+    expect(catalog.api).toHaveBeenCalledWith("https://www.ugcformats.com/api/formats?limit=18&category=Bath+%26+Body+Works", "json")
+  })
+
 })

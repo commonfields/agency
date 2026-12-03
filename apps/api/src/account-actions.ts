@@ -1,3 +1,4 @@
+import { campaignDistributionCurrent } from "./campaign-distribution-guard.js"
 // Account actions, server side: one exact change to a business's own Google
 // Business Profile (reply to a review), Google Ads account (pause or enable
 // a campaign, set its daily budget, add a responsive search ad) or LinkedIn
@@ -210,11 +211,11 @@ export const scheduleOf = (raw: string | null | undefined, now = Date.now()) => 
 })
 
 /** Prepares one exact action for a person to approve. Nothing changes on the platform. */
-export const prepareAction = (scope: { accountId: string; userId: string; businessId: string }, input: PrepareInput, actor: "ASSISTANT" | "OPERATOR") => Effect.gen(function*() {
+export const prepareAction = (scope: { accountId: string; userId: string; businessId: string }, input: PrepareInput, actor: "ASSISTANT" | "OPERATOR", requestNamespace?: string) => Effect.gen(function*() {
   const scheduledFor = yield* scheduleOf(input.scheduleAt)
   const plan = input.kind === "REPLY_TO_REVIEW" ? yield* planReply(scope, input) : input.kind === "PUBLISH_POST" ? yield* planPost(scope, input) : yield* planAds(scope, input)
   const key = createHash("sha256").update(JSON.stringify(["account-action-v1", scope.businessId, scope.userId, input.kind, plan.bindingId, plan.target, plan.before, plan.after,
-    ...(scheduledFor ? [scheduledFor.toISOString()] : [])])).digest("hex")
+    ...(scheduledFor ? [scheduledFor.toISOString()] : []), ...(requestNamespace ? [requestNamespace] : [])])).digest("hex")
   const sql = yield* SqlClient.SqlClient
   const rows = yield* sql`INSERT INTO account_actions(business_id, account_id, binding_id, provider, kind, target, before_values, after_values, rationale, status, proposed_by, created_by_user_id, request_key, objective_goal_id, scheduled_for)
     VALUES (${scope.businessId}, ${scope.accountId}, ${plan.bindingId}, ${providerOf(input.kind)}, ${input.kind}, ${JSON.stringify(plan.target)}::jsonb,
@@ -323,6 +324,7 @@ const reasonOf = (e: unknown) => e instanceof AccountActionRefused || (typeof e 
 export const approveAction = (session: Session, businessId: string, id: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   return yield* sql.withTransaction(Effect.gen(function*() {
+    if (!(yield* campaignDistributionCurrent(session.accountId, businessId, id))) return yield* refuse("CampaignDistributionStale")
     const claimed = (yield* sql`UPDATE account_actions
       SET status = CASE WHEN scheduled_for > now() THEN 'SCHEDULED' ELSE 'EXECUTING' END, decided_by_user_id = ${session.userId}, decided_at = now()
       WHERE id = ${id} AND account_id = ${session.accountId} AND business_id = ${businessId} AND status = 'PROPOSED' RETURNING status, scheduled_for`)[0]
@@ -382,7 +384,11 @@ export const carryOutAction = (accountId: string, businessId: string, id: string
       }
       // An earlier attempt sent the ad or the post: never create a second one.
       if (row["write_attempted_at"]) return { failure: "OutcomeUnknown", result: null }
-      yield* sql`UPDATE account_actions SET write_attempted_at = now() WHERE id = ${id} AND status = 'EXECUTING'`
+      yield* sql.withTransaction(Effect.gen(function*() {
+        if (!(yield* campaignDistributionCurrent(accountId, businessId, id))) return yield* refuse("CampaignDistributionStale")
+        const claim = yield* sql`UPDATE account_actions SET write_attempted_at = now() WHERE id = ${id} AND status = 'EXECUTING' AND write_attempted_at IS NULL RETURNING id`
+        if (!claim.length) return yield* refuse("OutcomeUnknown")
+      }))
     } else {
       const now = yield* observe(accountId, businessId, a, bindingId, null)
       // An earlier attempt already made the change: record it, do not write again.

@@ -70,6 +70,8 @@ const META: Readonly<Record<string, Meta>> = {
   read_ad_campaigns: { ns: "media", title: "Read Google Ads campaigns", not: "Not for performance numbers (read_ad_performance).", evidence: ["none"] },
   prepare_account_action: { ns: "media", title: "Prepare an ad, review reply or LinkedIn post for approval", not: "Not for website changes (prepare_wordpress_change, prepare_page_change).", evidence: ["proposal"] },
   read_content_calendar: { ns: "work", title: "Read the content calendar for a week", not: "Not for results of posts (read_linkedin_posts) or campaign plans (read_marketing_campaigns).", evidence: ["none"] },
+  prepare_campaign_distribution: { ns: "work", title: "Prepare tracked campaign LinkedIn distribution for approval", not: "Never publishes or approves; requires an exact artifact and observed campaign landing page.", evidence: ["proposal"] },
+  read_campaign_distribution: { ns: "measurement", title: "Read campaign distribution receipts and LinkedIn statistics", not: "Not causal lift or customer attribution.", evidence: ["observation"] },
   read_linkedin_posts: { ns: "media", title: "Read LinkedIn pages, profiles and post results", not: "Not for other companies' LinkedIn (run_research) or ads (read_ad_performance).", evidence: ["none"] },
   propose_growth_opportunity: { ns: "strategy", title: "Propose a growth opportunity under the goal", not: "Not for a full campaign (record_campaign_draft) or an already rejected idea.", evidence: ["proposal"] },
   draft_source_action: { ns: "research", title: "Draft a source action hypothesis", not: "Not for proposing site changes.", evidence: ["proposal"] },

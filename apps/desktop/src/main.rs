@@ -229,6 +229,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("campaigns", fixtures::campaigns),
     ("ugc", fixtures::ugc),
     ("ugc-catalog", fixtures::ugc_catalog),
+    ("ugc-detail", fixtures::ugc_detail),
+    ("ugc-brands", fixtures::ugc_brands),
     ("campaigns-empty", fixtures::campaigns_empty),
     ("campaign", fixtures::campaign_open),
     ("campaign-brief", fixtures::campaign_brief),
@@ -254,6 +256,10 @@ fn main() {
     // Deterministic renderer probe, before creating an application or reading a session.
     if std::env::args().nth(1).as_deref() == Some("--preview-test-document") {
         println!("{}", native_preview::document("<style>html,body{margin:0;height:100%;background:blue}</style><script>document.body.style.background='red'</script>"));
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--preview-test-video") {
+        if let Some(html) = std::env::args().nth(2).and_then(|url| native_preview::video_document(&url)) { println!("{html}"); } else { std::process::exit(2); }
         return;
     }
     rune::prewarm_gpu();

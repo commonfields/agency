@@ -15,18 +15,29 @@ const LinkInput = Schema.Struct({
   githubOperationId: Schema.optional(Schema.UUID),
 })
 export const CAMPAIGN_RUN_LIMITS = { maxDeliverables: 30, externalCalls: 0, maxRunsReturned: 5 } as const
-export type CampaignDeliveryAdapter = "wordpress" | "github"
+export type CampaignDeliveryAdapter = "wordpress" | "github" | "linkedin"
 export interface CampaignDelivery {
   task_id: string
   adapter: CampaignDeliveryAdapter
   status: string
   live_observed: boolean | null
   wordpress_change_id: string | null
+  account_action_id?: string | null
+  artifact_id?: string | null
+  tracked_url?: string | null
+  live_url?: string | null
   github_operation_id: string | null
 }
 
 /** Collapse adapter-specific states onto the WordPress-shaped run machine. */
-export const deliveryPhase = (d: CampaignDelivery): "PROPOSED" | "PUBLISHING" | "PUBLISHED" | "BLOCKED" => {
+export const deliveryPhase = (d: CampaignDelivery): "PROPOSED" | "PUBLISHING" | "PUBLISHED" | "SCHEDULED" | "BLOCKED" => {
+  if (d.adapter === "linkedin") {
+    if (d.status === "PROPOSED") return "PROPOSED"
+    if (d.status === "SCHEDULED") return "SCHEDULED"
+    if (d.status === "EXECUTING") return "PUBLISHING"
+    if (d.status === "DONE") return "PUBLISHED"
+    return "BLOCKED"
+  }
   if (d.adapter === "wordpress") {
     if (d.status === "PROPOSED") return "PROPOSED"
     if (d.status === "PUBLISHING") return "PUBLISHING"
@@ -49,20 +60,23 @@ export function campaignRunReport(snapshot: CampaignBrief, currentRevision: numb
     const phase = receipt ? deliveryPhase(receipt) : null
     const state = !receipt && !artifacts.has(task.id) ? "NEEDS_ARTIFACT"
       : !receipt ? task.channel === "WEBSITE" ? "DRAFT_READY" : "HUMAN_HANDOFF"
+      : phase === "SCHEDULED" ? "SCHEDULED"
       : phase === "PROPOSED" ? "WAITING_FOR_APPROVAL"
       : phase === "PUBLISHING" ? "VERIFYING"
       : phase === "PUBLISHED" ? receipt.live_observed === true ? "DELIVERY_OBSERVED" : "VERIFYING"
       : "BLOCKED"
     const adapter = receipt?.adapter ?? null
     return { taskId: task.id, title: task.title, channel: task.channel, state,
-      adapter,
+      adapter, web: task.channel === "WEBSITE",
+      accountActionId: receipt?.account_action_id ?? null, artifactId: receipt?.artifact_id ?? null, trackedLink: receipt?.tracked_url ?? null, liveUrl: receipt?.live_url ?? null,
       wordpressChangeId: receipt?.wordpress_change_id ?? null,
       githubOperationId: receipt?.github_operation_id ?? null,
       nextMove: state === "DRAFT_READY" ? "Read connected targets and prepare an exact change for human approval. Draft readiness is not content-quality approval."
         : state === "HUMAN_HANDOFF" ? "No automated delivery adapter in this playbook. Give the owner the draft and channel handoff."
         : state === "NEEDS_ARTIFACT" ? "Create a finished artifact and bind its exact revision to this deliverable; a note is not a draft."
-        : state === "WAITING_FOR_APPROVAL" ? `The operator must review the exact linked ${adapter === "github" ? "repository" : "WordPress"} change.`
-        : state === "VERIFYING" ? `Read the ${adapter === "github" ? "repository" : "WordPress"} adapter result; publication alone does not prove the public page changed.`
+        : state === "SCHEDULED" ? "Already approved; the durable publishing job waits for its scheduled time. Do not prepare or publish again."
+        : state === "WAITING_FOR_APPROVAL" ? `The operator must review the exact linked ${adapter === "github" ? "repository" : adapter === "linkedin" ? "LinkedIn" : "WordPress"} change.`
+        : state === "VERIFYING" ? `Read the ${adapter === "github" ? "repository" : adapter === "linkedin" ? "LinkedIn" : "WordPress"} adapter result; publication alone does not prove the public page changed.`
         : state === "DELIVERY_OBSERVED" ? "The adapter observed this linked change live; campaign impact remains unmeasured."
         : "The linked change failed, was rejected or undone. Investigate; do not replay automatically.",
     }
@@ -70,7 +84,7 @@ export function campaignRunReport(snapshot: CampaignBrief, currentRevision: numb
   const status = stale ? "STALE" : missing.length || !tasks.length || tasks.some(t => ["NEEDS_ARTIFACT", "HUMAN_HANDOFF", "BLOCKED"].includes(t.state)) ? "BLOCKED"
     : tasks.every(t => t.state === "DELIVERY_OBSERVED") ? "DELIVERY_OBSERVED"
     : tasks.some(t => t.state === "WAITING_FOR_APPROVAL") ? "WAITING_FOR_APPROVAL"
-    : tasks.some(t => t.state === "VERIFYING") ? "VERIFYING" : "WAITING_FOR_REVIEW"
+    : tasks.some(t => t.state === "VERIFYING") ? "VERIFYING" : tasks.some(t => t.state === "SCHEDULED") ? "SCHEDULED" : "WAITING_FOR_REVIEW"
   return { status, stale, missing, tasks, limits: CAMPAIGN_RUN_LIMITS,
     note: "Pinned internal preparation playbook v1, inspired by pstack's plan/review/verify discipline; no remote skill loading. No external call, publication or spending is performed by these run tools. Linked-change receipts describe adapter outcomes, not content alignment, whole-campaign completion or causal business impact. Human-attested task completion is not adapter verification. Resume by reading this run and current adapter state; never replay a publication from chat history." }
 }
@@ -91,6 +105,11 @@ const deliveriesForRun = (businessId: string, runId: string) => Effect.gen(funct
     FROM marketing_campaign_github_deliveries d
     JOIN growth_execution_operations o ON o.id=d.github_operation_id AND o.business_id=d.business_id
     WHERE d.business_id=${businessId} AND d.run_id=${runId}`)
+  const social = yield* sql`SELECT d.task_id,a.id,a.status,a.result,b.artifact_id,d.tracked_url,
+    campaign_social_delivery_current(a.id) AS current FROM marketing_campaign_social_deliveries d
+    JOIN account_actions a ON a.id=d.account_action_id AND a.business_id=d.business_id
+    JOIN campaign_artifact_bindings b ON b.id=d.artifact_binding_id
+    WHERE d.business_id=${businessId} AND d.run_id=${runId}`
   return [
     ...wp.map(r => ({
       task_id: String(r["task_id"]),
@@ -108,6 +127,11 @@ const deliveriesForRun = (businessId: string, runId: string) => Effect.gen(funct
       wordpress_change_id: null,
       github_operation_id: String(r["github_operation_id"]),
     })),
+    ...social.map(r => ({ task_id: String(r["task_id"]), adapter: "linkedin" as const,
+      status: ["PROPOSED", "SCHEDULED"].includes(String(r["status"])) && r["current"] !== true ? "STALE" : String(r["status"]),
+      live_observed: r["status"] === "DONE" && Boolean((r["result"] as { verifiedAt?: string } | null)?.verifiedAt),
+      wordpress_change_id: null, github_operation_id: null, account_action_id: String(r["id"]), artifact_id: String(r["artifact_id"]),
+      tracked_url: String(r["tracked_url"]), live_url: (r["result"] as { url?: string } | null)?.url ?? null })),
   ] satisfies CampaignDelivery[]
 })
 
@@ -133,7 +157,7 @@ export const readCampaignRuns = (ctx: CampaignScope, campaignId: string, limit: 
 
 export const campaignRunDeclarations: ReadonlyArray<ToolDeclaration> = [
   { name: "record_campaign_run", description: "Start or resume the pinned, bounded preparation playbook for a saved campaign. Persists its exact revision and returns per-deliverable blockers and next moves. Same campaign revision reuses the run. Does not call providers, approve, spend, publish or mark a task done. Read before preparing any external change; stop on STALE and start a run of the current revision.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
-  { name: "read_campaign_runs", description: "Read durable campaign runs and recompute current status from scoped WordPress and GitHub adapter records. Detects changed campaign revisions, pending approvals, failures and observed live changes. A linked receipt is not proof the entire campaign shipped or caused results.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
+  { name: "read_campaign_runs", description: "Read durable campaign runs and recompute current status from scoped WordPress, GitHub and campaign-bound LinkedIn adapter records. Detects changed campaign revisions, pending approvals, failures and observed live changes. A linked receipt is not proof the entire campaign shipped or caused results.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
   { name: "record_campaign_delivery", description: "Link one prepared website change (WordPress change or GitHub repository operation) still awaiting the operator's decision to a WEBSITE deliverable of a current campaign run, before it is approved. Pass wordpressChangeId or githubOperationId, not both. The server pins exact prepared values, refuses decided changes, changes prepared before the run, objective mismatches and duplicate links. Repeating the same link is safe.", parametersJsonSchema: JSONSchema.make(LinkInput) },
 ]
 

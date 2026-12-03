@@ -46,7 +46,7 @@ export const milestoneMessage = (w: Pick<CampaignWake, "milestone" | "campaign_i
   const ask = w.milestone === "PAGE_LIVE" ? "Say what is live, which deliverables are still the owner's to send or post, and the next step to get the page in front of the audience."
     : w.milestone === "FIRST_INQUIRY" ? "Say how many inquiries are recorded (counts only; contact details are not available to you) and what the owner should do next. One inquiry is not a result."
     : "Read read_campaign_results and review the campaign against its goal, metric and target using stored records only. Say what was delivered, what is recorded, what is unknown, and whether the evidence is enough to judge it. Suggest the verdict (keep, change, stop or inconclusive) and the next experiment; the owner can ask you to propose it for a decision."
-  return `OpenRecord campaign follow-up: campaign "${w.campaign_title}" (${w.campaign_id}): ${what}. Read the campaign and its delivery first. ${ask} Report only; do not prepare, publish or approve anything.`
+  return `OpenRecord campaign follow-up: campaign "${w.campaign_title}" (${w.campaign_id}): ${what}. Read the campaign and read_campaign_runs first, including campaign-bound LinkedIn approval, scheduled and observed delivery states. Read its delivery records too. ${ask} Report only; do not prepare, publish or approve anything.`
 }
 
 /**

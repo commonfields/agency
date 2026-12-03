@@ -5,7 +5,7 @@ import { BusinessRepository } from "@openrecord/db"
 import { Effect } from "effect"
 import { decode, json, operatorSessionFor, PublicUrl, type WithSession } from "../record-routes.js"
 
-import { readUgcCatalog, UgcSearch } from "./ugc-catalog.js"
+import { readUgcCatalog, readUgcPost, readUgcBrands, UgcBrands, PostInput, UgcSearch } from "./ugc-catalog.js"
 import { researchNet } from "./net.js"
 
 const sourceUrl = (raw: unknown) => decode(PublicUrl, raw)
@@ -97,4 +97,29 @@ export const ugcCatalogApi = (withSession: WithSession) => HttpRouter.empty.pipe
   })).pipe(Effect.catchAll(e => e._tag === "NotAuthenticated"
     ? json(401, { _tag: "NotAuthenticated" })
     : json(500, { _tag: "UgcUnavailable" })))),
+  HttpRouter.get("/api/businesses/:id/ugc/posts/:slug", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const id = decodeRouteId(params["id"])
+    const input = decode(PostInput, { slug: params["slug"] })
+    if (id._tag === "Left" || !input) return yield* json(422, { _tag: "InvalidRequest" })
+    if (!(yield* (yield* BusinessRepository).getScoped(session.accountId, id.right))) return yield* json(404, { _tag: "BusinessNotFound" })
+    const net = yield* researchNet
+    const post = yield* Effect.promise(() => readUgcPost(net, input.slug))
+    if (!post) return yield* json(502, { _tag: "UgcPostUnavailable" })
+    const related = yield* Effect.promise(() => readUgcCatalog(net, { hookType: post.hook ?? undefined }, 8))
+    return yield* json(200, { post, related: (related?.posts ?? []).filter(p => p.slug !== post.slug) }, { "cache-control": "no-store" })
+  })).pipe(Effect.catchAll(e => e._tag === "NotAuthenticated" ? json(401, { _tag: "NotAuthenticated" }) : json(500, { _tag: "UgcUnavailable" })))),
+  HttpRouter.get("/api/businesses/:id/ugc/brands", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const id = decodeRouteId(params["id"])
+    if (id._tag === "Left") return yield* json(422, { _tag: "InvalidRequest" })
+    if (!(yield* (yield* BusinessRepository).getScoped(session.accountId, id.right))) return yield* json(404, { _tag: "BusinessNotFound" })
+    const url = new URL((yield* HttpServerRequest.HttpServerRequest).url, "http://localhost")
+    const input = decode(UgcBrands, Object.fromEntries(url.searchParams))
+    if (!input) return yield* json(422, { _tag: "InvalidRequest" })
+    const net = yield* researchNet
+    const page = yield* Effect.promise(() => readUgcBrands(net, input))
+    return page ? yield* json(200, page, { "cache-control": "no-store" }) : yield* json(502, { _tag: "UgcBrandsUnavailable" })
+  })).pipe(Effect.catchAll(e => e._tag === "NotAuthenticated" ? json(401, { _tag: "NotAuthenticated" }) : json(500, { _tag: "UgcUnavailable" })))),
+
 )

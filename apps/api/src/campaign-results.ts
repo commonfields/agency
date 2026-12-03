@@ -64,6 +64,18 @@ export const sufficiencyOf = (pages: ReadonlyArray<Pick<PageReading, "daysLive" 
   return { sufficient: reasons.length === 0, reasons }
 }
 
+/** A tagged traffic window supports a descriptive review, never an incrementality claim. */
+export const trafficSufficiency = (traffic: TrafficReading): Sufficiency => {
+  if (traffic.status !== "READ") return { sufficient: false, reasons: ["Campaign-tagged GA4 traffic is unavailable; delivery is not a conversion measurement."] }
+  const days = Math.floor((Date.parse(traffic.dateEnd) - Date.parse(traffic.dateStart)) / 86_400_000) + 1
+  const reasons = [
+    ...(!Number.isFinite(days) || days < MIN_DAYS_LIVE ? ["At least seven days of observed distribution are needed for a review."] : []),
+    ...(traffic.sessions < MIN_VIEWS ? ["Fewer than 100 tagged sessions; use an inconclusive review."] : []),
+    ...(traffic.thresholded ? ["GA4 withheld small counts; the reading does not support a verdict."] : []),
+  ]
+  return { sufficient: reasons.length === 0, reasons }
+}
+
 /** The first whole number in a target like "Suggested: 10 qualified demo requests", or null. */
 export const targetNumber = (target: string): number | null => {
   const m = target.replace(/,/g, "").match(/\b\d+\b/)
@@ -76,6 +88,7 @@ const LIMITS = [
   "Prelaunch test views and inquiries are excluded.",
   "Nothing here shows the campaign caused a change; other traffic and timing can explain it.",
   "A site publish receipt is not proof of signups or revenue; read_campaign_outcome reads bound GA4 goal metrics after delivery.",
+  "GA4 key events depend on the property configuration; a zero is not proof that the intended conversion was measured. Read the bound goal measurement before claiming signups or customers.",
   "Traffic counts GA4 sessions tagged with this campaign and the key events in them: visits through its links, not lift. Untagged visits are not counted.",
 ]
 
@@ -157,7 +170,13 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
     .map(v => typeof v === "string" ? v.trim() : "").find(v => /^https?:\/\//i.test(v)) ?? null
   const runStart = (yield* sql`SELECT to_char(min(created_at),'YYYY-MM-DD') AS d FROM marketing_campaign_runs WHERE campaign_id=${campaignId}`)[0]?.["d"]
   const launch = fullBrief._tag === "Some" && /^\d{4}-\d{2}-\d{2}$/.test(fullBrief.value.launchDate) ? fullBrief.value.launchDate : null
-  const start = launch ?? (typeof runStart === "string" ? runStart : new Date(Date.now() - 27 * 86_400_000).toISOString().slice(0, 10))
+  const plannedStart = launch ?? (typeof runStart === "string" ? runStart : new Date(Date.now() - 27 * 86_400_000).toISOString().slice(0, 10))
+  const firstDistribution = (yield* sql`SELECT to_char(min((a.result->>'verifiedAt')::timestamptz AT TIME ZONE 'UTC'),'YYYY-MM-DD') AS day
+    FROM marketing_campaign_social_deliveries d JOIN marketing_campaign_runs r ON r.id=d.run_id AND r.business_id=d.business_id
+    JOIN marketing_campaigns c ON c.id=r.campaign_id AND c.business_id=r.business_id AND c.revision=r.campaign_revision
+    JOIN account_actions a ON a.id=d.account_action_id AND a.business_id=d.business_id
+    WHERE d.business_id=${ctx.businessId} AND r.campaign_id=${campaignId} AND a.status='DONE'`)[0]?.["day"]
+  const start = typeof firstDistribution === "string" && firstDistribution > plannedStart ? firstDistribution : plannedStart
   const traffic = yield* campaignTrafficReading(ctx, campaignId, start)
   const bindings = yield* sql`SELECT task_id,opportunity_id,plan_id FROM marketing_campaign_measurement_bindings
     WHERE business_id=${ctx.businessId} AND campaign_id=${campaignId} AND dissolved_at IS NULL ORDER BY bound_at DESC`
@@ -168,6 +187,8 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
       deliverables: (latestRun?.tasks ?? []).filter(t => t.channel === "WEBSITE").map(t => ({
         taskId: t.taskId, title: t.title, state: t.state, adapter: t.adapter, wordpressChangeId: t.wordpressChangeId, githubOperationId: t.githubOperationId })),
     },
+    distribution: (latestRun?.tasks ?? []).filter(t => t.adapter === "linkedin").map(t => ({
+      taskId: t.taskId, state: t.state, accountActionId: t.accountActionId, trackedUrl: t.trackedLink, liveUrl: t.liveUrl })),
     connections: { ga4: ga4 ? "READY" : "NOT_CONNECTED", stripe: stripe ? "READY" : "NOT_CONNECTED" },
     // Put each link in its email, post or ad so GA4 counts the visit for this campaign and source.
     tracking: {
@@ -179,7 +200,7 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
     measurementBindings: bindings.map(b => ({ taskId: String(b["task_id"]), opportunityId: String(b["opportunity_id"]), planId: String(b["plan_id"]) })),
     pages, totals: { views: pages.reduce((n, p) => n + p.views, 0), inquiries },
     againstTarget: target === null ? null : { target, recordedInquiries: inquiries, note: "Recorded inquiries are compared with the stated target; the target may count qualified requests, which are not recorded here." },
-    sufficiency: sufficiencyOf(pages), limitations: LIMITS,
+    sufficiency: latestRun && !latestRun.stale && latestRun.tasks.some(t => t.adapter === "linkedin" && t.state === "DELIVERY_OBSERVED") ? trafficSufficiency(traffic) : sufficiencyOf(pages), limitations: LIMITS,
     latestReview: latest ? { id: String(latest["id"]), verdict: String(latest["verdict"]), status: String(latest["status"]), summary: String(latest["summary"]),
       nextExperiment: { hypothesis: String(latest["next_hypothesis"]), change: String(latest["next_change"]) } } : null,
   }
@@ -205,7 +226,7 @@ export const proposeCampaignReview = (ctx: ToolContext, raw: unknown) => Effect.
 })
 
 export const campaignResultsDeclarations: ReadonlyArray<ToolDeclaration> = [
-  { name: "read_campaign_results", description: "Read a campaign's results: site delivery state, GA4 and Stripe connection, hosted-page views and inquiries. For hosted pages it gives views and inquiries since live, the last 7 days against the 7 before, the stated target, whether the evidence is enough to judge (at least 7 days live and 100 views), and its limits. Inquiries are recorded submissions, not qualified leads, revenue or lift. Read-only.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
+  { name: "read_campaign_results", description: "Read a campaign's results: site delivery state, GA4 and Stripe connection, hosted-page views and inquiries. For hosted pages it gives views and inquiries since live, the last 7 days against the 7 before, the stated target, whether the evidence is enough to judge (at least 7 days live and 100 views), and its limits. Inquiries are recorded submissions, not qualified leads, revenue or lift. For observed campaign-bound LinkedIn distribution, reports exact saved tracked URLs and uses at least seven days and 100 tagged GA4 sessions, without thresholding, as the descriptive review gate. Missing conversion setup remains unknown. Read-only.", parametersJsonSchema: JSONSchema.make(CampaignInput) },
   { name: "propose_campaign_review", description: "Propose a campaign verdict for the owner to decide. Give KEEP, CHANGE, STOP or INCONCLUSIVE, a short summary of what the evidence shows and what it cannot, and the next experiment (hypothesis and the one change to make). Read read_campaign_results first. Any verdict but INCONCLUSIVE is refused while the evidence is not enough. The server stores its own reading as the evidence. Never claims the campaign caused a result.", parametersJsonSchema: JSONSchema.make(ReviewInput) },
 ]
 export const dispatchCampaignResults = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {

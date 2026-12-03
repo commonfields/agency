@@ -567,7 +567,7 @@ fn campaign_request(c: &Campaign, phase: usize) -> String {
         0 => "Refine the problem, goal, audience fit, baseline, success metric, target and decision window. Ask about unknowns; label suggestions.",
         1 => "Refine the offer, CTA, message, proof points and hypothesis against the selected audience. Do not invent supporting evidence.",
         2 => "Prepare concrete draft assets from the current brief: landing page, creative, emails, forms and follow-up where relevant. Save reviewable artifacts. Record owners, due dates, dependencies and draft references in deliverable notes.",
-        3 => "Read current preparation runs and exact linked changes. Identify missing drafts, tracking checks and channel connections. Prepare only supported changes for exact operator approval; explain manual handoffs for unsupported channels. Never treat a task marked done as delivery evidence.",
+        3 => "Read current preparation runs and exact linked changes. For LinkedIn, use prepare_campaign_distribution to bind a SOCIAL_POST artifact and tracked link to the observed campaign landing page. Identify missing drafts, tracking checks and channel connections. Prepare only supported changes for exact operator approval; explain manual handoffs for unsupported channels. Never treat a task marked done as delivery evidence.",
         4 => "Inspect available early signals, tracking quality and delivery receipts against the baseline and target. Explain unavailable evidence. Recommend creative, offer, channel or budget adjustments for approval; do not change spend automatically.",
         _ => "Review available results for the campaign period against the baseline and target. Separate sourced observations, operator records and measurement gaps. Propose a keep, change, stop or inconclusive decision, learning and next move. Ask before recording a final decision or closing.",
     };
@@ -614,11 +614,28 @@ fn delivery(s: &App, t: &Theme, c: &Campaign) -> El {
                         actions = actions.child(campaign_button(t, &format!("delivery-artifact-{id}"), "Review artifact", Variant::Outline).on_press(move |s: &mut App| s.open_artifact(&id)));
                     }
                     // An email or post the owner sends: its tracked link, and a way to report it went out.
+                    if let Some(id) = &task.account_action_id {
+                        let key = format!("ACCOUNT_ACTION:{id}");
+                        if task.state == "WAITING_FOR_APPROVAL" {
+                            actions = actions.child(campaign_button(t, &format!("delivery-social-{id}"), "Review LinkedIn delivery", Variant::Outline).on_press(move |s: &mut App| {
+                            s.show_page(crate::state::Page::Inbox);
+                            s.select_decision(&key);
+                        }));
+                        }
+                        if let Some(url) = &task.live_url {
+                            let url = url.clone();
+                            actions = actions.child(campaign_button(t, &format!("delivery-social-live-{id}"), "Open LinkedIn post", Variant::Outline).on_press(move |s: &mut App| s.browser_open_page(&url)));
+                        }
+                        let campaign = c.id.clone();
+                        actions = actions.child(campaign_button(t, &format!("delivery-social-results-{id}"), "Review distribution results", Variant::Outline).on_press(move |s: &mut App| {
+                            s.ask_agent(&format!("Read read_campaign_distribution and read_campaign_results for campaign {campaign}. Distinguish observed delivery, LinkedIn activity and tagged GA4 conversions. Propose the next experiment only when supported by evidence."));
+                        }));
+                    }
                     if !task.web {
                         if let Some(link) = &task.tracked_link {
                             r = r.child(label(format!("Tracked link: {link}"), type_::XS, t.muted_foreground).wrap().selectable(true));
                         }
-                        if let (Some(task_id), None) = (&task.task_id, &task.handoff) {
+                        if let (Some(task_id), None, None) = (&task.task_id, &task.handoff, &task.account_action_id) {
                             let (campaign, task_id) = (c.id.clone(), task_id.clone());
                             actions = actions.child(campaign_button(t, &format!("delivery-sent-{task_id}"), "Mark as sent", Variant::Outline).on_press(move |s: &mut App| {
                                 if let Some(b) = s.active.clone() { s.net.campaign_handoff(b, campaign.clone(), task_id.clone(), "SENT"); }

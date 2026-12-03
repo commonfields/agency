@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { MIN_DAYS_LIVE, MIN_VIEWS, sufficiencyOf, targetNumber } from "./campaign-results.js"
+import { MIN_DAYS_LIVE, MIN_VIEWS, trafficSufficiency, sufficiencyOf, targetNumber } from "./campaign-results.js"
 
 describe("campaign results", () => {
   it("is not enough to judge before a week live and a hundred views, and says why in sentences", () => {
@@ -14,5 +14,16 @@ describe("campaign results", () => {
     expect(targetNumber("Suggested: 10 qualified demo requests by 2026-12-21")).toBe(10)
     expect(targetNumber("1,200 signups")).toBe(1200)
     expect(targetNumber("More demos")).toBeNull()
+  })
+})
+
+describe("distribution review sufficiency", () => {
+  const reading = { status: "READ" as const, property: "properties/1", campaignTag: "or-test", dateStart: "2026-11-01", dateEnd: "2026-11-08", sessions: 120, keyEvents: 3, sources: [], thresholded: false }
+  it("requires an observed full window, enough tagged traffic and no withheld counts", () => {
+    expect(trafficSufficiency(reading).sufficient).toBe(true)
+    expect(trafficSufficiency({ ...reading, sessions: 0 }).sufficient).toBe(false)
+    expect(trafficSufficiency({ ...reading, thresholded: true }).sufficient).toBe(false)
+    expect(trafficSufficiency({ ...reading, dateEnd: "2026-11-02" }).sufficient).toBe(false)
+    expect(trafficSufficiency({ status: "NOT_CONNECTED", campaignTag: "or-test" }).sufficient).toBe(false)
   })
 })

@@ -23,6 +23,8 @@ pub enum Reply {
     AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
     Ugc(String, ApiResult<crate::ugc::UgcResearch>),
     UgcCover(String, u64, String, Option<(u32, u32, Vec<u8>)>),
+    UgcPost(String, u64, ApiResult<crate::ugc::PostDetail>),
+    UgcBrands(String, u64, ApiResult<crate::ugc::BrandPage>),
     UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
     AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
@@ -467,6 +469,13 @@ impl Net {
                 crate::ugc::fetch_cover(&url),
             ))
         });
+    }
+
+    pub fn ugc_post(&self, business: String, generation: u64, slug: String) {
+        self.spawn(move |c, send| { let result = c.ugc_post(&business, &slug); send(Reply::UgcPost(business, generation, result)); });
+    }
+    pub fn ugc_brands(&self, business: String, generation: u64, query: String) {
+        self.spawn(move |c, send| { let result = c.ugc_brands(&business, &query); send(Reply::UgcBrands(business, generation, result)); });
     }
 
     pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery) {
