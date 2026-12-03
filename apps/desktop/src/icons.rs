@@ -109,15 +109,5 @@ pub static MINIMIZE_2: Icon = lucide("minimize-2", r#"<g fill="none" stroke="cur
 
 pub static NAV_UGC: Icon = nav(
     "nav-ugc",
-    r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3.5" width="14" height="17" rx="3"/><path d="m10 9 5 3-5 3z"/></g>"#,);
-pub static NAV_ANSWERS: Icon = nav("nav-answers", r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6.5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10l-5 3.5z"/></g>"#);
-/// How the business shows up in AI answers. Two arcs of one circle, with a satellite sitting in each gap.
-/// Lucide's orbit closes those gaps once it is stroked at sidebar size, and a closed ring around the center dot reads as an eye.
-pub static NAV_AI: Icon = nav("nav-ai", r#"<circle cx="12" cy="12" r="1.65" fill="currentColor"/><circle cx="21.18" cy="6.70" r="1.5" fill="currentColor"/><circle cx="2.82" cy="17.30" r="1.5" fill="currentColor"/><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.43 15.47L18.61 16.85L17.54 18.05L16.25 19.01L14.80 19.71L13.25 20.10L11.64 20.19L10.05 19.97L8.53 19.43"/><path d="M4.57 8.53L5.39 7.15L6.46 5.95L7.75 4.99L9.20 4.29L10.75 3.90L12.36 3.81L13.95 4.03L15.47 4.57"/></g>"#);
-pub static NAV_CHANNELS: Icon = nav("nav-channels", r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5v4M15 4.5v4"/><path d="M6.5 8.5h11v2.5a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5v3"/></g>"#);
-/// Quiet default when no tool mapping matches (`CircleDot` on the web).
-pub static CIRCLE_DOT: Icon = nav("circle-dot", r#"<circle cx="12" cy="12" r="2" fill="currentColor"/>"#);
-pub static PANEL_RIGHT: Icon = lucide("panel-right", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></g>"#);
-pub static MAXIMIZE_2: Icon = lucide("maximize-2", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></g>"#);
-pub static MINIMIZE_2: Icon = lucide("minimize-2", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></g>"#,
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3.5" width="14" height="17" rx="3"/><path d="m10 9 5 3-5 3z"/></g>"#,
 );
