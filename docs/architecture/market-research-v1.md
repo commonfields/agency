@@ -27,6 +27,7 @@ OpenRecord's agent researches other companies and AI answers with its own code. 
 | History | `page.snapshot`, `page.changes`, `site.history`, `archive.compare` |
 | Company | `domain.registration`, `domain.dns`, `company.jobs` |
 | Social and community | `social.youtube`, `social.bluesky`, `community.hackernews` |
+| Short-form formats | `social.tiktok_post` (one public TikTok post: figures, followers, hook and style), `formats.compare` (TikTok posts, accounts found through search, and team figures for Instagram and others, grouped by hook and style with views per follower and save rate) |
 | Advertising and search | `ads.meta_library` (business's own Meta connection), `search.results` (the server's configured web search) |
 | AI visibility | `ai.answers` (the team's own subscriptions), `ai.visibility`, `ai.citations`, `ai.fact_check`, `ai.traffic` (uploaded logs) |
 
