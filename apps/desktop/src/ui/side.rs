@@ -64,7 +64,6 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
                     .fill(t.background)
                     .child(super::agent::side_session(s, t, k)),
             ),
-        SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "UGC".into()),
         SideTab::Page(page) => scrolled("side-workspace-page", col().w_full().px(24.0).pt(16.0).pb(24.0).child(super::pages::view_page(s, t, *page))),
         SideTab::Files => files(s, t),
         SideTab::Changes => changes(s, t),
@@ -176,6 +175,7 @@ fn tab_face(s: &App, item: &SideTab) -> (&'static rune::Icon, String) {
         SideTab::Analytics => (&icons::NAV_ANALYTICS, "Analytics".into()),
         SideTab::CampaignBrief => (&icons::BRIEFCASE, "Campaign brief".into()),
         SideTab::Page(crate::state::Page::Campaigns) => (&icons::NAV_CAMPAIGNS, "Campaigns".into()),
+        SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "UGC".into()),
         SideTab::Page(page) => (&icons::PANEL_RIGHT, page.label().into()),
         SideTab::Files => (&icons::FOLDER, "Files".into()),
         SideTab::Changes => (&icons::GIT_COMPARE, "Changes".into()),
