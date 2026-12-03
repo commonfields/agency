@@ -141,7 +141,7 @@ pub fn fetch(urls: &[String]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 // Check the addresses used for the connection, including redirects and icon links.
-fn public_addresses(host: &str) -> io::Result<Vec<SocketAddr>> {
+pub(crate) fn public_addresses(host: &str) -> io::Result<Vec<SocketAddr>> {
     let addresses: Vec<_> = host
         .to_socket_addrs()?
         .filter(|addr| public_ip(addr.ip()))

@@ -392,6 +392,7 @@ fn workspace_links(s: &App, t: &Theme) -> El {
             Page::AiSearch => (&icons::NAV_AI, if s.prefs.show_issue_count { s.attention() } else { 0 }),
             Page::Overview => (&icons::NAV_ANALYTICS, 0),
             Page::Campaigns => (&icons::NAV_CAMPAIGNS, 0),
+            Page::Ugc => (&icons::NAV_UGC, 0),
             Page::AiAnswers | Page::AiDiscovery => continue,
             Page::Channels => (&icons::NAV_CHANNELS, 0),
             // Inbox sits at the foot, beside the account (`inbox_button`).

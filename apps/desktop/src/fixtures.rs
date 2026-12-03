@@ -860,6 +860,65 @@ fn insights() -> Insights {
     }
 }
 
+pub fn ugc_catalog(s: &mut App) {
+    page(s, Page::Ugc);
+    if let Ok(directory) = std::env::var("OPENRECORD_UGC_FIXTURE_COVERS") {
+        for (slug, file) in [
+            ("example-trail", "first.jpg"),
+            ("example-pack", "second.jpg"),
+        ] {
+            if let Ok(bytes) = std::fs::read(std::path::Path::new(&directory).join(file)) {
+                if let Ok(image) = image::load_from_memory(&bytes) {
+                    let rgba = image.thumbnail(500, 900).to_rgba8();
+                    s.ugc_catalog.covers.insert(
+                        slug.into(),
+                        Some(crate::logos::Logo::new(
+                            s.images.as_deref(),
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.into_raw(),
+                        )),
+                    );
+                }
+            }
+        }
+    }
+    s.ugc_catalog.page = Load::Ready(serde_json::from_value(json!({
+        "count": 120, "offset": 0, "nextOffset": null,
+        "posts": [
+            { "slug": "example-trail", "title": "How I organize a weekend pack", "brand": "Acme Outdoors",
+              "platform": "TikTok", "hook": "Tutorial", "style": "Talking head", "views": 140000,
+              "publishedAt": "2026-12-01", "openingLine": "Packing for two days does not need two bags.",
+              "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
+              "coverUrl": "https://ugcformatsmedia.com/covers/example.jpg", "videoUrl": "https://ugcformatsmedia.com/videos/example.mp4",
+              "url": "https://www.ugcformats.com/formats/example-trail" },
+            { "slug": "example-pack", "title": "Three ways to pack lighter", "brand": "Acme Outdoors",
+              "platform": "Instagram", "hook": "Listicle", "style": "Photo carousel", "views": 32000,
+              "url": "https://www.ugcformats.com/formats/example-pack" }
+        ]
+    })).expect("UGC catalog scene"));
+}
+
+pub fn ugc(s: &mut App) {
+    page(s, Page::Ugc);
+    s.ugc_catalog.saved = true;
+    let research: crate::ugc::UgcResearch = serde_json::from_value(json!({
+        "reports": [{
+            "id": "ugc-sample",
+            "question": "Which creator formats should we test for Acme Outdoors?",
+            "observedAt": ago(60),
+            "note": "Hooks and styles are inferred from captions and post metadata. This sample is too small to predict performance.",
+            "sampleSize": 7,
+            "examples": [
+                { "position": 1, "account": "@trailnotes", "caption": "Three things I check before pitching a tent.", "views": 140000, "viewsPerFollower": 11.2, "saveRatePct": 3.6, "hook": "LISTICLE", "style": "PHOTO_CAROUSEL" },
+                { "position": 2, "account": "@campwithjo", "caption": "How to pack for one night without overpacking.", "views": 32000, "viewsPerFollower": 4.8, "saveRatePct": 1.9, "hook": "TUTORIAL", "style": "ORIGINAL_SOUND" }
+            ]
+        }]
+    })).expect("UGC scene");
+    s.ugc_browse.choose_report(&research.reports[0]);
+    s.ugc = Load::Ready(research);
+}
+
 pub fn campaigns_empty(s: &mut App) {
     page(s, Page::Campaigns);
     s.campaigns = crate::state::Load::Ready(vec![]);
@@ -1126,6 +1185,7 @@ pub fn ai_answer_review(s: &mut App) {
 
 pub fn channels(s: &mut App) {
     s.channel_status = Load::Ready(crate::channel_status::Status {
+        research: vec![],
         measure: vec![
             crate::channel_status::read_search_console(&serde_json::json!({ "configured": true, "binding": { "siteUrl": "sc-domain:northstar.test" }, "connections": [] })),
             crate::channel_status::Row { key: "revenue", mark: "stripe", title: "Stripe", purpose: "Revenue and new customers, so results are counted in money.", identity: None, state: Some(crate::channel_status::State::Available) },

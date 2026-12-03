@@ -15,6 +15,8 @@ pub enum Kind {
     Stripe,
     WordPress,
     Webflow,
+    /// Direct data-provider credential, encrypted by the API for this business.
+    Research(&'static str),
 }
 impl Kind {
     pub fn from_key(key: &str) -> Option<Self> {
@@ -27,6 +29,12 @@ impl Kind {
             "revenue" => Self::Stripe,
             "wordpress" => Self::WordPress,
             "webflow" => Self::Webflow,
+            "serper" => Self::Research("serper"),
+            "scrapecreators" => Self::Research("scrapecreators"),
+            "crawl4ai" => Self::Research("crawl4ai"),
+            "localfalcon" => Self::Research("localfalcon"),
+            "mapsdata" => Self::Research("mapsdata"),
+            "openrouter_local" => Self::Research("openrouter_local"),
             _ => return None,
         })
     }
@@ -40,6 +48,7 @@ impl Kind {
             Self::Stripe => "revenue",
             Self::WordPress => "wordpress",
             Self::Webflow => "webflow",
+            Self::Research(id) => id,
         }
     }
     pub fn path(self, business: &str) -> String {
@@ -49,11 +58,15 @@ impl Kind {
             Self::Stripe => format!("/api/revenue/clients/{b}"),
             Self::WordPress => format!("/api/businesses/{b}/wordpress"),
             Self::Webflow => format!("/api/businesses/{b}/webflow"),
+            Self::Research(_) => format!("/api/businesses/{b}/research-connections"),
             _ => format!("/api/ads/clients/{b}"),
         }
     }
     pub fn keyed(self) -> bool {
-        matches!(self, Self::Stripe | Self::WordPress | Self::Webflow)
+        matches!(
+            self,
+            Self::Stripe | Self::WordPress | Self::Webflow | Self::Research(_)
+        )
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +124,19 @@ impl Client {
     pub fn channel_detail(&self, business: &str, kind: Kind) -> ApiResult<Detail> {
         let path = kind.path(business);
         let status: Value = self.get(&path)?;
+        // Direct research providers use the same encrypted credential store.
+        if let Kind::Research(provider) = kind {
+            let providers = items(&status, "providers");
+            let entry = providers.iter().find(|p| p["id"] == provider);
+            let configured = status["available"] == true && entry.is_some();
+            let connected = entry.is_some_and(|p| p["connected"] == true);
+            return Ok(Detail {
+                configured,
+                connected,
+                choices: Vec::new(),
+                warning: None,
+            });
+        }
         let configured = if kind.keyed() || kind == Kind::Google {
             status["configured"].as_bool().unwrap_or(false)
         } else {
@@ -270,11 +296,23 @@ impl Client {
                 }
                 let r: Value = self.post(&base, body)?;
                 if let Some(sites) = r["chooseSite"].as_array().filter(|x| !x.is_empty()) {
-                    let names = sites.iter().map(|x| format!("{} ({})", text(x, "name"), text(x, "siteId"))).collect::<Vec<_>>().join(", ");
-                    return Err(crate::api::ApiError::Status(409, json!({ "reason": "ChooseSite", "sites": names }).to_string()));
+                    let names = sites
+                        .iter()
+                        .map(|x| format!("{} ({})", text(x, "name"), text(x, "siteId")))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(crate::api::ApiError::Status(
+                        409,
+                        json!({ "reason": "ChooseSite", "sites": names }).to_string(),
+                    ));
                 }
                 r
             }
+            Action::Save { secret, .. } if matches!(kind, Kind::Research(_)) => self.call(
+                "PUT",
+                &format!("{base}/{}", kind.key()),
+                Some(json!({ "credential": secret.trim() })),
+            )?,
             Action::Save { secret, .. } if kind == Kind::Stripe => {
                 self.post(&format!("{base}/stripe"), json!({ "key": secret }))?
             }
@@ -301,7 +339,12 @@ impl Client {
                 },
                 json!({}),
             )?,
-            Action::Disconnect if kind == Kind::WordPress || kind == Kind::Webflow => self.call("DELETE", &base, None)?,
+            Action::Disconnect if kind == Kind::WordPress || kind == Kind::Webflow => {
+                self.call("DELETE", &base, None)?
+            }
+            Action::Disconnect if matches!(kind, Kind::Research(_)) => {
+                self.call("DELETE", &format!("{base}/{}", kind.key()), None)?
+            }
             Action::Disconnect if kind == Kind::Stripe => {
                 self.post(&format!("{base}/stripe/disconnect"), json!({}))?
             }
@@ -372,9 +415,12 @@ impl App {
 /// Provider responses may contain private details. Show only known local copy.
 pub fn error_message(error: &crate::api::ApiError) -> String {
     if let crate::api::ApiError::Status(_, body) = error {
-        let reason = serde_json::from_str::<Value>(body)
-            .ok()
-            .and_then(|v| v.get("reason").and_then(Value::as_str).map(str::to_string));
+        let reason = serde_json::from_str::<Value>(body).ok().and_then(|v| {
+            v.get("reason")
+                .or_else(|| v.get("_tag"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
         let copy = match reason.as_deref() {
             Some("SecretKeyRefused" | "NotARestrictedKey") => Some(
                 "Use a Stripe restricted read-only key beginning with rk_live_ or rk_test_. Full secret keys are refused.",
@@ -394,9 +440,18 @@ pub fn error_message(error: &crate::api::ApiError) -> String {
             Some("SiteREST_UNAVAILABLE") => {
                 Some("The WordPress REST API is not available at this website.")
             }
-            Some("WebflowAUTH" | "WebflowUNAUTHORIZED" | "WebflowFORBIDDEN") => Some("Webflow refused this token. Create a new site API token and try again."),
-            Some("TokenMissingScope") => Some("This Webflow token can't read the site's pages and CMS. Create a site API token with Pages and CMS access (read and write)."),
-            Some("SiteNotFound") => Some("No Webflow site was found for this token, or the site ID doesn't match it."),
+            Some("WebflowAUTH" | "WebflowUNAUTHORIZED" | "WebflowFORBIDDEN") => {
+                Some("Webflow refused this token. Create a new site API token and try again.")
+            }
+            Some("TokenMissingScope") => Some(
+                "This Webflow token can't read the site's pages and CMS. Create a site API token with Pages and CMS access (read and write).",
+            ),
+            Some("SiteNotFound") => {
+                Some("No Webflow site was found for this token, or the site ID doesn't match it.")
+            }
+            Some("CredentialFormat") => Some(
+                "The credential format does not match this provider. Copy the API key from its dashboard.",
+            ),
             Some("ProviderQuota") => {
                 Some("The provider's rate limit was reached. Try again later.")
             }
@@ -412,8 +467,13 @@ pub fn error_message(error: &crate::api::ApiError) -> String {
             return copy.into();
         }
         if reason.as_deref() == Some("ChooseSite") {
-            let sites = serde_json::from_str::<Value>(body).ok().and_then(|v| v.get("sites").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
-            return format!("This token opens more than one Webflow site: {sites}. Paste the ID of the site for this business, then connect again.");
+            let sites = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|v| v.get("sites").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            return format!(
+                "This token opens more than one Webflow site: {sites}. Paste the ID of the site for this business, then connect again."
+            );
         }
     }
     error.message()

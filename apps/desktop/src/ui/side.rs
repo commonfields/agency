@@ -64,6 +64,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
                     .fill(t.background)
                     .child(super::agent::side_session(s, t, k)),
             ),
+        SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "UGC".into()),
         SideTab::Page(page) => scrolled("side-workspace-page", col().w_full().px(24.0).pt(16.0).pb(24.0).child(super::pages::view_page(s, t, *page))),
         SideTab::Files => files(s, t),
         SideTab::Changes => changes(s, t),

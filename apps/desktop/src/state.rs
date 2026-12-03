@@ -49,6 +49,7 @@ pub enum Page {
     AiDiscovery,
     Overview,
     Campaigns,
+    Ugc,
     AiAnswers,
     Channels,
     /// The account menu's pages, in the app rather than the browser.
@@ -58,7 +59,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [Page::Inbox, Page::AiSearch, Page::AiDiscovery, Page::Overview, Page::Campaigns, Page::AiAnswers, Page::Channels];
+    pub const ALL: [Page; 8] = [Page::Inbox, Page::AiSearch, Page::AiDiscovery, Page::Overview, Page::Campaigns, Page::Ugc, Page::AiAnswers, Page::Channels];
 
     /// The AI presence tabs, one sidebar entry.
     pub fn ai(self) -> bool {
@@ -72,6 +73,7 @@ impl Page {
             Page::AiDiscovery => "AI discovery",
             Page::Overview => "Report",
             Page::Campaigns => "Campaigns",
+            Page::Ugc => "UGC",
             Page::AiAnswers => "AI accuracy",
             Page::Channels => "Channels",
             Page::Usage => "Usage",
@@ -92,6 +94,7 @@ impl Page {
             Page::AiDiscovery => "ai-discovery",
             Page::Overview => "overview",
             Page::Campaigns => "campaigns",
+            Page::Ugc => "ugc",
             Page::AiAnswers => "ai-answers",
             Page::Channels => "channels",
             Page::Usage => "usage",
@@ -533,6 +536,9 @@ pub struct App {
     pub channel_status: Load<crate::channel_status::Status>,
     /// The AI search page, its period in days, whether a run is being asked for, and when it was last read.
     pub ai_search: Load<crate::ai_search::AiSearch>,
+    pub ugc: Load<crate::ugc::UgcResearch>,
+    pub ugc_browse: crate::ugc::Browse,
+    pub ugc_catalog: crate::ugc::CatalogView,
     pub ai_search_days: u32,
     pub ai_search_starting: bool,
     pub ai_search_read: std::time::Instant,
@@ -788,6 +794,9 @@ impl App {
             transcript_h: 0.0,
             channels_checking: false,
             ai_search: Load::Idle,
+            ugc: Load::Idle,
+            ugc_browse: crate::ugc::Browse::default(),
+            ugc_catalog: crate::ugc::CatalogView::default(),
             ai_search_days: 28,
             ai_search_starting: false,
             ai_search_read: std::time::Instant::now(),
@@ -1271,6 +1280,12 @@ impl App {
         self.insights = Load::Idle;
         // Home reads the AI search report: the last business's must not stay on screen.
         self.ai_search = Load::Idle;
+        self.ugc = Load::Idle;
+        self.ugc_browse = crate::ugc::Browse::default();
+        let generation = self.ugc_catalog.generation.wrapping_add(1);
+        self.ugc_catalog = crate::ugc::CatalogView::default();
+        self.ugc_catalog.generation = generation;
+
         self.ai_search_starting = false;
         self.memory = Load::Idle;
         self.new_chat();
@@ -1678,6 +1693,13 @@ impl App {
                     self.net.insights(id, self.days);
                 }
             }
+            Page::Ugc => {
+                if self.ugc_catalog.saved {
+                    self.refresh_ugc();
+                } else if matches!(self.ugc_catalog.page, Load::Idle | Load::Failed(_)) {
+                    self.load_ugc_catalog();
+                }
+            }
             Page::AiSearch => {
                 self.ai_search = keep_or_load(&self.ai_search);
                 self.ai_search_read = std::time::Instant::now();
@@ -1906,6 +1928,57 @@ impl App {
         a.rechecking = true;
         a.error = None;
         self.net.recheck(business, a.claim.clone(), latest);
+    }
+
+    pub fn load_ugc_catalog(&mut self) {
+        let Some(business) = self.active.clone() else {
+            return;
+        };
+        self.ugc_catalog.generation = self.ugc_catalog.generation.wrapping_add(1);
+        self.ugc_catalog.page = Load::Loading;
+        self.ugc_catalog.covers.clear();
+        self.net.ugc_catalog(
+            business,
+            self.ugc_catalog.generation,
+            self.ugc_catalog.query.clone(),
+        );
+    }
+
+    pub fn search_ugc_catalog(&mut self) {
+        let view = &mut self.ugc_catalog;
+        view.query.text = view.input.text.trim().chars().take(80).collect();
+        view.query.offset = 0;
+        view.previous.clear();
+        self.load_ugc_catalog();
+    }
+
+    pub fn step_ugc_catalog(&mut self, forward: bool) {
+        let view = &mut self.ugc_catalog;
+        let Some(page) = view.page.ready() else {
+            return;
+        };
+        let next = if forward {
+            let Some(next) = page.next_offset else { return };
+            view.previous.push(page.offset);
+            next
+        } else {
+            let Some(previous) = view.previous.pop() else {
+                return;
+            };
+            previous
+        };
+        view.query.offset = next;
+        self.load_ugc_catalog();
+    }
+
+    pub fn refresh_ugc(&mut self) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        if !matches!(self.ugc, Load::Loading) {
+            self.ugc = Load::Loading;
+            self.net.ugc(id);
+        }
     }
 
     pub fn ask_agent(&mut self, request: &str) {
@@ -3423,6 +3496,52 @@ impl App {
                     }
                 }
             },
+            Reply::UgcCatalog(b, generation, result)
+                if here(self, &b) && generation == self.ugc_catalog.generation =>
+            {
+                self.ugc_catalog.page = to_load(self.failed(result));
+                if let Load::Ready(page) = &self.ugc_catalog.page {
+                    for post in &page.posts {
+                        if let Some(url) = &post.cover_url {
+                            self.ugc_catalog.covers.insert(post.slug.clone(), None);
+                            self.net.ugc_cover(
+                                b.clone(),
+                                generation,
+                                post.slug.clone(),
+                                url.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+            Reply::UgcCover(b, generation, slug, pixels)
+                if here(self, &b) && generation == self.ugc_catalog.generation =>
+            {
+                let logo = pixels.map(|(w, h, rgba)| {
+                    crate::logos::Logo::new(self.images.as_deref(), w, h, rgba)
+                });
+                if let Some(logo) = logo {
+                    self.ugc_catalog.covers.insert(slug, Some(logo));
+                } else {
+                    self.ugc_catalog.covers.remove(&slug);
+                }
+            }
+            Reply::UgcCover(..) => {}
+            Reply::UgcCatalog(..) => {}
+            Reply::Ugc(b, r) if here(self, &b) => {
+                self.ugc = to_load(self.failed(r));
+                if let Load::Ready(research) = &self.ugc {
+                    let browse = &mut self.ugc_browse;
+                    if !research.reports.iter().any(|report| browse.current(report)) {
+                        if let Some(report) = research.reports.first() {
+                            browse.choose_report(report);
+                        } else {
+                            *browse = crate::ugc::Browse::default();
+                        }
+                    }
+                }
+            }
+            Reply::Ugc(..) => {}
             Reply::AiSearch(b, r) if here(self, &b) => {
                 self.ai_search_starting = false;
                 self.ai_search = to_load(self.failed(r));

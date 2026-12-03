@@ -43,6 +43,7 @@ mod surface;
 mod theme;
 mod tick;
 mod timeline;
+mod ugc;
 mod ui;
 mod update;
 mod visual;
@@ -226,6 +227,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("overview-realtime", fixtures::overview_realtime),
     ("overview-events", fixtures::overview_events),
     ("campaigns", fixtures::campaigns),
+    ("ugc", fixtures::ugc),
+    ("ugc-catalog", fixtures::ugc_catalog),
     ("campaigns-empty", fixtures::campaigns_empty),
     ("campaign", fixtures::campaign_open),
     ("campaign-brief", fixtures::campaign_brief),

@@ -9,6 +9,8 @@ import { COMPANY_CAPABILITIES } from "./company.js"
 import { HISTORY_CAPABILITIES } from "./history.js"
 import { SITE_CAPABILITIES } from "./site.js"
 import { SOCIAL_CAPABILITIES } from "./social.js"
+import { UGC_CATALOG_CAPABILITIES } from "./ugc-catalog.js"
+import { LOCAL_BUSINESS_CAPABILITIES } from "./local-business.js"
 import { FORMAT_CAPABILITIES } from "./formats.js"
 import { TRAFFIC_CAPABILITIES } from "./traffic.js"
 import { LIVE_TRAFFIC_CAPABILITIES } from "./traffic-feed.js"
@@ -21,12 +23,13 @@ const GENERATED_IDS = new Set(GENERATED_ENDPOINTS.map(e => e.id))
 import type { AnyCapability } from "./types.js"
 
 export const CAPABILITIES: ReadonlyArray<AnyCapability> = [
-  ...SITE_CAPABILITIES, ...HISTORY_CAPABILITIES, ...COMPANY_CAPABILITIES, ...SOCIAL_CAPABILITIES, ...FORMAT_CAPABILITIES, ...ADS_CAPABILITIES, ...AI_CAPABILITIES, ...TRAFFIC_CAPABILITIES, ...LIVE_TRAFFIC_CAPABILITIES, ...VISIBILITY_ENGINE_CAPABILITIES, ...CRAWLER_ACCESS_CAPABILITIES,
-  ...ENDPOINT_CAPABILITIES,
+  ...SITE_CAPABILITIES, ...HISTORY_CAPABILITIES, ...COMPANY_CAPABILITIES, ...SOCIAL_CAPABILITIES, ...FORMAT_CAPABILITIES, ...UGC_CATALOG_CAPABILITIES, ...ADS_CAPABILITIES, ...AI_CAPABILITIES, ...TRAFFIC_CAPABILITIES, ...LIVE_TRAFFIC_CAPABILITIES, ...VISIBILITY_ENGINE_CAPABILITIES, ...CRAWLER_ACCESS_CAPABILITIES,
+  ...ENDPOINT_CAPABILITIES, ...LOCAL_BUSINESS_CAPABILITIES,
 ]
 export const capability = (id: string) => CAPABILITIES.find(c => c.id === id) ?? null
 
 const SYNONYMS: Readonly<Record<string, string>> = {
+  local: "local_business maps business", businesses: "local_business search contacts", prospect: "local_business leads", maps: "local_business maps rank",
   seo: "keywords search phrases", rank: "search results keywords", ranking: "search results keywords", ads: "advertising ad library pixel", ad: "advertising ad library pixel",
   paid: "advertising pixel ad library", advertise: "advertising pixel ad library", advertising: "advertising pixel ad library", social: "youtube bluesky tiktok social formats", ugc: "tiktok formats hooks creator social", creator: "tiktok formats hooks social", creators: "tiktok formats hooks social", tiktok: "tiktok post formats", instagram: "formats social", reels: "tiktok formats social", hook: "formats hooks", hooks: "formats hooks", format: "formats hooks style", formats: "formats hooks style", video: "tiktok youtube video", carousel: "tiktok formats carousel", hiring: "jobs careers roles", jobs: "jobs careers roles", stack: "technologies", tech: "technologies",
   price: "pricing", pricing: "pricing plans", history: "archive history snapshot changes", changes: "changes snapshot archive", timeline: "history archive content",

@@ -21,6 +21,9 @@ pub enum Reply {
     Businesses(ApiResult<Vec<Business>>),
     /// The AI search page for a business, and a run of its tracked questions starting.
     AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
+    Ugc(String, ApiResult<crate::ugc::UgcResearch>),
+    UgcCover(String, u64, String, Option<(u32, u32, Vec<u8>)>),
+    UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
     AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
     Logo(String, Option<(u32, u32, Vec<u8>)>),
@@ -453,6 +456,31 @@ impl Net {
 
     pub fn start_setup(&self, website: String, goal: String, engagement: Option<&'static str>) {
         self.spawn(move |c, send| send(Reply::SetupStarted(c.start_setup(&website, &goal, engagement))));
+    }
+
+    pub fn ugc_cover(&self, business: String, generation: u64, slug: String, url: String) {
+        self.spawn(move |_c, send| {
+            send(Reply::UgcCover(
+                business,
+                generation,
+                slug,
+                crate::ugc::fetch_cover(&url),
+            ))
+        });
+    }
+
+    pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery) {
+        self.spawn(move |c, send| {
+            let result = c.ugc_catalog(&business, &query);
+            send(Reply::UgcCatalog(business, generation, result));
+        });
+    }
+
+    pub fn ugc(&self, business: String) {
+        self.spawn(move |c, send| {
+            let result = c.ugc(&business);
+            send(Reply::Ugc(business, result));
+        });
     }
 
     pub fn ai_search(&self, business: String, days: u32) {

@@ -461,3 +461,5 @@ fn notice_toast(t: &Theme, text_: &str) -> El {
         &t.float_shadow,
     )
 }
+
+mod ugc;
