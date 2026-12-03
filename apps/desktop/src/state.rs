@@ -1443,10 +1443,11 @@ impl App {
     /// and the sites they cite most.
     pub(crate) fn load_home_icons(&mut self) {
         let Some(page) = self.ai_search.ready() else { return };
-        let mut hosts: Vec<String> = page.competitors_found.iter().filter_map(|c| c.domain.clone()).collect();
+        let mut hosts: Vec<String> = Vec::new();
         if let Some(r) = &page.report {
             hosts.extend(r.citations.top_domains.iter().take(8).map(|d| d.domain.clone()));
-            hosts.extend(r.share_of_voice.iter().filter(|b| !b.is_business).filter_map(|b| self.brand_domain(&b.brand)));
+            hosts.extend(r.share_of_voice.iter().filter(|b| !b.is_business)
+                .filter_map(|b| page.competitor_domain(&b.brand).map(str::to_owned)));
         }
         for h in hosts {
             let h = h.trim().trim_start_matches("www.").to_ascii_lowercase();
@@ -1461,29 +1462,6 @@ impl App {
             self.logos.insert(key.clone(), (urls[0].clone(), None));
             self.net.logo(key, urls);
         }
-    }
-
-    /// A brand's own site, as the saved answers know it: the domain found with it, or a
-    /// cited site whose name is the brand's. None rather than a guess, so no wrong logo shows.
-    pub fn brand_domain(&self, name: &str) -> Option<String> {
-        let page = self.ai_search.ready()?;
-        let slug: String = name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        if let Some(d) = page.competitors_found.iter().find(|c| c.name.eq_ignore_ascii_case(name)).and_then(|c| c.domain.clone()) {
-            return Some(d);
-        }
-        if slug.len() < 3 {
-            return None;
-        }
-        let report = page.report.as_ref()?;
-        report
-            .citations
-            .top_domains
-            .iter()
-            .find(|d| d.competitor.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)) || {
-                let first: String = d.domain.trim_start_matches("www.").split('.').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-                first == slug || (slug.ends_with("ai") && first == slug.trim_end_matches("ai"))
-            })
-            .map(|d| d.domain.clone())
     }
 
     /// The business's logo once read.

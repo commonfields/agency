@@ -17,6 +17,7 @@ import { Cause, Effect } from "effect"
 import { BusinessRepository, type Session } from "@openrecord/db"
 import { json, operatorSessionFor, type WithSession } from "../record-routes.js"
 import { answerEngines, brandsFor, savedAnswers, visibilityReport, withDiscovered, type Engine } from "./answers.js"
+import { normalizeDomain } from "./inputs.js"
 import { runResearch } from "./tools.js"
 
 /** Questions one run asks, at most. */
@@ -74,17 +75,19 @@ const promptsOf = (businessId: string) => Effect.gen(function*() {
   const set = yield* sql`SELECT bq.prompt FROM acq_questions q JOIN buyer_questions bq ON bq.id = q.buyer_question_id AND bq.business_id = q.business_id
     WHERE q.business_id = ${businessId} AND q.set_id = (SELECT id FROM acq_question_sets WHERE business_id = ${businessId} ORDER BY version DESC LIMIT 1)
     ORDER BY q.position LIMIT ${MAX_RUN_PROMPTS}`
-  if (set.length) return { source: "question set" as const, prompts: set.map(r => String(r["prompt"])), competitors: [] as string[] }
+  if (set.length) return { source: "question set" as const, prompts: set.map(r => String(r["prompt"])), competitors: [] as string[], competitorWebsites: new Map<string, string>() }
   const row = (yield* sql`SELECT brief, draft FROM business_setups WHERE business_id = ${businessId}`)[0]
-  type Brief = { category?: string; audience?: string; competitors?: Array<{ name?: string }>; value?: Brief }
+  type Brief = { category?: string; audience?: string; competitors?: Array<{ name?: string; website?: string }>; value?: Brief }
   const draft = row?.["draft"] as Brief | null | undefined
   const drafted = draft?.value ?? draft ?? null
   // The confirmed brief's words, else the draft's; competitors only the draft names.
   const brief = (row?.["brief"] as Brief | null | undefined) ?? drafted
   const competitors = (drafted?.competitors ?? []).flatMap(c => typeof c?.name === "string" ? [c.name] : [])
+  const competitorWebsites = new Map((drafted?.competitors ?? []).flatMap(c =>
+    typeof c?.name === "string" && typeof c.website === "string" ? [[c.name.toLowerCase(), c.website] as const] : []))
   const named = (yield* brandsFor(businessId)).competitors.map(c => c.name)
   const all = [...new Set([...named, ...competitors])]
-  return { source: "starter questions from the brief" as const, prompts: brief ? starterPrompts(brief, all).slice(0, MAX_RUN_PROMPTS) : [],
+  return { source: "starter questions from the brief" as const, prompts: brief ? starterPrompts(brief, all).slice(0, MAX_RUN_PROMPTS) : [], competitorWebsites,
     // Without a question set, the brief's competitors are the brands to look for in answers.
     competitors: competitors.filter(c => !named.some(n => n.toLowerCase() === c.toLowerCase())).slice(0, 10) }
 })
@@ -139,13 +142,17 @@ const page = (session: Session, businessId: string, days: number) => Effect.gen(
   const next = (yield* sql`SELECT next_run_at FROM ai_answer_schedules
     WHERE business_id = ${businessId} AND account_id = ${session.accountId} AND enabled`)[0]?.["next_run_at"]
   const nextRunAt = next ? new Date(next as string).toISOString() : null
-  const { prompts, source, competitors } = yield* promptsOf(businessId)
+  const { prompts, source, competitors, competitorWebsites } = yield* promptsOf(businessId)
   // The competitors named so far (question set, then the brief's), and those the answers put forward.
   const known = { ...named, competitors: [...named.competitors, ...competitors.filter(c => !named.competitors.some(n => n.name.toLowerCase() === c.toLowerCase()))
     .map(name => ({ name, aliases: [] as string[], domains: [] as string[], matchCase: false, ambiguity: null }))] }
   const { found, brands, answers } = withDiscovered(saved, known)
   return {
     brand: brands.target.name, competitors: known.competitors.map(c => c.name), competitorsFound: found,
+    competitorDomains: Object.fromEntries(known.competitors.flatMap(c => {
+      const domain = c.domains.map(normalizeDomain).find(d => d !== null) ?? normalizeDomain(competitorWebsites.get(c.name.toLowerCase()) ?? "")
+      return domain ? [[c.name, domain] as const] : []
+    })),
     engines: engines.map(e => ({ id: e.instanceId, label: engineName(e), model: e.model, driver: e.driver })),
     tracking: {
       enabled: engines.length > 0, running: running.has(businessId), runningSince: running.get(businessId) ?? null, lastRunAt,
