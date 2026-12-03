@@ -23,12 +23,22 @@ describe("native local business research", () => {
     expect(localRequest({ operation: "instagram", parameters: { username: "company" } }).query).toEqual({ handle: "company" })
     expect(localRequest({ operation: "google_ads", parameters: { advertiser_id: "advertiser" } }).query).toEqual({ advertiser_id: "advertiser", get_ad_details: "false" })
     expect(localRequest({ operation: "meta_ads", parameters: { company_domain: "example.com" } }).body).toMatchObject({ page: "example.com", active_status: "active", limit: 20 })
-    expect(Object.keys(LOCAL_SOURCES)).toHaveLength(15)
+    expect(Object.keys(LOCAL_SOURCES)).toHaveLength(20)
     expect(LOCAL_PROVIDERS.every(p => p.hosts.every(h => !h.includes("treg")))).toBe(true)
   })
   it("bounds bulk expansion and sends the durable submission identity", () => {
     const request = localRequest({ operation: "bulk_discovery", parameters: { query: "Plumber", country: "au", cities: [{ city: "Sydney", state: "New South Wales" }], total_limit: 10 } }, "observation-1")
     expect(request).toMatchObject({ url: "https://mapsdata.ai/api/v1/jobs", headers: { "Idempotency-Key": "observation-1" }, body: { total_limit: 10, limit_basis: "rows", max_emails_per_company: 1, include_variants: false } })
+  })
+  it("validates discovery without creating a job and exposes provider preflight reads", () => {
+    const parameters = { query: "Plumber", country: "au" as const, cities: [{ city: "Sydney", state: "New South Wales" }], total_limit: 10 }
+    const request = localRequest({ operation: "bulk_validate", parameters }, "observation-1")
+    expect(request.body).toMatchObject({ dry_run: true, total_limit: 10, limit_basis: "rows" })
+    expect(request.headers).toBeUndefined()
+    expect(localRequest({ operation: "category_validate", parameters: { name: "plumber", country: "au" } })).toMatchObject({ url: "https://mapsdata.ai/api/v1/categories/validate", method: "GET", query: { name: "plumber", country: "au" } })
+    expect(localRequest({ operation: "usage", parameters: {} })).toMatchObject({ url: "https://mapsdata.ai/api/v1/usage", method: "GET" })
+    expect(localRequest({ operation: "regions", parameters: { country: "ca" } })).toMatchObject({ query: { country: "ca" } })
+    expect(Schema.decodeUnknownEither(LocalReadInput)({ operation: "bulk_validate", parameters: { ...parameters, country: "in" } })._tag).toBe("Left")
   })
   it("rejects judge decisions outside the requested labels and probability range", () => {
     const input = { operation: "judge" as const, parameters: { state: "Public evidence", questions: { fit: { type: "choice" as const, instructions: "Evaluate fit", criteria: { yes: "Fits", no: "Does not fit" } } } } }

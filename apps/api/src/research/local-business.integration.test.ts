@@ -21,7 +21,7 @@ describe.skipIf(!url)("native local business execution (disposable database, scr
     fetch: async (raw, init) => {
       sent.push({ url: raw, headers: init.headers, ...(typeof init.body === "string" ? { body: init.body } : {}) })
       const path = new URL(raw).pathname
-      const body = path === "/api/v1/jobs" ? { id: "job_123", status: "queued" }
+      const body = path === "/api/v1/jobs" ? (typeof init.body === "string" && JSON.parse(init.body)["dry_run"] === true ? { dry_run: true, total_limit: 10 } : { id: "job_123", status: "queued" })
         : path === "/api/v1/jobs/job_123" ? { id: "job_123", status: "completed" }
         : { places: [{ title: "Public plumber", website: "https://example.test", echoed: token }] }
       return { status: failure ? 402 : 200, headers: { "content-type": "application/json" }, body: new TextEncoder().encode(JSON.stringify(body)), peerIp: "8.8.8.8" }
@@ -53,6 +53,14 @@ describe.skipIf(!url)("native local business execution (disposable database, scr
     failure = true
     expect(await run({ operation: "search", parameters: { q: "empty credit" } })).toMatchObject({ refused: "PAYMENT_REQUIRED" })
     failure = false
+    for (const input of [
+      { operation: "category_validate", parameters: { name: "plumber", country: "au" } },
+      { operation: "regions", parameters: { country: "au" } },
+      { operation: "usage", parameters: {} },
+    ] as const) expect(await run(input)).toMatchObject({ status: "OBSERVED" })
+    expect(await run({ operation: "bulk_validate", parameters: { query: "Plumber", country: "au", cities: [{ city: "Sydney", state: "New South Wales" }], total_limit: 10 } })).toMatchObject({ findings: { answer: { dry_run: true } }, coverage: { pending: false } })
+    expect(sent.filter(r => new URL(r.url).pathname === "/api/v1/jobs")).toHaveLength(1)
+    expect(JSON.parse(sent.at(-1)!.body!)).toMatchObject({ dry_run: true })
     const bulk = await run({ operation: "bulk_discovery", parameters: { query: "Plumber", country: "au", cities: [{ city: "Sydney", state: "New South Wales" }], total_limit: 10 } })
     expect(bulk).toMatchObject({ status: "OBSERVED", findings: { operation: "bulk_discovery", answer: { id: "job_123" } }, coverage: { pending: true } })
     expect(sent.at(-1)!.headers["Idempotency-Key"]).toBe(context.observationId)
@@ -68,7 +76,7 @@ describe.skipIf(!url)("native local business execution (disposable database, scr
     expect(sent.at(-1)!.url).toBe("https://mapsdata.ai/api/v1/jobs/job_123")
     expect(sent.every(r => !r.url.includes("treg"))).toBe(true)
     const calls = await db.query("SELECT status,provider FROM research_calls WHERE business_id=$1 ORDER BY started_at", [businessId])
-    expect(calls.rows).toHaveLength(4)
+    expect(calls.rows).toHaveLength(8)
     expect(calls.rows.some(r => r.status === "FAILED")).toBe(true)
   }, 120_000)
 })

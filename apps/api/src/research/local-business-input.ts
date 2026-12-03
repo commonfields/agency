@@ -10,6 +10,14 @@ const Url = Schema.String.pipe(Schema.maxLength(2000), Schema.filter(raw => {
 const step = <Name extends string, Fields extends Schema.Struct.Fields>(operation: Name, parameters: Fields) =>
   Schema.Struct({ operation: Schema.Literal(operation), parameters: Schema.Struct(parameters) })
 
+const Country = Schema.Literal("us", "ca", "uk", "au")
+const Category = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(120))
+const Discovery = {
+  query: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(300)), country: Country,
+  cities: Schema.Array(Schema.Struct({ city: Text, state: Text })).pipe(Schema.minItems(1), Schema.maxItems(5)),
+  total_limit: Schema.Int.pipe(Schema.between(1, 50)),
+}
+
 export const LocalReadInput = Schema.Union(
   step("search", { q: Text, language: Schema.optional(Text) }),
   step("reviews", { place_id: Text, sort: Schema.optional(Schema.Literal("newest")), cursor: Schema.optional(Text) }),
@@ -26,11 +34,12 @@ export const LocalReadInput = Schema.Union(
     lng: Schema.Number.pipe(Schema.finite(), Schema.between(-180, 180)), keyword: Text, place_id: Text,
     zoom: Schema.optional(Schema.Int.pipe(Schema.between(0, 18))),
   }),
-  step("bulk_discovery", {
-    query: Text, country: Schema.Literal("us", "ca", "uk", "au"),
-    cities: Schema.Array(Schema.Struct({ city: Text, state: Text })).pipe(Schema.minItems(1), Schema.maxItems(5)),
-    total_limit: Schema.Int.pipe(Schema.between(1, 50)),
-  }),
+  step("category_search", { q: Category, country: Schema.optional(Country), limit: Schema.optional(Limit) }),
+  step("category_validate", { name: Category, country: Schema.optional(Country) }),
+  step("regions", { country: Country }),
+  step("usage", {}),
+  step("bulk_validate", Discovery),
+  step("bulk_discovery", Discovery),
   step("judge", {
     state: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(10_000)),
     questions: Schema.Record({ key: Schema.String.pipe(Schema.maxLength(80)), value: Schema.Struct({

@@ -121,3 +121,21 @@ research observations. Missing transcripts and metrics remain unavailable.
 Public post and brand searches retain the provider's signed-out limit of 24 per search;
 a total count does not imply all results are accessible. Catalog views and
 engagement are inspiration evidence, not customer acquisition or ROI.
+
+## Direct local-business research
+
+OpenRecord implements its own orchestration over documented provider APIs; it
+neither embeds Treg code nor calls Treg's hosted service. Treg's current license
+requires prior written authorization for commercial embedded use. Reference:
+https://raw.githubusercontent.com/superdesigndev/treg/main/LICENSE.
+
+`local_business.read` includes MapsData category search/validation, region names,
+usage and `bulk_validate`, which pins `dry_run=true` and creates no job. Inspect
+these before bounded `bulk_discovery` (at most 50 rows across five named cities).
+MapsData currently documents US, Canada, UK and Australia. Serper Maps search is
+a separate source; neither establishes an owned global business index or a fixed
+$0.08 cost. Job reads require a saved submission observation for the same account
+and business. A results response supplies a short-lived download link, not an
+imported or verified prospect list. Provider data, inferred fit, email verification,
+and permission to send outreach remain distinct. Sources:
+https://mapsdata.ai/api and https://mapsdata.ai/api/v1/openapi.json.
