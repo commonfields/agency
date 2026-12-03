@@ -7,8 +7,8 @@ Practical notes for running this checkout locally. Architecture lives in
 
 - Desktop first: product and UI work goes into the macOS client,
   `apps/desktop`: Rust + Rune (not GPUI or Tauri), a standalone Cargo package
-  that reads the same API as the web app; see its README. After desktop UI
-  changes, rebuild and reinstall (`apps/desktop/scripts/bundle.sh --debug`,
+  that reads the same API as the web app. See the [desktop guide](docs/operations/desktop.md).
+  After desktop UI changes, rebuild and reinstall (`apps/desktop/scripts/bundle.sh --debug`,
   copy `dist/OpenRecord.app` to `/Applications/`), quit any running copy, and
   relaunch; spot-check all seven Analytics section tabs (Summary through AI
   discovery). The web app keeps working but gets no new UI unless asked for by name. The legacy `tauri-app`

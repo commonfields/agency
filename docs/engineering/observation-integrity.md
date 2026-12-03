@@ -23,7 +23,7 @@ data could flow into generative-AI metrics without any marker.
 sample and no cryptographic origin for exports. The AI shape is assembled
 from public documentation (impressions/pages/countries/devices/dates, no
 clicks). A `--report` declaration stays a user declaration. See
-`tests/fixtures/README.md`. If a genuine sample appears, validate
+[Test fixture provenance](test-fixtures.md). If a genuine sample appears, validate
 `parse_ai_csv` against it and drop the UNVERIFIED marking with evidence.
 
 **Export behavior note:** Search Console renders unavailable CTR/position

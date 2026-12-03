@@ -1,6 +1,6 @@
 # OpenRecord for macOS
 
-The web workspace as a native Rust app, drawn with
+The native macOS client, built in Rust with
 [Rune](https://github.com/anomalyco/rune) (pinned to a `dev` rev in
 `Cargo.toml`). It talks to the same API as `apps/web` and copies its design
 tokens from `apps/web/app/globals.css`.
@@ -8,12 +8,12 @@ tokens from `apps/web/app/globals.css`.
 It is a standalone Cargo package. The repository root is the frozen legacy
 CLI's workspace, and this app does not join it.
 
-## Run
+## Run the app
+
+Start the API before opening the app. [Local development](local-development.md)
 
 ```sh
-scripts/dev-up.sh                      # API on :3001
-cd apps/desktop
-cargo run                              # OPENRECORD_API_URL overrides the API address
+cargo run --manifest-path apps/desktop/Cargo.toml
 ```
 
 The session cookie is kept in `~/Library/Application Support/OpenRecord/session`
@@ -26,6 +26,8 @@ in the preferences, and changing it forgets the saved session so its cookie
 never reaches another host. `OPENRECORD_API_URL` still wins, for development.
 
 ## Install as an app
+
+Run the bundle commands from `apps/desktop`.
 
 ```sh
 scripts/bundle.sh            # dist/OpenRecord.app and dist/OpenRecord-<version>.dmg

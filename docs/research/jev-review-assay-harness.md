@@ -6,7 +6,7 @@ support). It has no live transport, no production imports, no database access,
 no human-judgment writes, and no automatic findings.
 
 The report, protocol, and verdict are in
-[`docs/research/jev-review-assay-v1.md`](../../docs/research/jev-review-assay-v1.md).
+[`docs/research/jev-review-assay-v1.md`](jev-review-assay-v1.md).
 The verdict is `JEV_ASSAY_BLOCKED_REFERENCE_LABELS` (it is also blocked on
 authorization). The recommendation is `DEFER`.
 
