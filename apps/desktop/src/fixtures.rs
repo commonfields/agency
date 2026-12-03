@@ -1583,3 +1583,19 @@ pub fn ai_search(s: &mut App) {
         }
     }
 }
+
+pub fn prospects(s: &mut App) {
+    page(s, Page::Prospects);
+    s.prospects.data=Load::Ready(serde_json::from_value(json!({
+        "listId":"list-1","offset":0,"nextOffset":null,
+        "lists":[{"id":"list-1","name":"Local partners","count":1}],
+        "prospects":[{"id":"prospect-1","list_id":"list-1","list_name":"Local partners","name":"Cedar Coffee","website":null,"phone":"+1 555 0100","address":"12 Cedar Street","rating":"3.2","review_count":8,
+            "observation_id":"observation-1","observed_at":"2026-12-04T00:00:00Z","email":"owner@example.test","contact_state":"OPTED_IN","contact_revision":2,"revision":1,"stage":"RESEARCHING","notes":"Owner requested a follow-up at our event."}],
+        "monitors":[{"id":"monitor-1","list_id":"list-1","query":"cafes in Bristol","enabled":false,"next_run_at":"2026-12-05T00:00:00Z","last_status":"OBSERVED","last_error":null}],
+        "signals":[{"id":"signal-1","name":"Cedar Coffee","kind":"NO_LISTED_WEBSITE","observation_id":"observation-1","created_at":"2026-12-04T00:00:00Z"}],
+        "settings":{"sender":"hello@example.test","postal_address":"10 Example Street"},"emailConnected":true,
+        "messages":[{"id":"message-1","prospect_id":"prospect-1","recipient":"owner@example.test","sender":"hello@example.test","subject":"The details you requested","body":"Hi, here are the details we discussed.\n\n10 Example Street\nUnsubscribe: https://example.test/unsubscribe","status":"DRAFT","failure":null}],
+        "coverage":"Fixture data for the native Prospects workspace."
+    })).expect("prospecting scene"));
+    s.prospects.list=Some("list-1".into());
+}

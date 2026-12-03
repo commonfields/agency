@@ -26,6 +26,7 @@ mod overview;
 pub use overview::number as overview_number;
 pub(crate) mod inbox;
 mod pages;
+mod prospects;
 mod shell;
 pub use shell::{Resize, TITLEBAR, TRAFFIC_LIGHT_INSET};
 mod settings;

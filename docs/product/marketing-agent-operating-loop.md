@@ -139,3 +139,44 @@ and business. A results response supplies a short-lived download link, not an
 imported or verified prospect list. Provider data, inferred fit, email verification,
 and permission to send outreach remain distinct. Sources:
 https://mapsdata.ai/api and https://mapsdata.ai/api/v1/openapi.json.
+
+## Prospect workspace and approved email
+
+The native Prospects workspace keeps named lists, paginated business records,
+contact permission, team-recorded stages and dated research evidence. Imports
+accept a saved `local_business.read` Maps-search observation from the same account
+and business; repeated imports reuse identities and retain observation snapshots.
+Each list is bounded to 1,000 prospects, displayed in pages of 100. MapsData signed
+download links remain downloads, not automatically imported CSVs.
+
+Daily monitors are created disabled. An operator enables the exact query in the
+workspace, authorizing provider charges. At most ten enabled monitors per business
+run once per 24 hours, within existing research quotas. Signals distinguish low
+ratings (3.5 or below), fewer than ten reviews, a rating decline and no listed
+website. A missing field does not prove the business has no website. Interrupted
+runs are recorded rather than replayed; pausing stops future calls but cannot
+recall one already in flight.
+
+The email queue uses the business's encrypted Resend connection and a verified
+sender. Resend prohibits cold outreach to scraped contacts; an operator must record
+opt-in and its evidence before approving an exact message. An agent can prepare
+copy, but cannot grant consent, enable monitoring, approve or send. Sender/contact
+changes invalidate pending approval. At most 20 messages can be approved per
+business per 24 hours. Unsubscribe, bounce and complaint suppression is checked
+again when a send is claimed. Once sending starts, cancellation cannot recall it.
+A provider timeout is UNKNOWN and is not automatically sent again. ACCEPTED means
+provider acceptance; DELIVERED is provider-reported delivery, never a reply or sale.
+Delivery readback checks the exact sender, recipient, subject and body. Monitoring
+and email delivery run as a scoped API scheduler; deployment must migrate `0124`
+before starting the updated server. No new worker process is required.
+
+Set `PUBLIC_API_BASE_URL` to the publicly reachable HTTPS API origin for email
+unsubscribe links (falls back to `APP_BASE_URL`). Local HTTP drafts can be reviewed,
+but cannot be approved for sending. If the origin changes, prepare fresh drafts.
+The public unsubscribe GET only presents confirmation; POST applies suppression.
+Neither route exposes the recipient or business. Credentials are entered through
+the native connection form and are never included in agent observations.
+
+Sources: https://resend.com/docs/api-reference/emails/send-email,
+https://resend.com/docs/api-reference/emails/retrieve-email,
+https://resend.com/legal/acceptable-use.

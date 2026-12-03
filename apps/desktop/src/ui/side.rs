@@ -175,6 +175,7 @@ fn tab_face(s: &App, item: &SideTab) -> (&'static rune::Icon, String) {
         SideTab::Analytics => (&icons::NAV_ANALYTICS, "Analytics".into()),
         SideTab::CampaignBrief => (&icons::BRIEFCASE, "Campaign brief".into()),
         SideTab::Page(crate::state::Page::Campaigns) => (&icons::NAV_CAMPAIGNS, "Campaigns".into()),
+        SideTab::Page(crate::state::Page::Prospects) => (&icons::NAV_CAMPAIGNS, "Prospects".into()),
         SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "UGC".into()),
         SideTab::Page(page) => (&icons::PANEL_RIGHT, page.label().into()),
         SideTab::Files => (&icons::FOLDER, "Files".into()),

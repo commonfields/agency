@@ -14,6 +14,11 @@ interface Meta {
  * whenNotToUse names the near-miss and the capability to use instead.
  */
 const META: Readonly<Record<string, Meta>> = {
+  read_prospects: { ns:"work",title:"Read prospect lists, signals and email delivery",not:"Not proof of verified contacts, opt-in, customers or revenue.",evidence:["observation"] },
+  create_prospect_list: { ns:"work",title:"Save a prospect list",not:"Not for contacting businesses.",evidence:["receipt"] },
+  import_prospects: { ns:"work",title:"Import scoped Maps research into a prospect list",not:"Not an opt-in or contact verification.",evidence:["receipt"] },
+  propose_prospect_monitor: { ns:"work",title:"Propose a disabled daily prospect search",not:"Not permission to start paid monitoring.",evidence:["proposal"] },
+  prepare_outreach_email: { ns:"work",title:"Prepare an exact email for approval",not:"Not permission to send. Requires operator-recorded opt-in and approval.",evidence:["proposal"] },
   create_artifact: { ns: "work", title: "Write and save a finished piece of work", not: "Not for changing an existing artifact (edit_artifact), a campaign plan (record_campaign_draft) or publishing (prepare_wordpress_change, prepare_page_change).", evidence: ["draft"] },
   edit_artifact: { ns: "work", title: "Change a saved artifact as a new version", not: "Not for a new piece (create_artifact) or for publishing it.", evidence: ["draft"] },
   read_artifact: { ns: "work", title: "Read a saved artifact's content", not: "Not for the list of artifacts (list_artifacts) or as evidence about the business.", evidence: ["none"] },

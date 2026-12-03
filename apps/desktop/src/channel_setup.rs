@@ -29,6 +29,7 @@ impl Kind {
             "revenue" => Self::Stripe,
             "wordpress" => Self::WordPress,
             "webflow" => Self::Webflow,
+            "resend" => Self::Research("resend"),
             "serper" => Self::Research("serper"),
             "scrapecreators" => Self::Research("scrapecreators"),
             "crawl4ai" => Self::Research("crawl4ai"),

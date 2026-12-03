@@ -21,6 +21,8 @@ pub enum Reply {
     Businesses(ApiResult<Vec<Business>>),
     /// The AI search page for a business, and a run of its tracked questions starting.
     AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
+    Prospects(String,u64,ApiResult<crate::prospects::Workspace>),
+    ProspectAction(String,ApiResult<()>),
     Ugc(String, ApiResult<crate::ugc::UgcResearch>),
     UgcCover(String, u64, String, Option<(u32, u32, Vec<u8>)>),
     UgcPost(String, u64, ApiResult<crate::ugc::PostDetail>),
@@ -470,6 +472,9 @@ impl Net {
             ))
         });
     }
+
+    pub fn prospects(&self,business:String,generation:u64,list:Option<String>,offset:usize) { self.spawn(move|c,send|{let r=c.prospects(&business,list.as_deref(),offset);send(Reply::Prospects(business,generation,r));}); }
+    pub fn prospect_action(&self,business:String,action:String,body:serde_json::Value) { self.spawn(move|c,send|{let r=c.prospect_action(&business,&action,body);send(Reply::ProspectAction(business,r));}); }
 
     pub fn ugc_post(&self, business: String, generation: u64, slug: String) {
         self.spawn(move |c, send| { let result = c.ugc_post(&business, &slug); send(Reply::UgcPost(business, generation, result)); });

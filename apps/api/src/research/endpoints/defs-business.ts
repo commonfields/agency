@@ -49,7 +49,7 @@ export const BUSINESS_PROVIDERS: ReadonlyArray<Provider> = [
     connect: { how: "In Mailchimp, Profile, Extras, API keys, create a key. It ends with your data centre, for example -us21.", url: "https://us1.admin.mailchimp.com/account/api/", format: /^[A-Za-z0-9]{20,}-[a-z]{2,4}\d{1,3}$/, example: "0123abcd...-us21" },
     note: "The business's own Mailchimp audiences and campaign reports." },
   { id: "resend", name: "Resend", hosts: ["api.resend.com"], auth: { kind: "bearer" },
-    connect: { how: "In Resend, API keys, create a key with full access (Resend has no read-only key; OpenRecord only reads with it).", url: "https://resend.com/api-keys", format: /^re_[A-Za-z0-9_]{20,}$/, example: "re_..." },
+    connect: { how: "In Resend, create an API key for your verified sending domain. Research reads account data; Prospects sends only exact operator-approved emails to opted-in contacts.", url: "https://resend.com/api-keys", format: /^re_[A-Za-z0-9_]{20,}$/, example: "re_..." },
     note: "The business's own Resend emails, audiences and sending domains, read-only." },
 ]
 

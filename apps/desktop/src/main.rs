@@ -11,6 +11,7 @@ mod ai_search;
 mod artifacts;
 mod backdrop;
 mod native_preview;
+mod prospects;
 mod page_shot;
 mod panel_thread;
 mod api;
@@ -228,6 +229,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("overview-events", fixtures::overview_events),
     ("campaigns", fixtures::campaigns),
     ("ugc", fixtures::ugc),
+    ("prospects", fixtures::prospects),
     ("ugc-catalog", fixtures::ugc_catalog),
     ("ugc-detail", fixtures::ugc_detail),
     ("ugc-brands", fixtures::ugc_brands),

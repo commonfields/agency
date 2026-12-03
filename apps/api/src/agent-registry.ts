@@ -1,3 +1,4 @@
+import { prospectDeclarations, dispatchProspecting } from "./prospecting.js"
 import { distributionDeclarations, dispatchDistribution } from "./campaign-distribution.js"
 // One registry for every tool the agent can call. Each entry declares what the
 // tool may do (read, save working memory, or propose work), whether repeating
@@ -71,6 +72,7 @@ const proposeCheckRun = (ctx: ToolContext, args: unknown) => Effect.gen(function
 
 const declared = (list: ReadonlyArray<ToolDeclaration>, name: string) => list.find(d => d.name === name)!
 export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
+  ...prospectDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "read_prospects" ? "read" : declaration.name.startsWith("prepare_") || declaration.name.startsWith("propose_") ? "propose" : "record", replay: declaration.name === "read_prospects" ? "safe" : "deduplicated", scope: "general", run: (ctx,args) => dispatchProspecting(ctx,declaration.name,args) })),
   ...distributionDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "prepare_campaign_distribution" ? "propose" : "read", replay: declaration.name === "prepare_campaign_distribution" ? "deduplicated" : "safe", scope: "general", run: (ctx, args) => dispatchDistribution(ctx, declaration.name, args) })),
   // A hosted campaign page: link an exact artifact revision, prepare it for approval, read delivery, issue a prelaunch test link.
   ...campaignPublicationDeclarations.map((declaration): AgentToolSpec => {

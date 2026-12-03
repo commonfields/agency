@@ -50,6 +50,7 @@ pub enum Page {
     Overview,
     Campaigns,
     Ugc,
+    Prospects,
     AiAnswers,
     Channels,
     /// The account menu's pages, in the app rather than the browser.
@@ -59,7 +60,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [Page::Inbox, Page::AiSearch, Page::AiDiscovery, Page::Overview, Page::Campaigns, Page::Ugc, Page::AiAnswers, Page::Channels];
+    pub const ALL: [Page; 9] = [Page::Inbox, Page::AiSearch, Page::AiDiscovery, Page::Overview, Page::Campaigns, Page::Ugc, Page::Prospects, Page::AiAnswers, Page::Channels];
 
     /// The AI presence tabs, one sidebar entry.
     pub fn ai(self) -> bool {
@@ -74,6 +75,7 @@ impl Page {
             Page::Overview => "Report",
             Page::Campaigns => "Campaigns",
             Page::Ugc => "UGC",
+            Page::Prospects => "Prospects",
             Page::AiAnswers => "AI accuracy",
             Page::Channels => "Channels",
             Page::Usage => "Usage",
@@ -95,6 +97,7 @@ impl Page {
             Page::Overview => "overview",
             Page::Campaigns => "campaigns",
             Page::Ugc => "ugc",
+            Page::Prospects => "prospects",
             Page::AiAnswers => "ai-answers",
             Page::Channels => "channels",
             Page::Usage => "usage",
@@ -539,6 +542,7 @@ pub struct App {
     pub ugc: Load<crate::ugc::UgcResearch>,
     pub ugc_browse: crate::ugc::Browse,
     pub ugc_catalog: crate::ugc::CatalogView,
+    pub prospects: crate::prospects::View,
     pub ai_search_days: u32,
     pub ai_search_starting: bool,
     pub ai_search_read: std::time::Instant,
@@ -797,6 +801,7 @@ impl App {
             ugc: Load::Idle,
             ugc_browse: crate::ugc::Browse::default(),
             ugc_catalog: crate::ugc::CatalogView::default(),
+            prospects: crate::prospects::View::default(),
             ai_search_days: 28,
             ai_search_starting: false,
             ai_search_read: std::time::Instant::now(),
@@ -1281,6 +1286,9 @@ impl App {
         // Home reads the AI search report: the last business's must not stay on screen.
         self.ai_search = Load::Idle;
         self.ugc = Load::Idle;
+        let prospect_generation=self.prospects.generation.wrapping_add(1);
+        self.prospects = crate::prospects::View::default();
+        self.prospects.generation=prospect_generation;
         self.ugc_browse = crate::ugc::Browse::default();
         let generation = self.ugc_catalog.generation.wrapping_add(1);
         let detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
@@ -1697,6 +1705,7 @@ impl App {
                     self.net.insights(id, self.days);
                 }
             }
+            Page::Prospects => self.refresh_prospects(),
             Page::Ugc => {
                 if self.ugc_catalog.saved {
                     self.refresh_ugc();
@@ -1932,6 +1941,14 @@ impl App {
         a.rechecking = true;
         a.error = None;
         self.net.recheck(business, a.claim.clone(), latest);
+    }
+
+    pub fn refresh_prospects(&mut self) {
+        if let Some(b)=self.active.clone() { self.prospects.generation=self.prospects.generation.wrapping_add(1);self.net.prospects(b,self.prospects.generation,self.prospects.list.clone(),self.prospects.offset); }
+    }
+    pub fn prospect_action(&mut self,action:&str,body:serde_json::Value) {
+        if self.prospects.busy { return; }
+        if let Some(b)=self.active.clone() { self.prospects.busy=true;self.prospects.error=None;self.net.prospect_action(b,action.to_string(),body); }
     }
 
     pub fn open_ugc_post(&mut self, post: crate::ugc::CatalogPost) {
@@ -3519,6 +3536,22 @@ impl App {
                     }
                 }
             },
+            Reply::Prospects(b,generation,result) if here(self,&b) && generation==self.prospects.generation => {
+                self.prospects.data=to_load(self.failed(result));
+                if let Load::Ready(data)=&self.prospects.data {
+                    if self.prospects.list.is_none() { self.prospects.list=data.list_id.clone(); }
+                    if let Some(sender)=&data.settings {
+                        if self.prospects.sender.text.is_empty() { self.prospects.sender=rune::TextEdit::new(&sender.sender); }
+                        if self.prospects.address.text.is_empty() { self.prospects.address=rune::TextEdit::new(&sender.postal_address); }
+                    }
+                }
+            }
+            Reply::ProspectAction(b,result) if here(self,&b) => {
+                self.prospects.busy=false;
+                let safe_error=result.as_ref().err().map(crate::prospects::error_message);
+                match self.failed(result) { Ok(())=>self.refresh_prospects(),Err(_)=>self.prospects.error=safe_error }
+            }
+            Reply::Prospects(..) | Reply::ProspectAction(..) => {}
             Reply::UgcPost(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.detail_generation => {
                 self.ugc_catalog.detail = to_load(self.failed(result));
                 if let Load::Ready(detail) = &self.ugc_catalog.detail {
