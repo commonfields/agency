@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -70,13 +71,29 @@ describe("the creator-post library", () => {
       expect(await readUgcCatalog(net, {})).toMatchObject({ stale: false, posts: [{ slug: "one" }] })
       up = false
       expect(await readUgcCatalog(net, {}, true)).toMatchObject({ stale: true, posts: [{ slug: "one" }] })
-      await new Promise(r => setTimeout(r, 50))
+      const saved = join(dir, `${createHash("sha256").update(catalogUrl({})).digest("hex")}.json`)
+      await vi.waitFor(async () => expect(JSON.parse(await readFile(saved, "utf8"))).toHaveProperty("body.formats"))
       resetUgcCache(dir)
       const down = netOf(() => ({ status: 503, body: "" }))
       vi.useFakeTimers({ now: Date.now() + 7 * 3_600_000, toFake: ["Date"] })
       expect(await readUgcCatalog(down, {})).toMatchObject({ stale: true, posts: [{ slug: "one" }] })
       expect(down.api).toHaveBeenCalledTimes(1)
     } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it("refuses symlinked cache entries without reading or overwriting the target", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ugc-cache-links-"))
+    const target = join(dir, "outside.json")
+    const href = catalogUrl({})
+    const original = JSON.stringify({ href, at: Date.now(), body: list([{ slug: "outside" }]) })
+    try {
+      await writeFile(target, original)
+      await symlink(target, join(dir, `${createHash("sha256").update(href).digest("hex")}.json`))
+      resetUgcCache(dir)
+      expect(await readUgcCatalog(netOf(() => ({ status: 503, body: "" })), {})).toBeNull()
+      expect(await readUgcCatalog(fixtureNet(list([{ slug: "live" }])), {})).toMatchObject({ posts: [{ slug: "live" }] })
+      expect(await readFile(target, "utf8")).toBe(original)
+    } finally { resetUgcCache(); await rm(dir, { recursive: true, force: true }) }
   })
 
   it("reads one post with transcript, figures and rates, and never asks for an unsafe slug", async () => {

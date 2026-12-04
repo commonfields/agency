@@ -54,7 +54,11 @@ export const sendOutreachOnce = Effect.gen(function*() {
  if(result.right.status<200 || result.right.status>=300 || decoded._tag==="Left") {
   const ambiguous=result.right.status>=500 || result.right.status===429 || (result.right.status>=200 && result.right.status<300)
   yield* sql`UPDATE outreach_messages SET status=${ambiguous?"UNKNOWN":"FAILED"},failure=${ambiguous?"ProviderOutcomeUnknown":"ProviderRejected"} WHERE id=${message.id} AND status='SENDING'`
- }else yield* sql`UPDATE outreach_messages SET status='ACCEPTED',provider_id=${decoded.right.id} WHERE id=${message.id} AND status='SENDING'`
+ }else{
+  yield* sql`UPDATE outreach_messages SET status='ACCEPTED',provider_id=${decoded.right.id} WHERE id=${message.id} AND status='SENDING'`
+  // Sent means contacted, unless the team already moved it further along.
+  yield* sql`UPDATE prospects SET stage='CONTACTED',revision=revision+1,updated_at=now() FROM outreach_messages m WHERE m.id=${message.id} AND prospects.id=m.prospect_id AND prospects.stage IN ('NEW','RESEARCHING','READY')`
+ }
  return true
 })
 export const refreshOutreachOnce = Effect.gen(function*() {
@@ -78,6 +82,11 @@ export const refreshOutreachOnce = Effect.gen(function*() {
  }))
  return true
 })
+/** "dentist in Mumbai" or "cafe in Austin, US": the kind, the city and an optional country code. */
+export const parseMonitorQuery=(query:string)=>{
+ const m=query.trim().match(/^(.{2,60}?)\s+in\s+(.{2,80}?)(?:,\s*([A-Za-z]{2}))?$/i)
+ return m?{category:m[1]!,city:m[2]!,...(m[3]?{country:m[3].toUpperCase()}:{})}:null
+}
 /** One scheduled paid search per monitor per day; an interrupted claim is recorded, never replayed. */
 export const monitorProspectsOnce = Effect.gen(function*() {
  const sql=yield* SqlClient.SqlClient
@@ -95,7 +104,12 @@ export const monitorProspectsOnce = Effect.gen(function*() {
  }))
  if(!m)return false
  const ctx={businessId:String(m["business_id"]),accountId:String(m["account_id"]),userId:String(m["enabled_by"])}
- const result=yield* runResearch(ctx,{capability:"local_business.read",question:`Monitor public business opportunities: ${String(m["query"])}`.slice(0,500),input:{operation:"search",parameters:{q:String(m["query"])}}},m.runId).pipe(Effect.either)
+ // A connected Maps provider adds ratings and reviews, so it goes first; without one, "dentist in Mumbai, IN" runs the built-in map search.
+ const provider=(yield* credentialFor(String(m["business_id"]),"serper"))!==null
+ const where=provider?null:parseMonitorQuery(String(m["query"]))
+ const result=yield* (where
+  ? runResearch(ctx,{capability:"places.search",question:`Monitor new businesses: ${String(m["query"])}`.slice(0,500),input:{...where,limit:300}},m.runId)
+  : runResearch(ctx,{capability:"local_business.read",question:`Monitor public business opportunities: ${String(m["query"])}`.slice(0,500),input:{operation:"search",parameters:{q:String(m["query"])}}},m.runId)).pipe(Effect.either)
  const data=result._tag==="Right"?Schema.decodeUnknownEither(Schema.Struct({observationId:Schema.UUID,status:Schema.String}))(result.right.data):null
  let status="FAILED",observation:string|null=null,imported=0
  if(data?._tag==="Right"){

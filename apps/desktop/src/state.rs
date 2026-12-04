@@ -1947,7 +1947,19 @@ impl App {
     }
     pub fn prospect_action(&mut self,action:&str,body:serde_json::Value) {
         if self.prospects.busy { return; }
-        if let Some(b)=self.active.clone() { self.prospects.busy=true;self.prospects.error=None;self.net.prospect_action(b,action.to_string(),body); }
+        if let Some(b)=self.active.clone() { self.prospects.busy=true;self.prospects.error=None;self.prospects.done=None;self.net.prospect_action(b,action.to_string(),body); }
+    }
+
+    /// Opens a business from the prospect table in its popup, with its fields filled from what is saved.
+    pub fn open_prospect(&mut self, id: &str) {
+        let Some(p) = self.prospects.data.ready().and_then(|d| d.prospects.iter().find(|p| p.id == id)).cloned() else { return; };
+        self.prospects.selected = Some(p.id.clone());
+        self.prospects.email = rune::TextEdit::new(p.email.as_deref().or(p.public_email.as_deref()).unwrap_or(""));
+        self.prospects.notes = rune::TextEdit::new(&p.notes);
+        self.prospects.consent = rune::TextEdit::new("");
+        self.prospects.subject = rune::TextEdit::new("");
+        self.prospects.body = rune::TextEdit::new("");
+        self.prospects.error = None;
     }
 
     /// Opens a post in the popup over the library.
@@ -3580,7 +3592,7 @@ impl App {
             Reply::ProspectAction(b,result) if here(self,&b) => {
                 self.prospects.busy=false;
                 let safe_error=result.as_ref().err().map(crate::prospects::error_message);
-                match self.failed(result) { Ok(())=>self.refresh_prospects(),Err(_)=>self.prospects.error=safe_error }
+                match self.failed(result) { Ok(value)=>{ self.prospects.done=crate::prospects::outcome(&value); self.refresh_prospects() },Err(_)=>self.prospects.error=safe_error }
             }
             Reply::Prospects(..) | Reply::ProspectAction(..) => {}
             Reply::UgcPost(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.detail_generation => {

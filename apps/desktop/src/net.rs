@@ -22,7 +22,7 @@ pub enum Reply {
     /// The AI search page for a business, and a run of its tracked questions starting.
     AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
     Prospects(String,u64,ApiResult<crate::prospects::Workspace>),
-    ProspectAction(String,ApiResult<()>),
+    ProspectAction(String,ApiResult<serde_json::Value>),
     Ugc(String, ApiResult<crate::ugc::UgcResearch>),
     UgcCover(String, String, Option<(u32, u32, Vec<u8>)>),
     UgcPost(String, u64, ApiResult<crate::ugc::PostDetail>),

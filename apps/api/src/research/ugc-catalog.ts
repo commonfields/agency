@@ -11,9 +11,9 @@
 // call. Everything that comes back is untrusted third-party data, checked
 // field by field, and media is only accepted from the library's own host.
 import { createHash } from "node:crypto"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { readContainedFile, writeContainedFile } from "@openrecord/fs-containment"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { Effect, Schema } from "effect"
 import type { ResearchNetService } from "./net.js"
 import { refuse, type AnyCapability } from "./types.js"
@@ -36,20 +36,26 @@ let diskDir: string | null = process.env["VITEST"] ? null : (process.env["OPENRE
 /** Tests: forget every copy, and keep copies on disk only in `dir`. */
 export const resetUgcCache = (dir: string | null = null) => { memory.clear(); inflight.clear(); diskDir = dir }
 
-const fileOf = (href: string) => diskDir ? join(diskDir, `${createHash("sha256").update(href).digest("hex")}.json`) : null
+// The configured directory's parent must exist; cache failures never prevent a live read.
+const fileOf = (href: string) => diskDir ? {
+  root: dirname(diskDir),
+  candidate: `${basename(diskDir)}/${createHash("sha256").update(href).digest("hex")}.json`,
+} : null
 const readDisk = async (href: string): Promise<Entry | null> => {
   const file = fileOf(href)
   if (!file) return null
   try {
-    const e = JSON.parse(await readFile(file, "utf8")) as { href?: unknown; at?: unknown; body?: unknown }
+    const stored = await readContainedFile(file.root, file.candidate)
+    if (!stored) return null
+    const e = JSON.parse(new TextDecoder().decode(stored.bytes)) as { href?: unknown; at?: unknown; body?: unknown }
     return e.href === href && typeof e.at === "number" ? { at: e.at, body: e.body } : null
   } catch { return null }
 }
-const remember = (href: string, entry: Entry) => {
+const remember = async (href: string, entry: Entry) => {
   if (memory.size >= 500) memory.delete(memory.keys().next().value!)
   memory.set(href, entry)
   const file = fileOf(href)
-  if (file) void mkdir(diskDir!, { recursive: true }).then(() => writeFile(file, JSON.stringify({ href, ...entry }))).catch(() => undefined)
+  if (file) await writeContainedFile(file.root, file.candidate, JSON.stringify({ href, ...entry }), { createParents: true }).catch(() => undefined)
 }
 
 const fetchJson = async (net: ResearchNetService, href: string): Promise<unknown> => {
@@ -61,9 +67,9 @@ const fetchJson = async (net: ResearchNetService, href: string): Promise<unknown
 const load = (net: ResearchNetService, href: string, valid: (body: unknown) => boolean) => {
   const running = inflight.get(href)
   if (running) return running
-  const p = fetchJson(net, href).then(body => {
+  const p = fetchJson(net, href).then(async body => {
     if (body === null || !valid(body)) return null
-    remember(href, { at: Date.now(), body })
+    await remember(href, { at: Date.now(), body })
     return body
   }).finally(() => inflight.delete(href))
   inflight.set(href, p)

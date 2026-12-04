@@ -8,6 +8,10 @@ import type { ToolContext, ToolDeclaration } from "./agent-registry.js"
 import { decode, json, operatorSessionFor, readJson, type WithSession } from "./record-routes.js"
 import { credentialFor } from "./research/endpoints/run.js"
 import * as Input from "./prospecting-input.js"
+import { researchNet } from "./research/net.js"
+import { checkWebsite } from "./research/places.js"
+import { runResearch } from "./research/tools.js"
+import { rememberLesson } from "./business-memory.js"
 
 export class ProspectRefused extends Data.TaggedError("ProspectRefused")<{ reason: string }> {}
 export const rejectProspect = (reason: string) => Effect.fail(new ProspectRefused({ reason }))
@@ -35,9 +39,10 @@ export const importProspects = (ctx: ToolContext, raw: unknown) => Effect.gen(fu
  const input = yield* Schema.decodeUnknown(Input.ImportProspects)(raw), sql = yield* SqlClient.SqlClient
  return yield* sql.withTransaction(Effect.gen(function*() {
   const list = (yield* sql`SELECT id FROM prospect_lists WHERE id=${input.listId} AND business_id=${ctx.businessId} FOR UPDATE`)[0]
-  const evidence = (yield* sql`SELECT findings,observed_at FROM research_observations WHERE id=${input.observationId} AND account_id=${ctx.accountId}
-   AND business_id=${ctx.businessId} AND operation='local_business.read' AND status='OBSERVED'`)[0]
+  const evidence = (yield* sql`SELECT operation,findings,observed_at FROM research_observations WHERE id=${input.observationId} AND account_id=${ctx.accountId}
+   AND business_id=${ctx.businessId} AND operation IN ('local_business.read','places.search') AND status='OBSERVED'`)[0]
   if (!list || !evidence) return yield* Effect.fail(new AgentNotInScope())
+  if (evidence["operation"] === "places.search") return yield* importMapPlaces(ctx, input.listId, input.observationId, evidence["findings"], evidence["observed_at"] as Date)
   const parsed = Schema.decodeUnknownEither(Input.PlaceObservation)(evidence["findings"])
   if (parsed._tag === "Left") return yield* rejectProspect("ImportRequiresMapsSearchObservation")
   const count = Number((yield* sql`SELECT count(*) AS n FROM prospects WHERE list_id=${input.listId}`)[0]?.["n"])
@@ -68,6 +73,113 @@ export const importProspects = (ctx: ToolContext, raw: unknown) => Effect.gen(fu
   return { imported, skipped, limit:1000 }
  }))
 })
+/** Businesses from the built-in map search into a list: up to 300 a time and 1,000 a list, deduplicated by their map identity. */
+const importMapPlaces = (ctx: Pick<ToolContext,"businessId">, listId: string, observationId: string, findings: unknown, observedAt: Date) => Effect.gen(function*() {
+ const sql = yield* SqlClient.SqlClient
+ const parsed = Schema.decodeUnknownEither(Input.MapObservation)(findings)
+ if (parsed._tag === "Left") return yield* rejectProspect("ImportRequiresMapsSearchObservation")
+ const count = Number((yield* sql`SELECT count(*) AS n FROM prospects WHERE list_id=${listId}`)[0]?.["n"])
+ let imported = 0, skipped = 0
+ for (const raw of parsed.right.places.slice(0, 300)) {
+  const d = Schema.decodeUnknownEither(Input.MapPlace)(raw)
+  if (d._tag === "Left") { skipped++; continue }
+  const p = d.right, website = publicWebsite(p.website ?? undefined), identity = digest(`osm:${p.osmId}`)
+  const exists = (yield* sql`SELECT id FROM prospects WHERE list_id=${listId} AND identity_key=${identity}`)[0]
+  if (!exists && count + imported >= 1000) { skipped++; continue }
+  const email = p.email && Input.EmailPattern.test(p.email) ? p.email.toLowerCase() : null
+  const socials = p.socials.filter(x => x.url).slice(0, 10)
+  const saved = (yield* sql`INSERT INTO prospects(business_id,list_id,identity_key,name,website,phone,address,observation_id,observed_at,category,city,socials,public_email)
+   VALUES(${ctx.businessId},${listId},${identity},${p.name},${website},${p.phone?.slice(0,100) ?? null},${p.address?.slice(0,1000) ?? null},${observationId},${observedAt},
+    ${(p.kind ?? parsed.right.category).slice(0,80)},${(p.city ?? parsed.right.area).slice(0,120)},${JSON.stringify(socials)}::jsonb,${email})
+   ON CONFLICT(list_id,identity_key) DO UPDATE SET name=EXCLUDED.name,website=EXCLUDED.website,phone=EXCLUDED.phone,address=EXCLUDED.address,category=EXCLUDED.category,city=EXCLUDED.city,
+    socials=EXCLUDED.socials,public_email=coalesce(prospects.public_email,EXCLUDED.public_email),observation_id=EXCLUDED.observation_id,observed_at=EXCLUDED.observed_at,revision=prospects.revision+1,updated_at=now()
+   WHERE prospects.observed_at <= EXCLUDED.observed_at RETURNING id`)[0]
+  if (!saved) { skipped++; continue }
+  yield* sql`INSERT INTO prospect_evidence(prospect_id,observation_id,snapshot) VALUES(${saved["id"] as string},${observationId},${JSON.stringify(p)}::jsonb) ON CONFLICT DO NOTHING`
+  if (!website) yield* sql`INSERT INTO prospect_signals(prospect_id,observation_id,kind) VALUES(${saved["id"] as string},${observationId},'NO_LISTED_WEBSITE') ON CONFLICT DO NOTHING`
+  imported++
+ }
+ return { imported, skipped, limit: 1000 }
+})
+
+/** Built-in search and import in one step: businesses of one kind in one city, from open map data, into a list. */
+export const findProspects = (ctx: ToolContext, raw: unknown) => Effect.gen(function*() {
+ yield* prospectScope(ctx)
+ const input = yield* Schema.decodeUnknown(Input.FindProspects)(raw), sql = yield* SqlClient.SqlClient
+ if (!(yield* sql`SELECT id FROM prospect_lists WHERE id=${input.listId} AND business_id=${ctx.businessId}`)[0]) return yield* Effect.fail(new AgentNotInScope())
+ const research = yield* runResearch(ctx, { capability: "places.search", question: `Find ${input.category} businesses in ${input.city} for a prospect list`.slice(0, 500),
+  input: { category: input.category, city: input.city, ...(input.country ? { country: input.country } : {}), limit: 300 } })
+ const data = research.data as { status?: string; observationId?: string; recovery?: string }
+ if (data.status !== "OBSERVED" || !data.observationId) return { found: 0, imported: 0, status: data.status ?? "UNAVAILABLE", note: data.recovery ?? "No businesses found." }
+ const result = yield* importProspects(ctx, { listId: input.listId, observationId: data.observationId })
+ return { ...result, observationId: data.observationId, status: "OBSERVED" }
+})
+
+/** OpenRecord reads each prospect's own website and records what it finds: flags, published emails, social accounts and the people named. */
+export const checkProspectWebsites = (ctx: Pick<ToolContext,"accountId"|"businessId">, raw: unknown) => Effect.gen(function*() {
+ yield* prospectScope(ctx)
+ const input = yield* Schema.decodeUnknown(Input.CheckWebsites)(raw), sql = yield* SqlClient.SqlClient
+ const rows = yield* sql`SELECT id,website FROM prospects WHERE business_id=${ctx.businessId} AND list_id=${input.listId} AND website IS NOT NULL
+  AND (checked_at IS NULL OR checked_at < now()-interval '7 days') ORDER BY checked_at NULLS FIRST,updated_at DESC LIMIT ${input.limit ?? 25}`
+ const net = yield* researchNet
+ const now = new Date()
+ const checks = yield* Effect.forEach(rows, r => Effect.promise(() => checkWebsite(net, String(r["website"]), now).catch(() => null)).pipe(Effect.map(check => ({ id: String(r["id"]), check }))), { concurrency: 4 })
+ let checked = 0
+ for (const { id, check } of checks) {
+  if (!check) continue
+  checked++
+  const email = check.emails.find(e => Input.EmailPattern.test(e)) ?? null
+  yield* sql`UPDATE prospects SET website_check=${JSON.stringify(check)}::jsonb,checked_at=now(),public_email=coalesce(public_email,${email}),
+   socials=CASE WHEN jsonb_array_length(socials)=0 THEN ${JSON.stringify(check.socials)}::jsonb ELSE socials END WHERE id=${id}`
+  yield* sql`DELETE FROM prospect_signals WHERE prospect_id=${id} AND observation_id IS NULL`
+  for (const kind of check.signals) yield* sql`INSERT INTO prospect_signals(prospect_id,observation_id,kind) VALUES(${id},NULL,${kind}) ON CONFLICT DO NOTHING`
+  for (const person of check.people.slice(0, 20)) yield* sql`INSERT INTO prospect_people(prospect_id,name,role,email,linkedin,source_url) VALUES(${id},${person.name.slice(0,120)},${person.role?.slice(0,120) ?? null},
+   ${person.email && Input.EmailPattern.test(person.email) ? person.email.toLowerCase() : null},${person.linkedin?.slice(0,300) ?? null},${person.source.slice(0,600)})
+   ON CONFLICT(prospect_id,name) DO UPDATE SET role=coalesce(EXCLUDED.role,prospect_people.role),email=coalesce(EXCLUDED.email,prospect_people.email),linkedin=coalesce(EXCLUDED.linkedin,prospect_people.linkedin)`
+ }
+ const remaining = Number((yield* sql`SELECT count(*) AS n FROM prospects WHERE list_id=${input.listId} AND website IS NOT NULL AND (checked_at IS NULL OR checked_at < now()-interval '7 days')`)[0]?.["n"])
+ return { checked, remaining, note: "Flags are OpenRecord's reading of each website now. Published emails are not verified and are not permission to contact." }
+})
+
+/** What outreach got back, by kind of business, by flag and by subject line: sent, delivered, replied, won and lost. Replies and wins are the stages the team records. */
+export const readOutreachResults = (ctx: Pick<ToolContext,"accountId"|"businessId">) => Effect.gen(function*() {
+ yield* prospectScope(ctx)
+ const sql = yield* SqlClient.SqlClient
+ const sent = sql`SELECT DISTINCT ON (m.prospect_id) m.prospect_id, m.subject, m.status, p.category, p.stage,
+  (SELECT coalesce(array_agg(DISTINCT s.kind),'{}') FROM prospect_signals s WHERE s.prospect_id=p.id AND s.kind<>'EMAIL_FOUND') AS flags
+  FROM outreach_messages m JOIN prospects p ON p.id=m.prospect_id WHERE m.business_id=${ctx.businessId} AND m.status IN ('ACCEPTED','DELIVERED','BOUNCED','COMPLAINED','UNKNOWN')
+  ORDER BY m.prospect_id, m.created_at`
+ const rows = (yield* sent) as ReadonlyArray<Record<string, unknown>>
+ type Tally = { sent: number; delivered: number; bounced: number; replied: number; won: number; lost: number }
+ const tally = (list: ReadonlyArray<Record<string, unknown>>): Tally => ({
+  sent: list.length, delivered: list.filter(r => r["status"] === "DELIVERED").length, bounced: list.filter(r => r["status"] === "BOUNCED" || r["status"] === "COMPLAINED").length,
+  replied: list.filter(r => ["REPLIED","WON"].includes(String(r["stage"]))).length, won: list.filter(r => r["stage"] === "WON").length, lost: list.filter(r => r["stage"] === "LOST").length })
+ const by = (key: (r: Record<string, unknown>) => ReadonlyArray<string>) => {
+  const groups = new Map<string, Array<Record<string, unknown>>>()
+  for (const r of rows) for (const k of key(r)) groups.set(k, [...(groups.get(k) ?? []), r])
+  return [...groups.entries()].map(([name, list]) => ({ name, ...tally(list), replyRatePct: list.length ? Math.round(tally(list).replied / list.length * 1000) / 10 : 0 })).sort((a, b) => b.sent - a.sent).slice(0, 15)
+ }
+ return {
+  total: tally(rows),
+  byCategory: by(r => [String(r["category"] ?? "Unknown")]),
+  byFlag: by(r => (r["flags"] as string[] | null)?.length ? r["flags"] as string[] : ["No flags"]),
+  bySubject: by(r => [String(r["subject"])]),
+  note: "One row per business contacted (its first email). Replied and won are the stages your team recorded, not read from inboxes. Small groups say little: under 10 sent is an anecdote, not a pattern.",
+ }
+})
+
+/** A recorded reply, win or loss after outreach becomes a lesson the agent starts every chat with. */
+const outreachLesson = (ctx: Pick<ToolContext,"accountId"|"businessId"|"userId">, prospectId: string, stage: string) => Effect.gen(function*() {
+ const sql = yield* SqlClient.SqlClient
+ const r = (yield* sql`SELECT p.name,p.category,m.subject,
+  (SELECT string_agg(DISTINCT s.kind, ', ') FROM prospect_signals s WHERE s.prospect_id=p.id AND s.kind<>'EMAIL_FOUND') AS flags
+  FROM prospects p JOIN outreach_messages m ON m.prospect_id=p.id AND m.status IN ('ACCEPTED','DELIVERED')
+  WHERE p.id=${prospectId} AND p.business_id=${ctx.businessId} ORDER BY m.created_at LIMIT 1`)[0]
+ if (!r) return
+ const outcome = stage === "WON" ? "became a customer" : stage === "REPLIED" ? "replied" : "said no"
+ yield* rememberLesson(ctx, `Outreach: ${String(r["name"])} (${String(r["category"] ?? "business")}${r["flags"] ? `, flagged ${String(r["flags"]).toLowerCase().replace(/_/g, " ")}` : ""}) ${outcome} after the email "${String(r["subject"])}".`, "OUTCOME_NOTE")
+}).pipe(Effect.catchAllCause(() => Effect.void))
+
 export const readProspecting = (ctx: Pick<ToolContext,"accountId"|"businessId">, browse:typeof Input.BrowseProspects.Type = {}) => Effect.gen(function*() {
  yield* prospectScope(ctx)
  const sql = yield* SqlClient.SqlClient
@@ -75,7 +187,10 @@ export const readProspecting = (ctx: Pick<ToolContext,"accountId"|"businessId">,
  WHERE l.business_id=${ctx.businessId} GROUP BY l.id ORDER BY l.created_at DESC LIMIT 100`
  const listId=browse.listId ?? (typeof lists[0]?.["id"] === "string" ? lists[0]["id"] : null)
  const offset=browse.offset ?? 0
- const prospects = yield* sql`SELECT p.*,l.name AS list_name FROM prospects p JOIN prospect_lists l ON l.id=p.list_id WHERE p.business_id=${ctx.businessId} AND p.list_id=${listId} ORDER BY p.updated_at DESC,p.id LIMIT 100 OFFSET ${offset}`
+ const prospects = yield* sql`SELECT p.*,l.name AS list_name,
+  (SELECT coalesce(array_agg(DISTINCT s.kind),'{}') FROM prospect_signals s WHERE s.prospect_id=p.id) AS signal_kinds,
+  (SELECT coalesce(json_agg(json_build_object('name',pp.name,'role',pp.role,'email',pp.email,'linkedin',pp.linkedin) ORDER BY pp.name),'[]') FROM prospect_people pp WHERE pp.prospect_id=p.id) AS people
+  FROM prospects p JOIN prospect_lists l ON l.id=p.list_id WHERE p.business_id=${ctx.businessId} AND p.list_id=${listId} ORDER BY p.updated_at DESC,p.id LIMIT 100 OFFSET ${offset}`
  const monitors = yield* sql`SELECT * FROM prospect_monitors WHERE business_id=${ctx.businessId} ORDER BY next_run_at LIMIT 100`
  const signals = yield* sql`SELECT s.*,p.name FROM prospect_signals s JOIN prospects p ON p.id=s.prospect_id WHERE p.business_id=${ctx.businessId} ORDER BY s.created_at DESC LIMIT 100`
  const messages = yield* sql`SELECT id,prospect_id,recipient,sender,subject,body,status,provider_id,failure,created_at FROM outreach_messages WHERE business_id=${ctx.businessId} ORDER BY created_at DESC LIMIT 100`
@@ -148,14 +263,17 @@ export const approveOutreach = (ctx: ToolContext, id: string) => Effect.gen(func
  }))
 })
 export const prospectDeclarations: ReadonlyArray<ToolDeclaration> = [
- { name:"read_prospects",description:"Read saved prospect lists, source observations, monitoring and email approval/delivery states. Accepts listId and offset; returns 100 prospects per page. Research-only contacts are not opted in. Do not infer consent or sales from presence or email activity.",parametersJsonSchema:JSONSchema.make(Input.BrowseProspects) },
- { name:"create_prospect_list",description:"Create or reuse a durable named prospect list for this business.",parametersJsonSchema:JSONSchema.make(Input.CreateList) },
- { name:"import_prospects",description:"Import at most 50 Maps search results from a saved local_business.read search observation owned by this business. Preserves dated evidence and deduplicates identities. Does not authorize contacting anyone.",parametersJsonSchema:JSONSchema.make(Input.ImportProspects) },
- { name:"propose_prospect_monitor",description:"Create a disabled daily Maps-search monitor for a list. The operator enables it in Prospects after reviewing the query and provider charges. Cannot enable paid monitoring.",parametersJsonSchema:JSONSchema.make(Input.CreateMonitor) },
- { name:"prepare_outreach_email",description:"Save one immutable email draft for exact operator approval. Requires an operator-configured sender and contact. The operator must record opt-in before sending through Resend; public contacts and research never establish permission. Nothing sent. Repeated identical copy reuses the original message.",parametersJsonSchema:JSONSchema.make(Input.DraftEmail) },
+ { name:"read_prospects",description:"Read prospect lists (100 per page by listId and offset): each business's flags, website check, people, stage and contact permission, plus monitors and email states. Research contacts are not opt-in.",parametersJsonSchema:JSONSchema.make(Input.BrowseProspects) },
+ { name:"create_prospect_list",description:"Create or reuse a named prospect list.",parametersJsonSchema:JSONSchema.make(Input.CreateList) },
+ { name:"import_prospects",description:"Import businesses into a list from a saved places.search or local_business.read search observation. Grants no permission to contact.",parametersJsonSchema:JSONSchema.make(Input.ImportProspects) },
+ { name:"find_prospects",description:"Built in, worldwide, no account: find one kind of business (category) in a city from open map data into a list. Give the country code for common city names.",parametersJsonSchema:JSONSchema.make(Input.FindProspects) },
+ { name:"check_prospect_websites",description:"Built in: read up to 40 prospects' websites in a list and record flags (website down, no HTTPS, outdated, no online booking or ordering, no social links, runs ads), published emails and named people. Repeat for the rest.",parametersJsonSchema:JSONSchema.make(Input.CheckWebsites) },
+ { name:"read_outreach_results",description:"Read outreach outcomes (sent, delivered, replied, won, lost) by kind of business, flag and subject. Read it before writing outreach.",parametersJsonSchema:JSONSchema.make(Schema.Struct({})) },
+ { name:"propose_prospect_monitor",description:"Propose a paused daily search for a list (\"dentist in Austin, US\"); the operator turns it on.",parametersJsonSchema:JSONSchema.make(Input.CreateMonitor) },
+ { name:"prepare_outreach_email",description:"Save one email draft for the operator's exact approval. Needs a sender and contact; sending needs recorded opt-in. Sends nothing.",parametersJsonSchema:JSONSchema.make(Input.DraftEmail) },
 ]
 export const dispatchProspecting = (ctx: ToolContext,name: string,raw: unknown) => Effect.gen(function*() {
- const data = yield* (name === "read_prospects" ? readProspecting(ctx,yield* Schema.decodeUnknown(Input.BrowseProspects)(raw)) : name === "create_prospect_list" ? createProspectList(ctx,raw) : name === "import_prospects" ? importProspects(ctx,raw) : name === "propose_prospect_monitor" ? createProspectMonitor(ctx,raw) : prepareOutreach(ctx,raw))
+ const data = yield* (name === "read_prospects" ? readProspecting(ctx,yield* Schema.decodeUnknown(Input.BrowseProspects)(raw)) : name === "create_prospect_list" ? createProspectList(ctx,raw) : name === "import_prospects" ? importProspects(ctx,raw) : name === "find_prospects" ? findProspects(ctx,raw) : name === "read_outreach_results" ? readOutreachResults(ctx) : name === "check_prospect_websites" ? checkProspectWebsites(ctx,raw) : name === "propose_prospect_monitor" ? createProspectMonitor(ctx,raw) : prepareOutreach(ctx,raw))
  return { summary:"Prospecting records updated or read; no message sent and no monitor enabled",citations:[],data }
 })
 
@@ -177,6 +295,8 @@ export const prospectingApi = (withSession: WithSession) => {
   let data: unknown
   if (action === "list") data=yield* createProspectList(ctx,raw)
   else if (action === "import") data=yield* importProspects(ctx,raw)
+  else if (action === "find") data=yield* findProspects(ctx,raw)
+  else if (action === "check") data=yield* checkProspectWebsites(ctx,raw)
   else if (action === "monitor") data=yield* createProspectMonitor(ctx,raw)
   else if (action === "contact") data=yield* setProspectContact(ctx,raw)
   else if (action === "draft") data=yield* prepareOutreach(ctx,raw)
@@ -189,6 +309,7 @@ export const prospectingApi = (withSession: WithSession) => {
    const i=decode(Input.ProspectStage,raw); if(!i)return yield* json(422,{_tag:"InvalidRequest"})
    data=yield* sql`UPDATE prospects SET stage=${i.stage},notes=${i.notes},revision=revision+1,updated_at=now() WHERE id=${i.prospectId} AND business_id=${ctx.businessId} AND revision=${i.revision} RETURNING id`
    if(Array.isArray(data) && !data.length)return yield* rejectProspect("ProspectChangedRefreshFirst")
+   if(["REPLIED","WON","LOST"].includes(i.stage)) yield* outreachLesson(ctx,i.prospectId,i.stage)
   } else {
    const i=decode(Input.ToggleMonitor,raw); if(!i)return yield* json(422,{_tag:"InvalidRequest"})
    data=yield* sql.withTransaction(Effect.gen(function*(){
@@ -200,5 +321,5 @@ export const prospectingApi = (withSession: WithSession) => {
   }
   return yield* json(200,{data},{"cache-control":"no-store"})
  })).pipe(Effect.catchAll(e=> e._tag === "NotAuthenticated" ? json(401,{_tag:"NotAuthenticated"}) : e instanceof AgentNotInScope ? json(404,{_tag:"NotFound"}) : e instanceof ProspectRefused ? json(409,{_tag:"ProspectRefused",reason:e.reason}) : e._tag === "ParseError" ? json(422,{_tag:"InvalidRequest"}) : json(503,{_tag:"ProspectingUnavailable"})))
- return ["list","import","monitor","contact","draft","approve","cancel","sender","stage","toggle"].reduce((router,action)=>HttpRouter.concat(router,HttpRouter.empty.pipe(HttpRouter.post(`/api/businesses/:id/prospects/${action}`,route(action)))),HttpRouter.empty.pipe(HttpRouter.get("/api/businesses/:id/prospects",route("read"))))
+ return ["list","import","find","check","monitor","contact","draft","approve","cancel","sender","stage","toggle"].reduce((router,action)=>HttpRouter.concat(router,HttpRouter.empty.pipe(HttpRouter.post(`/api/businesses/:id/prospects/${action}`,route(action)))),HttpRouter.empty.pipe(HttpRouter.get("/api/businesses/:id/prospects",route("read"))))
 }

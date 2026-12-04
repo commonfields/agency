@@ -1,9 +1,9 @@
-CREATE TABLE prospect_lists (
+CREATE TABLE IF NOT EXISTS prospect_lists (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), business_id UUID NOT NULL REFERENCES businesses(id),
  name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 120), created_by UUID NOT NULL REFERENCES users(id),
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(business_id,id), UNIQUE(business_id,name)
 );
-CREATE TABLE prospects (
+CREATE TABLE IF NOT EXISTS prospects (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), business_id UUID NOT NULL REFERENCES businesses(id), list_id UUID NOT NULL,
  identity_key TEXT NOT NULL, name TEXT NOT NULL, website TEXT, phone TEXT, address TEXT, rating NUMERIC, review_count INT,
  observation_id UUID NOT NULL REFERENCES research_observations(id), observed_at TIMESTAMPTZ NOT NULL,
@@ -14,11 +14,11 @@ CREATE TABLE prospects (
  UNIQUE(business_id,id), UNIQUE(list_id,identity_key), FOREIGN KEY(business_id,list_id) REFERENCES prospect_lists(business_id,id),
  CHECK(contact_state <> 'OPTED_IN' OR (email IS NOT NULL AND consent_by IS NOT NULL AND length(consent_note)>0))
 );
-CREATE TABLE prospect_evidence (
+CREATE TABLE IF NOT EXISTS prospect_evidence (
  prospect_id UUID NOT NULL REFERENCES prospects(id), observation_id UUID NOT NULL REFERENCES research_observations(id),
  snapshot JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(prospect_id,observation_id)
 );
-CREATE TABLE prospect_monitors (
+CREATE TABLE IF NOT EXISTS prospect_monitors (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), business_id UUID NOT NULL REFERENCES businesses(id), list_id UUID NOT NULL,
  query TEXT NOT NULL CHECK(length(query) BETWEEN 1 AND 300), enabled BOOLEAN NOT NULL DEFAULT false,
  created_by UUID NOT NULL REFERENCES users(id), enabled_by UUID REFERENCES users(id),
@@ -27,21 +27,21 @@ CREATE TABLE prospect_monitors (
  UNIQUE(business_id,id), UNIQUE(list_id,query), FOREIGN KEY(business_id,list_id) REFERENCES prospect_lists(business_id,id),
  CHECK(NOT enabled OR enabled_by IS NOT NULL)
 );
-CREATE TABLE prospect_monitor_runs (
+CREATE TABLE IF NOT EXISTS prospect_monitor_runs (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), monitor_id UUID NOT NULL REFERENCES prospect_monitors(id),
  status TEXT NOT NULL CHECK(status IN ('RUNNING','OBSERVED','NO_DATA','FAILED','INTERRUPTED')),
  observation_id UUID REFERENCES research_observations(id), imported INT NOT NULL DEFAULT 0,
  started_at TIMESTAMPTZ NOT NULL DEFAULT now(), finished_at TIMESTAMPTZ
 );
-CREATE TABLE outreach_settings (
+CREATE TABLE IF NOT EXISTS outreach_settings (
  business_id UUID PRIMARY KEY REFERENCES businesses(id), sender TEXT NOT NULL, postal_address TEXT NOT NULL,
  revision INT NOT NULL DEFAULT 1, updated_by UUID NOT NULL REFERENCES users(id), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE TABLE outreach_suppressions (
+CREATE TABLE IF NOT EXISTS outreach_suppressions (
  business_id UUID NOT NULL REFERENCES businesses(id), email TEXT NOT NULL, reason TEXT NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(business_id,email)
 );
-CREATE TABLE outreach_messages (
+CREATE TABLE IF NOT EXISTS outreach_messages (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), business_id UUID NOT NULL REFERENCES businesses(id), prospect_id UUID NOT NULL,
  recipient TEXT NOT NULL, sender TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
  contact_revision INT NOT NULL, sender_revision INT NOT NULL, request_key TEXT NOT NULL,
@@ -60,11 +60,12 @@ BEGIN
  RAISE EXCEPTION 'outreach message values are immutable' USING ERRCODE='23514'; END IF;
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS outreach_values_immutable ON outreach_messages;
 CREATE TRIGGER outreach_values_immutable BEFORE UPDATE ON outreach_messages FOR EACH ROW EXECUTE FUNCTION outreach_values_immutable();
-CREATE INDEX prospect_monitors_due ON prospect_monitors(next_run_at) WHERE enabled;
-CREATE INDEX outreach_pending ON outreach_messages(created_at) WHERE status='APPROVED';
+CREATE INDEX IF NOT EXISTS prospect_monitors_due ON prospect_monitors(next_run_at) WHERE enabled;
+CREATE INDEX IF NOT EXISTS outreach_pending ON outreach_messages(created_at) WHERE status='APPROVED';
 
-CREATE TABLE prospect_signals (
+CREATE TABLE IF NOT EXISTS prospect_signals (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), prospect_id UUID NOT NULL REFERENCES prospects(id),
  observation_id UUID NOT NULL REFERENCES research_observations(id), kind TEXT NOT NULL CHECK(kind IN ('NO_LISTED_WEBSITE','LOW_RATING','FEW_REVIEWS','RATING_DROPPED')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(prospect_id,observation_id,kind)

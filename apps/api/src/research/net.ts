@@ -38,7 +38,9 @@ export class ResearchHttp extends Context.Tag("ResearchHttp")<ResearchHttp, Http
 export const PUBLIC_API_HOSTS: ReadonlyArray<string> = [
   "web.archive.org", "archive.org", "data.iana.org", ".rdap.org", "rdap.org", ".nic", ".registry",
   "hn.algolia.com", "public.api.bsky.app", "www.youtube.com", "boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com", "apply.workable.com",
-  "graph.facebook.com", "www.ugcformats.com",
+  "graph.facebook.com",
+  // OpenStreetMap's public query servers (places.search).
+  "overpass-api.de", "nominatim.openstreetmap.org", "www.ugcformats.com",
 ]
 /** RDAP servers come from IANA's bootstrap file; any https host it names is a registry and may be asked. */
 const rdapHosts = new Set<string>()

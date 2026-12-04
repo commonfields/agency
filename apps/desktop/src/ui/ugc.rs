@@ -27,37 +27,35 @@ const RAIL: f32 = 232.0;
 const CARD_W: f32 = 196.0;
 const CARD_H: f32 = 336.0;
 
-/// The whole panel: the filter sidebar beside the section it shows.
+/// The whole panel in the Settings dialog's frame: a slim icon column for the
+/// library's parts and the filters sit on the sidebar colour, and the section
+/// itself on an inset panel beside them.
 pub fn view(s: &App, t: &Theme) -> El {
-    row()
-        .key("ugc")
+    let section = s.ugc_catalog.section;
+    let content = col()
+        .key(format!("ugc-scroll-{section:?}"))
         .w_full()
         .h_full()
-        .min_h(0.0)
-        .child(rail(s, t))
-        .child(
-            col()
-                .key(format!("ugc-scroll-{:?}", s.ugc_catalog.section))
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .child(col().w_full().px(28.0).pt(24.0).pb(40.0).child(match s.ugc_catalog.section {
-                    Section::Posts => posts_view(s, t),
-                    Section::Brands => brands_view(s, t),
-                    Section::Creators => creators_view(s, t),
-                    Section::Saved => research_view(s, t),
-                }))
-                .scroll(ScrollSpec { stick_bottom: false }),
-        )
+        .child(col().w_full().px(28.0).pt(24.0).pb(40.0).child(match section {
+            Section::Posts => posts_view(s, t),
+            Section::Brands => brands_view(s, t),
+            Section::Creators => creators_view(s, t),
+            Section::Saved => research_view(s, t),
+        }))
+        .scroll(ScrollSpec { stick_bottom: false });
+    let inset = shadows(
+        col().key("ugc-inset").grow(1.0).min_w(0.0).h_full().radius(10.0).fill(t.background).border(1.0, t.border).clip_rounded(10.0).child(content),
+        &t.panel_shadow,
+    );
+    row().key("ugc").w_full().h_full().min_h(0.0).padding(8.0).gap(8.0).child(post_filters(s, t)).child(inset)
 }
 
-// ---------------------------------------------------------------- Sidebar
-
-fn rail(s: &App, t: &Theme) -> El {
+/// The library's parts, then the post filters (only while posts are shown).
+fn post_filters(s: &App, t: &Theme) -> El {
     let v = &s.ugc_catalog;
     let page = v.page.ready().or(v.shown.as_ref());
     let total = page.map(|p| p.count);
-    let mut rail = col().w_full().gap(2.0).px(10.0).pt(16.0).pb(24.0);
+    let mut rail = col().w_full().gap(2.0).px(4.0).pt(4.0).pb(24.0);
     let brands = v.brands.ready().map(|b| b.count).or(page.map(|p| p.facets.category.len() as f64));
     let creators = v.creators.ready().map(|c| c.count);
     let saved = s.ugc.ready().map(|r| r.reports.len() as f64);
@@ -70,6 +68,9 @@ fn rail(s: &App, t: &Theme) -> El {
         let key = format!("ugc-nav-{section:?}");
         rail = rail.child(rail_row(s, t, &key, Some(icon), name, count, v.section == section)
             .on_press(move |s: &mut App| s.show_ugc_section(section)));
+    }
+    if v.section != Section::Posts {
+        return col().key("ugc-filters").w(RAIL).h_full().min_h(0.0).child(rail);
     }
     let facets = page.map(|p| &p.facets);
     let carousels = facets.and_then(|f| f.style.iter().find(|c| c.value == "Photo carousel")).map(|c| c.count);
@@ -110,11 +111,10 @@ fn rail(s: &App, t: &Theme) -> El {
         }
     }
     col()
-        .key("ugc-rail")
+        .key("ugc-filters")
         .w(RAIL)
         .h_full()
         .min_h(0.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], t.border)
         .child(rail)
         .scroll(ScrollSpec { stick_bottom: false })
 }
@@ -330,7 +330,7 @@ fn card(s: &App, t: &Theme, post: &CatalogPost, w: f32, h: f32) -> El {
         middle = middle.child(label(line.chars().take(140).collect::<String>(), type_::SM, t.muted_foreground).wrap().max_lines(6));
     }
     let who = match (&post.creator, post.followers) {
-        (Some(c), Some(f)) => format!("@{c} · {} followers", compact(f)),
+        (Some(c), Some(f)) => format!("@{c}, {} followers", compact(f)),
         (Some(c), None) => format!("@{c}"),
         _ => post.platform.clone().unwrap_or_default(),
     };
@@ -394,7 +394,7 @@ pub fn post_dialog(s: &App, t: &Theme, post: &CatalogPost) -> Vec<El> {
         actions = actions.child(button(t, "ugc-original", "Open original", Variant::Ghost)
             .on_press_tx(move |s: &mut App, tx| { s.close_ugc_post(); s.open_source(&original, tx) }));
     }
-    let title = [post.brand.as_deref(), post.hook.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let title = [post.brand.as_deref(), post.hook.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ");
     let mut meta = Vec::new();
     if let Some(c) = &post.creator { meta.push(format!("@{c}")); }
     if let Some(p) = &post.platform { meta.push(p.clone()); }
@@ -688,7 +688,7 @@ fn saved(s: &App, t: &Theme, data: &UgcResearch) -> El {
                         .role("heading"),
                 )
                 .child(label(
-                    &format!("{summary} · {}", crate::format::date(&report.observed_at)),
+                    &format!("{summary}, {}", crate::format::date(&report.observed_at)),
                     type_::XS,
                     t.muted_foreground,
                 )),
@@ -920,7 +920,7 @@ fn example(t: &Theme, post: &Example, selected: bool) -> El {
         .filter(|line| !line.is_empty())
     {
         description =
-            description.child(label(&line.join(" · "), type_::XS, t.muted_foreground).wrap());
+            description.child(label(&line.join(", "), type_::XS, t.muted_foreground).wrap());
     }
     col()
         .key(format!("ugc-example-{position}"))

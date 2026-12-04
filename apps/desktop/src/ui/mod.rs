@@ -202,6 +202,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         if s.business_picker.is_some() {
             shell::business_picker_dialog(s, &t, &k, &mut layers);
         }
+        // An open prospect is a popup over its list.
+        if let (Some(id), View::Workspace, crate::state::Page::Prospects, crate::state::Load::Ready(data)) = (&s.prospects.selected, s.view, s.page, &s.prospects.data) {
+            layers.extend(prospects::dialog(s, &t, data, id));
+        }
         // An open creator post is a popup over the UGC library.
         if let (Some(post), View::Workspace, crate::state::Page::Ugc) = (&s.ugc_catalog.selected, s.view, s.page) {
             layers.extend(ugc::post_dialog(s, &t, post));

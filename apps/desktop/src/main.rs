@@ -231,6 +231,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("campaigns", fixtures::campaigns),
     ("ugc", fixtures::ugc),
     ("prospects", fixtures::prospects),
+    ("prospect-open", fixtures::prospect_open),
     ("ugc-catalog", fixtures::ugc_catalog),
     ("ugc-detail", fixtures::ugc_detail),
     ("ugc-brands", fixtures::ugc_brands),
