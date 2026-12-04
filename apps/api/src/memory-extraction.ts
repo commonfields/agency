@@ -15,13 +15,14 @@ import type { AgentModel } from "./agent-model.js"
 import { MEMORY_KINDS, recallMemories, rememberNote, type BusinessMemory, type MemoryKind } from "./business-memory.js"
 
 const MAX_PER_TURN = 3
+export const EXTRACTION_SYSTEM = "You extract durable facts about a business from what its owner said. Answer with JSON only."
 
 /** A message worth reading for facts: a first-person statement about the business, a preference, a plan or a change. */
 export const worthExtracting = (message: string) => {
   const m = message.trim()
   if (m.length < 25 || m.length > 6000 || m.startsWith("/")) return false
   const firstPerson = /\b(we|we're|we've|our|ours|us|i|i'm|i've|my)\b/i.test(m)
-  const durable = /\b(always|never|prefer|don't|do not|avoid|decided|decision|focus|target|sell|serve|customers?|clients?|price|pricing|budget|goal|launch|plan|moved|switched|now|no longer|instead|stopped|started|hired|open|close|located|based|team|brand|tone|competitor)\b/i.test(m)
+  const durable = /\b(always|never|prefer|don't|do not|avoid|decided|decision|focus|target|sell|serve|customers?|clients?|price|pricing|budget|goal|launch|plan|moved|switched|now|no longer|instead|stopped|started|hired|open|close|located|based|team|brand|tone|competitor|sale|sales|promo|promotion|discount|offer|offers|tagline|slogan|costs?|charge|start at|starts at|orders?|store|shop|website|platform|use|using|run|running)\b/i.test(m)
   return firstPerson && durable
 }
 
@@ -67,7 +68,7 @@ export const extractMemories = (scope: { accountId: string; userId: string; busi
     if (process.env["AGENT_MEMORY_EXTRACTION"] === "off" || !worthExtracting(message)) return { saved: 0 }
     const related = yield* recallMemories(scope, message, false, 8)
     const answer = yield* model({ contents: [{ role: "user", parts: [{ text: extractionPrompt(message, related) }] }], tools: [],
-      system: "You extract durable facts about a business from what its owner said. Answer with JSON only." })
+      system: EXTRACTION_SYSTEM })
     const text = (answer.candidates?.[0]?.content?.parts ?? []).map(p => ("text" in p ? p.text : "") ?? "").join("")
     let saved = 0
     for (const c of parseCandidates(text, related)) {
