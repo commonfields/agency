@@ -1265,6 +1265,18 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
                         .on_press_tx(|s: &mut App, tx| s.retry(tx)),
                 );
             }
+            // The model was the problem: one press tries the message on another ready model.
+            if let Some(other) = s.retry_model() {
+                let (value, name) = (other.value.clone(), other.name.clone());
+                note = note.child(
+                    label(format!("Try with {name}"), TextStyle::new(11.0, 500.0).lh(16.0), t.foreground)
+                        .key("turn-retry-other")
+                        .role("button")
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut App, tx| s.retry_with(value.clone(), tx)),
+                );
+            }
             list = list.child(note);
         }
         Turn::Idle => {
