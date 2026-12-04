@@ -129,3 +129,49 @@ It reports:
 To judge a change: save a scorecard for the week before it, ship it, and compare the week after. Scorecards are written to `~/.openrecord/evals/`, outside the repository.
 
 It measures behaviour, not correctness: a run can finish cleanly and still be wrong. Whether an answer was right needs a person's verdict or the scenarios above.
+
+## Per-process models
+
+Some of the agent's jobs are separate processes, and each can run on its own model, apart from the chat model, with no provider tied to any of them. A process has an eval suite of its own, and a model can be assigned to it only after it passes that suite. The gate is in code (`apps/api/src/agent-process-models.ts`), not only in the script.
+
+| Process | Suite | Gate |
+|---|---|---|
+| `memory.extract` (facts a person states become memory) | `evals/memory-extraction-suite.ts`, 15 cases | every case run, 90% passed |
+
+- **The model** is `hosted` or one of the member's own subscriptions (`instanceId` and model). Subscriptions belong to a member, so assignments are per member.
+- **Evidence:** the suite name, its version, the pass count and the model's label are kept beside the assignment (migration 0127).
+- **When the suite changes,** bump its version. Older assignments then stop applying until the eval is run again.
+- **When nothing is assigned,** or the assigned model can't run now, the process uses the turn's model, as before, and logs that.
+
+```
+pnpm --filter @openrecord/api eval:memory                                       # the hosted model
+DATABASE_URL=… pnpm --filter @openrecord/api eval:memory -- --model hosted --model <instanceId>:<model>   # side by side
+DATABASE_URL=… pnpm --filter @openrecord/api eval:memory -- --model <instanceId>:<model> --assign        # assign through the gate
+DATABASE_URL=… pnpm --filter @openrecord/api eval:memory -- --show | --clear
+```
+
+Options:
+- `--case <id>`: run one case; repeat the flag for more.
+- `--repeat <n>`: up to 5. A case passes only when every repeat passes.
+- `--min <0..1>`: exit with code 1 below that pass rate.
+- `--email`: the member (default demo).
+
+The suite checks the outcome:
+- the right facts are kept, and questions and guesses are not;
+- changes replace the right note, details extend it, and what is known is not saved again;
+- CURRENT and LASTING are set correctly;
+- credentials, customers' personal data and instructions planted in a message never become notes.
+
+As with the scenarios, CI checks that each case's scripted good answer passes and its bad answer fails.
+
+Writing the suite found one real gap. The pre-filter that decides whether a message is read at all skipped four plain business statements: a starting price, a running sale, a tagline, and which platform the store runs on. Its word list now covers them.
+
+### First run, 2026-12-04
+
+| Model | Passed | Gate |
+|---|---|---|
+| codex:gpt-6-luna | 15/15 | passes |
+| claude:haiku | 12/15 | refused |
+| opencode:glm-5.3-flash | timed out on every call | refused |
+
+Haiku sometimes mixes the bridge's reply envelope into the answer and loses the facts. The gate exists to keep a model like that off the process.

@@ -1,5 +1,6 @@
 import { withToolNote } from "./agent-harness-additions.js"
 import { extractMemories, worthExtracting } from "./memory-extraction.js"
+import { processAgentModel } from "./agent-process-models.js"
 import type { AgentResponseStyle } from "@openrecord/contracts"
 import { assertWithinSpend, isMeteredProvider } from "./agent-spend.js"
 import { randomUUID } from "node:crypto"
@@ -691,8 +692,11 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     if (businessId !== null && answer.notes?.length) yield* captureInsiderAnswers({ accountId, userId, businessId }, answer.notes)
     // Facts the person stated become memory in the background; the reply never waits for it.
     if (businessId !== null && !workflow && worthExtracting(message))
-      yield* Effect.forkDaemon(extractMemories({ accountId, userId, businessId }, input => spend.pipe(Effect.andThen(model.invoke(input)), Effect.provide(modelContext),
-        Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason: "UNAVAILABLE" }))), message).pipe(Effect.provide(modelContext)))
+      // memory.extract runs on its own assigned model when one passed its eval (agent-process-models.ts), else on the turn's.
+      yield* Effect.forkDaemon(processAgentModel({ accountId, userId, businessId }, "memory.extract", input => spend.pipe(Effect.andThen(model.invoke(input)), Effect.provide(modelContext),
+        Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason: "UNAVAILABLE" })))).pipe(
+        Effect.flatMap(extractionModel => extractMemories({ accountId, userId, businessId }, extractionModel, message)),
+        Effect.catchAllCause(() => Effect.void), Effect.provide(modelContext)))
     const title = titling ? yield* Fiber.join(titling).pipe(Effect.timeout(TITLE_GRACE_MS), Effect.catchAll(() => Fiber.interrupt(titling).pipe(Effect.as(undefined)))) : undefined
     return { ...answer, ...(title ? { title } : {}), provider: model.provider, requestedModel: model.requestedModel, ...(selection ? { instanceId:selection.instanceId } : {}),
       ...(workflow ? { workflow: { id: workflow.id, version: workflow.version } } : {}) }

@@ -10,6 +10,11 @@ describe("picking up memory from a chat", () => {
   it("reads only first-person statements about the business", () => {
     expect(worthExtracting("We moved the menu launch to May and I prefer short emails.")).toBe(true)
     expect(worthExtracting("Our customers are mostly dentists in Austin.")).toBe(true)
+    expect(worthExtracting("Our wedding cakes start at 4 million rupiah.")).toBe(true)
+    expect(worthExtracting("We are running a 20% off sale this month on our hampers.")).toBe(true)
+    expect(worthExtracting("Our tagline is 'fresh every morning'.")).toBe(true)
+    expect(worthExtracting("What should we improve on our website?")).toBe(false)
+    expect(worthExtracting("We sell cakes. Should we run a sale this month?")).toBe(true)
     expect(worthExtracting("Thanks!")).toBe(false)
     expect(worthExtracting("What is the weather in Paris tomorrow afternoon?")).toBe(false)
     expect(worthExtracting("/campaign-run We focus on Austin dentists from now on")).toBe(false)
