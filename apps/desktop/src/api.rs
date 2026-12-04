@@ -896,6 +896,14 @@ impl Client {
         self.call("POST", path, Some(body))
     }
 
+    pub(crate) fn patch<T: DeserializeOwned>(&self, path: &str, body: Value) -> ApiResult<T> {
+        self.call("PATCH", path, Some(body))
+    }
+
+    pub(crate) fn delete<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
+        self.call("DELETE", path, None)
+    }
+
     fn forget_session(&self) {
         self.set_session(None);
     }

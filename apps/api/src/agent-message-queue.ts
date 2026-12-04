@@ -17,7 +17,10 @@ const Text = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(4000))
 const trimText = (raw: unknown) => typeof raw === "object" && raw !== null && typeof (raw as { text?: unknown }).text === "string"
   ? { ...raw, text: (raw as { text: string }).text.trim() } : raw
 const QueueInput = Schema.Struct({ text: Text, selection: Schema.optional(HarnessSelection), style: Schema.optional(Schema.Literal("friendly", "concise", "detailed")),
-  surfaces: Schema.optional(Schema.Array(Schema.Literal("ui")).pipe(Schema.maxItems(4))) })
+  surfaces: Schema.optional(Schema.Array(Schema.Literal("ui")).pipe(Schema.maxItems(4))),
+  helpers: Schema.optional(Schema.Union(Schema.Literal("chat", "hosted"), HarnessSelection)),
+  /** Goes before the others: a note the run never read is the person's next message. */
+  first: Schema.optional(Schema.Boolean) })
 const EditInput = Schema.Struct({ text: Text })
 const MoveInput = Schema.Struct({ before: Schema.NullOr(Schema.UUID) })
 
@@ -60,11 +63,11 @@ export const queueMessage = (member: Member, conversationId: string, raw: unknow
   const sql = yield* SqlClient.SqlClient
   const id = yield* sql.withTransaction(Effect.gen(function*() {
     yield* lockConversation(member, conversationId)
-    const stats = (yield* sql`SELECT count(*)::int AS n, coalesce(max(sort),0) AS last FROM agent_queued_messages WHERE conversation_id=${conversationId}`)[0]
+    const stats = (yield* sql`SELECT count(*)::int AS n, coalesce(max(sort),0) AS last, coalesce(min(sort),1) AS head FROM agent_queued_messages WHERE conversation_id=${conversationId}`)[0]
     if (Number(stats?.["n"] ?? 0) >= MAX_QUEUED) return yield* refuse("QUEUE_FULL")
-    const payload = { message: input.text, ...(input.selection ? { selection: input.selection } : {}), ...(input.style ? { style: input.style } : {}), ...(input.surfaces ? { surfaces: input.surfaces } : {}) }
+    const payload = { message: input.text, ...(input.selection ? { selection: input.selection } : {}), ...(input.style ? { style: input.style } : {}), ...(input.surfaces ? { surfaces: input.surfaces } : {}), ...(input.helpers ? { helpers: input.helpers } : {}) }
     const row = (yield* sql`INSERT INTO agent_queued_messages(account_id,user_id,conversation_id,sort,payload)
-      VALUES (${member.accountId},${member.userId},${conversationId},${Number(stats?.["last"] ?? 0) + 1},${JSON.stringify(payload)}::jsonb) RETURNING id`)[0]
+      VALUES (${member.accountId},${member.userId},${conversationId},${input.first ? Number(stats?.["head"] ?? 1) - 1 : Number(stats?.["last"] ?? 0) + 1},${JSON.stringify(payload)}::jsonb) RETURNING id`)[0]
     return String(row!["id"])
   }))
   const started = yield* startQueuedMessages(conversationId)

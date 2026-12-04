@@ -78,7 +78,7 @@ export const startQueuedMessages = (conversationId?: string) => Effect.gen(funct
       if (Number(count?.["n"] ?? 0) >= ACCOUNT_REQUEST_CAP) return null
       const queued = (q["payload"] ?? {}) as Record<string, unknown>
       const requestId = randomUUID()
-      const body = { ...Object.fromEntries(["selection", "style", "surfaces"].flatMap(k => queued[k] === undefined ? [] : [[k, queued[k]]])),
+      const body = { ...Object.fromEntries(["selection", "style", "surfaces", "helpers"].flatMap(k => queued[k] === undefined ? [] : [[k, queued[k]]])),
         message: String(queued["message"] ?? ""), requestId, conversationId: String(q["conversation_id"]), revision: Number(q["revision"]) }
       yield* sql`INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest)
         VALUES (${requestId},${q["account_id"]},${q["user_id"]},${q["business_id"]},${q["conversation_id"]},${JSON.stringify(body)}::jsonb,${digestOf(body)})`
