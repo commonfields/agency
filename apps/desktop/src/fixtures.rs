@@ -1599,3 +1599,16 @@ pub fn prospects(s: &mut App) {
     })).expect("prospecting scene"));
     s.prospects.list=Some("list-1".into());
 }
+
+/// Long-form table cells stay readable in generated chat/report surfaces.
+pub fn agent_report_table(s: &mut App) {
+    agent_artifact(s);
+    let view = serde_json::json!({"root":"research","elements":[{"id":"research","type":"table","columns":["Name","Category and finding","Source and date","Fit and questions"],"rows":[
+        ["LejDJ","SEEN: Its homepage lists DJs for weddings, corporate events, private parties and other occasions, with music and equipment packages.","Homepage · fetched 4 December 2026","INFERRED: A potential partner. Verify its current services, coverage and willingness to collaborate. No contact details were verified."],
+        ["Historical lead","SEEN: An older article describes a DJ listing service. Its registration page was unavailable.","Article · published 2018","Historical lead only. Current identity and contact details remain unknown."]
+    ]}]}).to_string();
+    if let Some(artifact)=s.artifacts.last_mut().and_then(|p|if let Load::Ready(a)=&mut p.loaded {Some(a)}else{None}) {
+        artifact.title="Denmark DJs: initial research".into();
+        artifact.content=format!("# Denmark DJs: initial research\n\nPublic evidence and inferred fit remain separate.\n\n```ui\n{view}\n```\n\n## Next step\nVerify the current sources before outreach.");
+    }
+}

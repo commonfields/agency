@@ -143,23 +143,24 @@ fn node(s: &App, t: &Theme, surface: &Surface, id: &str, prefix: &str) -> El {
             c
         }
         Node::Table { columns, rows } => {
-            let cell = |x: &str, style, color, n: usize| {
-                let c = row().w(0.0).grow(1.0).min_w(0.0).px(8.0).py(6.0).child(label(x.to_string(), style, color).truncate());
-                if n == 0 { c } else { c.justify_end() }
+            let cell = |x: &str, style, color, header: bool| {
+                col().w(0.0).grow(1.0).min_w(140.0).px(12.0).py(10.0)
+                    .role(if header { "columnheader" } else { "cell" })
+                    .child(label(x.to_string(), style, color).w_full().min_w(0.0).wrap())
             };
-            let mut head = row().w_full();
-            for (n, h) in columns.iter().enumerate() {
-                head = head.child(cell(h, type_::XS_MEDIUM, t.muted_foreground, n));
+            let mut head = row().w_full().role("row").fill(t.accent);
+            for h in columns {
+                head = head.child(cell(h, type_::XS_MEDIUM, t.foreground, true));
             }
-            let mut c = col().key(key).w_full().role("table").child(head);
+            let mut c = col().key(key.clone()).w_full().min_w(columns.len() as f32 * 140.0).role("table").child(head);
             for (r, cells) in rows.iter().enumerate() {
-                let mut line = row().key(format!("row-{r}")).w_full().border_sides([1.0, 0.0, 0.0, 0.0], t.border.alpha(0.6));
-                for (n, x) in cells.iter().enumerate() {
-                    line = line.child(cell(x, type_::XS.features("'tnum' 1"), t.foreground, n));
+                let mut line = row().key(format!("{key}-row-{r}")).w_full().role("row").items_stretch().border_sides([1.0, 0.0, 0.0, 0.0], t.border.alpha(0.6));
+                for x in cells {
+                    line = line.child(cell(x, type_::XS.features("'tnum' 1"), t.foreground, false));
                 }
                 c = c.child(line);
             }
-            c
+            col().key(format!("{key}-scroll")).w_full().min_w(0.0).scroll_x().child(c)
         }
         Node::Chart(raw) => crate::ui::visual::view(s, t, key, raw),
         Node::Divider => el().key(key).w_full().h(1.0).fill(t.border),

@@ -74,7 +74,8 @@ blockquote{{border-left:2px solid {rule};padding-left:14px;color:{muted}}}\
 code{{background:{code};padding:.1em .35em;border-radius:4px;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}}\
 pre{{background:{code};padding:12px;border-radius:8px;overflow:auto}}pre code{{padding:0;background:none}}\
 a{{color:{link};text-decoration:none}}a:hover{{text-decoration:underline}}hr{{border:0;border-top:1px solid {rule};margin:1.8em 0}}\
-table{{border-collapse:collapse;width:100%;font-size:13px}}th,td{{border-bottom:1px solid {rule};padding:6px 8px;text-align:left;vertical-align:top}}th{{color:{head};font-weight:600}}\
+.table-scroll{{max-width:100%;overflow-x:auto;margin:0 0 1em;border:1px solid {rule};border-radius:8px}}\
+table{{border-collapse:collapse;width:100%;font-size:13px;margin:0}}th,td{{min-width:140px;max-width:400px;border-bottom:1px solid {rule};padding:10px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:{head};font-weight:600;background:{code}}}tr:last-child td{{border-bottom:0}}\
 img{{max-width:100%;border-radius:6px}}"
     )
 }

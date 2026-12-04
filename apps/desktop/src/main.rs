@@ -169,6 +169,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("signin", fixtures::signin),
     ("agent", fixtures::agent),
     ("agent-artifact", fixtures::agent_artifact),
+    ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
