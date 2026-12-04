@@ -5,7 +5,7 @@ import { leaveBlank } from "./agent-blanks.js"
 import { formatOpenQuestions, parseAnswer, passagesOf, searchTerms } from "./insider-knowledge.js"
 
 const note = (kind: BusinessMemory["kind"], text: string, extra: Partial<BusinessMemory> = {}): BusinessMemory =>
-  ({ id: `id-${text.length}`, kind, text, source: "ASSISTANT", createdAt: "2026-11-30T00:00:00.000Z", createdByUserId: "u", origin: null, ...extra })
+  ({ id: `id-${text.length}`, kind, text, source: "ASSISTANT", createdAt: "2026-11-30T00:00:00.000Z", createdByUserId: "u", origin: null, horizon: "LASTING", expiresAt: null, replaces: null, extends: null, replacedAt: null, ...extra })
 
 describe("insider knowledge", () => {
   it("reads the answer to a left question as the apps send it", () => {

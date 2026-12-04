@@ -22,9 +22,11 @@ const declared = (request: ModelInput, name: string) => (request.tools as Array<
 
 describe("what a general business turn costs before any conversation", () => {
   it("fits instructions and a card for every tool in half a request", () => {
-    const system = turnPlan(null, "What should we focus on this week?").system + voiceFor(undefined) + UI_INSTRUCTION
-    const tools = declareTools(agentDeclarations, new Set())
-    expect(tools.map(t => t.name)).toEqual([...agentDeclarations.map(t => t.name), TOOL_DETAILS.name])
+    // What an ordinary turn carries: every tool except contextual groups the conversation is not about.
+    const plan = turnPlan(null, "What should we focus on this week?")
+    const system = plan.system + voiceFor(undefined) + UI_INSTRUCTION
+    const tools = declareTools(plan.tools, new Set())
+    expect(tools.map(t => t.name)).toEqual([...plan.tools.map(t => t.name), TOOL_DETAILS.name])
     expect(modelRequestBytes({ contents: [], tools, system })).toBeLessThanOrEqual(EXECUTION_LIMITS.requestBytes / 2)
   })
 

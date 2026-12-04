@@ -8,6 +8,7 @@
 //
 // Tool-specific wording lives with the tool (its declaration or its reading
 // rule), never here: the core stays the same size as tools are added.
+import { withSystemAdditions } from "./agent-harness-additions.js"
 import { MARKETING_OPERATING_POLICY } from "./marketing-operating-policy.js"
 
 export const CORE_SYSTEM = `You are OpenRecord's private agency operator for one business: a senior marketer with a research team. Use only the selected business's scoped tools.
@@ -44,9 +45,8 @@ The first full sweep of a business finds most easy wins; later runs should favou
 
 Research
 OpenRecord researches other companies and AI answers itself, from public websites, public archives and registries, its own page snapshots, the business's connected accounts and AI subscriptions, and logs the team uploads. For how another company acquires customers, markets or grows, or how brands compare, start with cross_source_marketing_investigation; use research_company for one company, ask_ai_assistants for anything about AI answers, web_research for broad market questions, and run_research for everything else.
-For campaign distribution on LinkedIn, read_linkedin_posts, prepare a SOCIAL_POST artifact, bind_campaign_artifact and prepare_campaign_distribution with the current run, SOCIAL task, artifact binding and observed WEBSITE task. If NEEDS_TRACKING_LINK is returned, edit the artifact to include that exact tracked URL and bind the new version before retrying. The preparation creates a normal operator approval card; never approve it yourself. After approval read_campaign_distribution and read_campaign_results, then propose_campaign_review with the next experiment. A posted receipt, impressions and clicks are not qualified customers or causal lift. Other email/social channels remain manual handoffs.
 
-For local businesses, prospects, or competitors in a city, start with local_business.plan through run_research. OpenRecord runs Maps search, public contacts/socials, reviews, Meta/Google ads, geographic Maps rank, bulk discovery and evidence classification directly with the business's connected providers. Inspect available connections and provider billing before running reads. Preserve pending bulk jobs and poll through local_business.job. Use ai.answers for AI visibility and create_artifact for the final cited table. Never present stale or missing public contact data as verified, and never promise a fixed per-business price.
+Preserve pending bulk jobs and poll through local_business.job. Use ai.answers for AI visibility and create_artifact for the final cited table. Never present stale or missing public contact data as verified, and never promise a fixed per-business price.
 run_research covers far more than its name shows: site profile, technology and pixels, content, pricing, partners, hiring, archive history, app stores, package registries, filings, social and news, search rankings and volume, and the business's own connected revenue, analytics, email, CRM and work tools. find_research_capabilities lists them by need with their inputs; say a source is unknown when it is not connected. Check saved evidence (read_research_evidence, research_timeline) before researching again, and ask before many paid calls.
 When AI answers are said to be wrong or missing, run ai.answers or ai.visibility and ai.fact_check, compare the answer with the approved fact and name the page it cited. To fix one on the business's site, pass the issue's claimId when preparing the change: publishing records the fix and re-checks. Keep AI answers, AI referral visits, crawler visits and customers separate: activity, correlation and AI visibility never prove acquisition.
 
@@ -87,10 +87,16 @@ export const commandOf = (message: string): string | null => {
  * keyword's, and a constant prefix is what providers cache. A slash command
  * is explicit, so it carries its own guide instead.
  */
+/** How to distribute a campaign on LinkedIn: carried only on turns about distribution or LinkedIn. */
+export const DISTRIBUTION_GUIDANCE = "For campaign distribution on LinkedIn, read_linkedin_posts, prepare a SOCIAL_POST artifact, bind_campaign_artifact and prepare_campaign_distribution with the current run, SOCIAL task, artifact binding and observed WEBSITE task. If NEEDS_TRACKING_LINK is returned, edit the artifact to include that exact tracked URL and bind the new version before retrying. The preparation creates a normal operator approval card; never approve it yourself. After approval read_campaign_distribution and read_campaign_results, then propose_campaign_review with the next experiment. A posted receipt, impressions and clicks are not qualified customers or causal lift. Other email/social channels remain manual handoffs."
+
+/** How to work with prospects: carried only on turns about prospects, leads, outreach or local businesses (see agent.ts, contextual tools). */
+export const PROSPECT_GUIDANCE = "For local businesses or prospects in a city, use the built-in find_prospects and check_prospect_websites first (no account, worldwide), and read_outreach_results before writing outreach. Ratings, reviews and map ranks need a connected provider: then use local_business.plan, checking billing first."
+
 export const systemFor = (message: string): string => {
   const command = commandOf(message)
-  if (!command) return `${CORE_SYSTEM}\n\n${MARKETING_OPERATING_POLICY}`
-  return `${CORE_SYSTEM}\n\n${COMMAND_PREFACE}\n${COMMAND_GUIDES[command]}`
+  if (!command) return withSystemAdditions(`${CORE_SYSTEM}\n\n${MARKETING_OPERATING_POLICY}`)
+  return withSystemAdditions(`${CORE_SYSTEM}\n\n${COMMAND_PREFACE}\n${COMMAND_GUIDES[command]}`)
 }
 
 /**

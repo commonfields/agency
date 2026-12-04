@@ -13,6 +13,7 @@ import pg from "pg"
 import { dispatchToolSpec } from "./agent-registry.js"
 import { loadResumeContext } from "./agent-resume.js"
 import { MAX_ACTIVE, formatMemory, rememberNote } from "./business-memory.js"
+import { extractMemories } from "./memory-extraction.js"
 import type { AgentToolDeps } from "./agent-tools.js"
 import { makeRouter, RepoLayers } from "./router.js"
 
@@ -90,6 +91,58 @@ suite("business memory (disposable PostgreSQL)", () => {
     expect((await run(loadResumeContext(other.accountId, other.businessId)))).toMatchObject({ _tag: "Right", right: expect.stringContaining("nothing saved yet") })
     expect((await run(dispatchToolSpec(ctx, "forget_memory", { memoryId })))._tag).toBe("Right")
     expect((await run(loadResumeContext(f.accountId, f.businessId)))).toMatchObject({ _tag: "Right", right: expect.not.stringContaining("wedding cakes") })
+  })
+
+  it("keeps memory true over time: a correction replaces the old note, history stays recallable, and current notes expire", async () => {
+    const f = await fixture(), ctx = { accountId: f.accountId, userId: f.userId, businessId: f.businessId }
+    const brief = async () => { const b = await run(loadResumeContext(f.accountId, f.businessId)); return b._tag === "Right" ? b.right : "" }
+    const id = (r: Awaited<ReturnType<typeof run>>) => r._tag === "Right" ? ((r.right as { data: { memoryId: string } }).data.memoryId) : ""
+    const first = id(await run(dispatchToolSpec(ctx, "remember", { kind: "DECISION", text: "The business focuses on Jakarta first." })))
+    const second = id(await run(dispatchToolSpec(ctx, "remember", { kind: "DECISION", text: "The business focuses on Bandung first.", replaces: first })))
+    expect(await brief()).toContain("Bandung first")
+    expect(await brief()).not.toContain("Jakarta first")
+    expect(await brief()).toContain("replaces an earlier note")
+    // The replaced note is history: recall finds it only when asked for history.
+    const now = await run(dispatchToolSpec(ctx, "recall_memory", { query: "focuses first" }))
+    expect(now._tag === "Right" && (now.right.data as { notes: Array<{ memoryId: string }> }).notes.map(n => n.memoryId)).toEqual([second])
+    const history = await run(dispatchToolSpec(ctx, "recall_memory", { query: "focuses first", includeHistory: true }))
+    expect(history._tag === "Right" && (history.right.data as { notes: Array<Record<string, unknown>> }).notes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ memoryId: first, replacedOn: expect.any(String) }), expect.objectContaining({ memoryId: second, replaces: first })]))
+    // A replaced note cannot be replaced again, and another business's note cannot be touched.
+    expect((await run(dispatchToolSpec(ctx, "remember", { kind: "DECISION", text: "Something else.", replaces: first })))._tag).toBe("Left")
+    const other = await fixture()
+    expect((await run(dispatchToolSpec({ accountId: other.accountId, userId: other.userId, businessId: other.businessId }, "remember", { kind: "DECISION", text: "Hijack.", replaces: second })))._tag).toBe("Left")
+    // Detail that adds to a note keeps both.
+    await run(dispatchToolSpec(ctx, "remember", { kind: "CONTEXT", text: "Bandung customers order mostly on weekends.", extends: second }))
+    expect(await brief()).toContain(`adds to ${second}`)
+    // What is happening now shows apart, and drops out once it expires.
+    const sale = id(await run(dispatchToolSpec(ctx, "remember", { kind: "CONTEXT", text: "A spring sale runs this month.", horizon: "CURRENT" })))
+    expect(await brief()).toContain("Happening now")
+    expect(await brief()).toContain("spring sale")
+    await pool.query("UPDATE business_memories SET expires_at = now() - interval '1 day' WHERE id = $1", [sale])
+    expect(await brief()).not.toContain("spring sale")
+    const expired = await run(dispatchToolSpec(ctx, "recall_memory", { query: "spring sale", includeHistory: true }))
+    expect(expired._tag === "Right" && (expired.right.data as { notes: Array<Record<string, unknown>> }).notes[0]).toMatchObject({ memoryId: sale, expiredOn: expect.any(String) })
+  })
+
+  it("picks up facts the person states in a chat by itself, replacing what changed", async () => {
+    const f = await fixture(), ctx = { accountId: f.accountId, userId: f.userId, businessId: f.businessId }
+    const old = await run(rememberNote(ctx, { kind: "DECISION", text: "The business launches the new menu in April." }, "ASSISTANT"))
+    const oldId = old._tag === "Right" ? old.right.memory.id : ""
+    const model = (facts: unknown) => () => Effect.succeed({ candidates: [{ content: { role: "model" as const, parts: [{ text: JSON.stringify({ facts }) }] }, finishReason: "STOP" }] })
+    const result = await run(extractMemories(ctx, model([
+      { kind: "DECISION", horizon: "LASTING", text: "The business launches the new menu in May.", relation: "replaces", memoryId: oldId },
+      { kind: "PREFERENCE", horizon: "LASTING", text: "The owner prefers short emails.", relation: "new", memoryId: null },
+      { kind: "DECISION", horizon: "LASTING", text: "Points at another business's note.", relation: "replaces", memoryId: randomUUID() },
+    ]), "We moved the menu launch to May, and I prefer short emails."))
+    expect(result).toMatchObject({ _tag: "Right", right: { saved: 3 } })
+    const b = await run(loadResumeContext(f.accountId, f.businessId))
+    const text = b._tag === "Right" ? b.right : ""
+    expect(text).toContain("launches the new menu in May")
+    expect(text).not.toContain("menu in April")
+    expect(text).toContain("from what the person said")
+    // A greeting or a question is not read at all.
+    expect(await run(extractMemories(ctx, () => Effect.die("not called"), "Thanks!"))).toMatchObject({ _tag: "Right", right: { saved: 0 } })
   })
 
   it("keeps the memory short: a capped number of notes and a bounded brief", async () => {
