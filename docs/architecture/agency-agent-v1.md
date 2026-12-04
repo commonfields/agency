@@ -179,7 +179,7 @@ When the reply arrives, the tools line stays under the answer as before, and the
 
 ## Web access and site audits
 
-Three read tools give the agent the live web (`agent-web-tools.ts`, `web-access.ts`, `site-audit.ts`).
+Read tools give the agent the live web (`agent-web-tools.ts`, `web-access.ts`, `site-audit.ts`).
 
 - **`read_web_page`** reads one public page. It returns the title, description, canonical, language, headings, main text (at most 10,000 characters), structured data types and link counts.
 - **`audit_website`** audits up to 25 pages. By default it audits the business's own website, from setup, its client record or its first discovery scope; it can also audit a competitor's public site. Pages come from the sitemap and the home page's links. Each issue lists example pages, the fix and how to verify the fix worked. The checks cover:
@@ -189,6 +189,18 @@ Three read tools give the agent the live web (`agent-web-tools.ts`, `web-access.
   - content: h1 and thin pages;
   - accessibility: alt text and language;
   - speed: HTML download time and size, measured from OpenRecord's server, not a browser.
+- **`crawl_website`** crawls a whole public site with OpenRecord's own crawler (`site-crawl.ts`); no outside service is called.
+  - **What it reads:** the start page, then the pages the site's sitemaps list, then the site's own links, level by level, up to `maxDepth` hops (default 3). It reads six pages at a time and turns each into clean text.
+  - **Limits:** `maxPages` (default 25, at most 100 from the agent) and a one-minute deadline. The reason it stopped is reported: the page limit, the depth limit or the deadline.
+  - **Filters:** `includePaths` and `excludePaths` keep or drop path prefixes.
+  - **`find`** pulls facts from every page without a model call:
+    - prices written on the page;
+    - contacts from mailto and tel links;
+    - FAQs from FAQPage structured data, or from question headings;
+    - products from Product and Offer data;
+    - social profile links.
+  - **Size:** the agent sees at most 1,500 characters of text per page and 30,000 in all. Later pages keep their title, description and headings.
+  - **Speed:** on 2026-12-04, 50 live pages took 5 to 18 seconds, depending on how fast the site answered.
 - **`search_web`** searches the web through context.dev, only when `CONTEXT_DEV_API_KEY` is set. Without a key it answers `NOT_CONFIGURED`. With a key, `read_web_page` also renders pages that build their text with JavaScript.
 
 The rules these tools follow:

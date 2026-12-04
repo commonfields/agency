@@ -439,7 +439,7 @@ pub fn step_icon(tool: &str, summary: &str) -> &'static rune::Icon {
     if exact("read_web_page") || exact("read_web_pages") || exact("assess_web_page") {
         return &i::GLOBE;
     }
-    if exact("map_website") {
+    if exact("map_website") || exact("crawl_website") {
         return &i::NETWORK;
     }
     if exact("audit_website") || exact("measure_web_performance") {

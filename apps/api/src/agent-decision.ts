@@ -68,7 +68,7 @@ const RULES: Readonly<Record<Intent, IntentRule>> = {
     match: /\b(ai (answers?|assistants?|search|visibility|overviews?)|chatgpt|claude|gemini|perplexity|copilot|llms?|aeo|geo|cit(e|es|ed|ing|ations?)|sources?|mentions?|competitors?|compar\w+|alternatives?|buyer questions?|prompts?|visibility|research|reddit|youtube|forums?|review sites?|outreach)\b/,
     tools: ["read_competitors", "read_acquisition_overview", "analyse_prompts", "read_acquisition_citations", "read_buyer_question_results", "read_competitor_appearances",
       "read_ai_referral_evidence", "discover_buyer_questions", "ask_ai_assistants", "propose_question_set", "propose_acquisition_measurement",
-      "compare_acquisition_batches", "propose_check_run", "research_company", "web_research", "cross_source_marketing_investigation",
+      "compare_acquisition_batches", "propose_check_run", "research_company", "crawl_website", "web_research", "cross_source_marketing_investigation",
       "read_representations", "read_open_issues", "read_issue", "read_observation", "draft_source_action", "read_discovery_scopes",
       "research_timeline", "read_research_credit", "list_connected_tools", "call_connected_tool",
       // Fixing a wrong answer on the business's own site, whichever kind it is.
@@ -85,7 +85,7 @@ const RULES: Readonly<Record<Intent, IntentRule>> = {
   },
   site: {
     match: /\b(website|site|seo|audit|homepage|web pages?|pricing page|index\w*|crawl\w*|robots|sitemap|schema|structured data|meta|titles?|canonicals?|speed|core web vitals|wordpress|webflow|publish|deploy|repository|repo)\b/,
-    tools: ["audit_website", "map_website", "assess_web_page", "measure_web_performance", "read_search_performance", "read_wordpress_content",
+    tools: ["audit_website", "map_website", "crawl_website", "assess_web_page", "measure_web_performance", "read_search_performance", "read_wordpress_content",
       "prepare_wordpress_change", "read_webflow_content", "prepare_webflow_change", "read_connected_execution_targets", "prepare_page_change", "read_connected_executions", "read_open_issues",
       "read_issue", "propose_growth_opportunity", "read_growth_opportunities"],
     prefetch: ["read_business_truth", "read_search_performance", "read_connected_execution_targets", "read_growth_goal", "read_growth_opportunities"],

@@ -219,6 +219,7 @@ const webLabel = (name: string, args: unknown): string | undefined => {
       return q ? `Searching the web for “${q.length > 60 ? `${q.slice(0, 59)}…` : q}”` : "Searching the web"
     }
     case "map_website": return host ? `Mapping ${host}` : "Mapping the website"
+    case "crawl_website": return host ? `Crawling ${host}` : "Crawling the website"
     case "audit_website": return host ? `Auditing ${host}` : "Auditing the website"
     case "measure_web_performance": return host ? `Measuring how fast ${host} loads` : "Measuring page speed"
     default: return undefined

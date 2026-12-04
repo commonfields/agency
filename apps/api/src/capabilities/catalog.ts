@@ -101,6 +101,7 @@ const META: Readonly<Record<string, Meta>> = {
   read_web_page: { ns: "web", title: "Read one web page", not: "Not for several pages (read_web_pages) or a site map (map_website).", publicScope: true, evidence: ["observation"] },
   read_web_pages: { ns: "web", title: "Read several web pages", not: "Not for one page (read_web_page).", publicScope: true, evidence: ["observation"] },
   map_website: { ns: "web", title: "Map a website's pages", not: "Not for reading page content (read_web_pages).", slow: true, publicScope: true, evidence: ["observation"] },
+  crawl_website: { ns: "web", title: "Crawl a whole website", not: "Not for a few known pages (read_web_pages) or issues (audit_website).", slow: true, publicScope: true, evidence: ["observation"] },
   search_web: { ns: "web", title: "Search the web", not: "Not for AI assistant answers (ask_ai_assistants).", publicScope: true, evidence: ["observation"] },
   audit_website: { ns: "web", title: "Audit a whole website", not: "Not for one page (assess_web_page).", slow: true, publicScope: true, evidence: ["observation"] },
   read_competitors: { ns: "strategy", title: "Read saved competitors", not: "Not for new competitor research (research_company).", evidence: ["none"] },
