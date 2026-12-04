@@ -85,6 +85,9 @@ pub enum Reply {
     CancelFailed,
     /// A note sent to a running request: its id, or the error that refused it.
     NoteSent { local: u64, result: ApiResult<String> },
+    /// A chat's queue on the server, after a look or a change; `started` when
+    /// the change started a turn (an idle chat, resume, or send now).
+    Queue { conversation: String, result: ApiResult<crate::chat::ServerQueue>, started: bool },
     /// A decision was approved (`true`) or declined, or the call failed.
     Decided { key: String, approved: bool, result: ApiResult<()> },
     /// The models a re-check can run on.
@@ -737,6 +740,57 @@ impl Net {
         });
     }
 
+    // ---- The chat's queue on the server -------------------------------------
+
+    pub fn queue(&self, conversation: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue(&conversation);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_add(&self, conversation: String, text: String, selection: Option<serde_json::Value>, style: Option<String>, helpers: Option<serde_json::Value>, first: bool) {
+        self.spawn(move |c, send| {
+            let r = c.queue_add(&conversation, &text, selection, style, helpers, first);
+            send(queue_change(conversation, r));
+        });
+    }
+
+    pub fn queue_edit(&self, conversation: String, item: String, text: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue_edit(&item, &text);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_move(&self, conversation: String, item: String, before: Option<String>) {
+        self.spawn(move |c, send| {
+            let result = c.queue_move(&item, before.as_deref());
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_remove(&self, conversation: String, item: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue_remove(&item);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_resume(&self, conversation: String) {
+        self.spawn(move |c, send| {
+            let r = c.queue_resume(&conversation);
+            send(queue_change(conversation, r));
+        });
+    }
+
+    pub fn queue_send_now(&self, conversation: String, item: String) {
+        self.spawn(move |c, send| {
+            let r = c.queue_send_now(&item);
+            send(queue_change(conversation, r));
+        });
+    }
+
     pub fn note(&self, request: String, local: u64, text: String) {
         self.spawn(move |c, send| send(Reply::NoteSent { local, result: c.note(&request, &text) }));
     }
@@ -854,6 +908,13 @@ impl Net {
             let result = follow(c, &request, &send);
             send(Reply::TurnDone { business, conversation, request: Some(request), result });
         });
+    }
+}
+
+fn queue_change(conversation: String, r: ApiResult<crate::chat::QueueChange>) -> Reply {
+    match r {
+        Ok(change) => Reply::Queue { conversation, started: change.started.is_some(), result: Ok(change.queue) },
+        Err(e) => Reply::Queue { conversation, started: false, result: Err(e) },
     }
 }
 

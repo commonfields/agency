@@ -3405,14 +3405,16 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
         stack = stack.child(label(e.clone(), type_::XS, t.wrong).px(12.0).wrap().live_region(LiveRegion::Polite));
     }
     stack = stack.children(ahead);
-    if !s.queued.is_empty() && !side {
+    let rows = s.queue_rows();
+    if !rows.is_empty() && !side {
+        let held = s.queue_held();
         stack = stack.child(
             col()
                 .key("queued-composer-band")
                 .w_full()
                 .gap(4.0)
-                .child(label("Queued follow-ups", type_::XS2.lh(14.0), t.muted_foreground))
-                .child(queued(t, &s.queued)),
+                .child(label(if held { "Queued follow-ups, paused after the turn stopped" } else { "Queued follow-ups" }, type_::XS2.lh(14.0), t.muted_foreground))
+                .child(queued(t, &rows, s.editing_queued.as_deref(), held)),
         );
     }
     if !side {
@@ -3536,14 +3538,10 @@ fn composer_pills(s: &App, t: &Theme) -> Option<El> {
                 .child(label("Starting a helper", type_::XS, t.foreground)),
         );
     }
-    if !s.queued.is_empty() {
+    let n = s.queue_rows().len();
+    if n > 0 {
         count += 1;
-        let n = s.queued.len();
-        let title = if n == 1 {
-            "Queued follow-up · 1".into()
-        } else {
-            format!("Queued follow-ups · {n}")
-        };
+        let title = if n == 1 { "1 queued follow-up".to_string() } else { format!("{n} queued follow-ups") };
         pills = pills.child(pill("composer-queued", title, &icons::CORNER_DOWN_RIGHT));
     }
   (count > 0).then_some(pills)
@@ -3613,55 +3611,84 @@ fn attachment_chip(t: &Theme, key: &str, name: &str, lines: usize, remove: Optio
 
 /// The slash commands matching what's typed; pressing one sends it.
 
-/// Messages waiting for the turn under way: each can go now (stopping the agent) or be removed.
-fn queued(t: &Theme, list: &[String]) -> El {
+/// Messages waiting for the turn under way. Each can go now (stopping the
+/// agent), move up, be edited in the chat box or be removed; a queue paused
+/// after a stop or a failure offers Resume. A message still being saved shows
+/// without buttons.
+fn queued(t: &Theme, list: &[(Option<String>, String)], editing: Option<&str>, held: bool) -> El {
     let mut c = col().key("queued").w_full().gap(4.0).role("list").label("Queued messages");
-    for (i, m) in list.iter().enumerate() {
-        c = c.child(shadows(
-            row()
-                .key(format!("queued-{i}"))
-                .w_full()
-                .min_h(36.0)
-                .pl(12.0)
-                .pr(4.0)
-                .py(4.0)
-                .gap(8.0)
-                .center_y()
-                .radius(10.0)
-                .fill(t.card)
-                .child(ico(&icons::CORNER_DOWN_RIGHT, 14.0, t.muted_foreground))
-                .child(label(m.clone(), type_::SM, t.foreground).truncate().grow(1.0).min_w(0.0))
-                .child(label(if i == 0 { "Next".to_string() } else { format!("Queued {}", i + 1) }, type_::XS, t.muted_foreground))
-                .child(
+    let button = |key: String, text: &'static str, act: Box<dyn Fn(&mut App)>| {
+        row()
+            .key(key)
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .role("button")
+            .label(text)
+            .cursor(Cursor::Pointer)
+            .fill(t.accent)
+            .hover(t.hover_tint)
+            .on_press(move |s: &mut App| act(s))
+            .child(label(text, type_::XS_MEDIUM, t.foreground))
+    };
+    let icon_button = |key: String, name: &'static str, icon: &'static rune::Icon, act: Box<dyn Fn(&mut App)>| {
+        row()
+            .key(key)
+            .size(28.0, 28.0)
+            .radius(6.0)
+            .center()
+            .role("button")
+            .label(name)
+            .cursor(Cursor::Pointer)
+            .hover(t.hover_tint)
+            .on_press(move |s: &mut App| act(s))
+            .child(ico(icon, 14.0, t.muted_foreground))
+    };
+    for (i, (id, m)) in list.iter().enumerate() {
+        let is_editing = id.is_some() && id.as_deref() == editing;
+        let status = if is_editing { "Editing".to_string() } else if i == 0 { if held { "Paused".to_string() } else { "Next".to_string() } } else { format!("Queued {}", i + 1) };
+        let mut line = row()
+            .key(format!("queued-{i}"))
+            .w_full()
+            .min_h(36.0)
+            .pl(12.0)
+            .pr(4.0)
+            .py(4.0)
+            .gap(8.0)
+            .center_y()
+            .radius(10.0)
+            .fill(t.card)
+            .child(ico(&icons::CORNER_DOWN_RIGHT, 14.0, t.muted_foreground))
+            .child(label(m.clone(), type_::SM, t.foreground).truncate().grow(1.0).min_w(0.0))
+            .child(label(status, type_::XS, t.muted_foreground));
+        let saved = id.is_some();
+        if held && i == 0 && saved {
+            line = line.child(button("queued-resume".into(), "Resume", Box::new(|s: &mut App| s.resume_queue())));
+        }
+        if saved || !list.iter().any(|(x, _)| x.is_some()) {
+            line = line.child(button(format!("queued-now-{i}"), "Send now", Box::new(move |s: &mut App| s.send_queued_now(i))));
+            if i > 0 {
+                line = line.child(icon_button(format!("queued-up-{i}"), "Move up", &icons::ARROW_UP, Box::new(move |s: &mut App| s.queue_up(i))));
+            }
+            if saved {
+                line = line.child(
                     row()
-                        .key(format!("queued-now-{i}"))
-                        .h(28.0)
-                        .px(10.0)
-                        .radius(6.0)
-                        .center()
-                        .role("button")
-                        .label("Send now")
-                        .cursor(Cursor::Pointer)
-                        .fill(t.accent)
-                        .hover(t.hover_tint)
-                        .on_press(move |s: &mut App| s.send_queued_now(i))
-                        .child(label("Send now", type_::XS_MEDIUM, t.foreground)),
-                )
-                .child(
-                    row()
-                        .key(format!("queued-remove-{i}"))
+                        .key(format!("queued-edit-{i}"))
                         .size(28.0, 28.0)
                         .radius(6.0)
                         .center()
                         .role("button")
-                        .label("Remove queued message")
+                        .label(if is_editing { "Stop editing" } else { "Edit queued message" })
                         .cursor(Cursor::Pointer)
                         .hover(t.hover_tint)
-                        .on_press(move |s: &mut App| s.unqueue(i))
-                        .child(ico(&icons::X, 14.0, t.muted_foreground)),
-                ),
-            &t.card_shadow,
-        ));
+                        .on_press_tx(move |s: &mut App, tx| s.edit_queued(i, tx))
+                        .child(ico(&icons::PEN_LINE, 14.0, if is_editing { t.foreground } else { t.muted_foreground })),
+                );
+            }
+            line = line.child(icon_button(format!("queued-remove-{i}"), "Remove queued message", &icons::X, Box::new(move |s: &mut App| s.unqueue(i))));
+        }
+        c = c.child(shadows(line, &t.card_shadow));
     }
     c
 }

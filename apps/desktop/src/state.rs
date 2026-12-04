@@ -671,8 +671,13 @@ pub struct App {
     pub update: crate::update::Update,
     /// Chart replies switched to their table view (`msg-part` keys).
     pub visual_tables: std::collections::BTreeSet<String>,
-    /// Messages waiting for the turn under way, and files for the next message.
+    /// Messages waiting for the turn under way in a chat not saved yet, and files for the next message.
     pub queued: Vec<String>,
+    /// A saved chat's queued messages, kept on the server (by conversation id),
+    /// the one being edited in the chat box, and when the queue was last looked at.
+    pub server_queue: Option<(String, crate::chat::ServerQueue)>,
+    pub editing_queued: Option<String>,
+    pub queue_looked: std::time::Instant,
     /// Messages sent to the run under way (steering), oldest first, and the next local number.
     pub steer: Vec<crate::chat::Steer>,
     pub steer_next: u64,
@@ -923,6 +928,9 @@ impl App {
             update: crate::update::Update::Unknown,
             visual_tables: Default::default(),
             queued: Vec::new(),
+            server_queue: None,
+            editing_queued: None,
+            queue_looked: std::time::Instant::now(),
             steer: Vec::new(),
             steer_next: 0,
             blank_answers: Default::default(),
@@ -1848,6 +1856,7 @@ impl App {
                 self.net.conversation(scope, chat);
             } else {
                 self.syncing = true;
+                self.net.queue(chat.clone());
                 self.net.sync(scope, chat);
             }
         }
@@ -2233,6 +2242,7 @@ impl App {
         self.settle_next = true;
         if let Some(scope) = self.chat_scope() {
             self.syncing = true;
+            self.net.queue(chat.id.clone());
             self.net.sync(scope, chat.id.clone());
         }
     }
@@ -2584,6 +2594,20 @@ impl App {
         if let Some(scope) = self.chat_scope() {
             self.syncing = true;
             self.net.sync(scope, id.to_string());
+            self.net.queue(id.to_string());
+        }
+    }
+
+    /// After a turn ends: the chat reloads, and when messages wait in its queue
+    /// on the server, the turn it starts next is attached to and followed.
+    fn follow_queue(&mut self, business: String, conversation: String) {
+        if self.chat_queue().is_some_and(|q| !q.items.is_empty()) {
+            self.syncing = true;
+            self.synced_at = std::time::Instant::now();
+            self.net.queue(conversation.clone());
+            self.net.sync(business, conversation);
+        } else {
+            self.net.conversation(business, conversation);
         }
     }
 
@@ -2620,6 +2644,18 @@ impl App {
         }
         self.composer.clear();
         self.command_index = 0;
+        // Editing a queued message: the new text replaces it where it stands.
+        if let Some(item) = self.editing_queued.take() {
+            if let Some(conversation) = self.chat_id.clone() {
+                if let Some((_, q)) = self.server_queue.as_mut() {
+                    if let Some(i) = q.items.iter_mut().find(|i| i.id == item) {
+                        i.text = text.clone();
+                    }
+                }
+                self.net.queue_edit(conversation, item, text);
+            }
+            return;
+        }
         if matches!(self.turn, Turn::Working { .. }) {
             self.steer_or_queue(text);
             return;
@@ -2634,7 +2670,7 @@ impl App {
         let request = match &self.turn {
             Turn::Working { request: Some(r), stopping: false, .. } if !text.starts_with('/') => r.clone(),
             _ => {
-                self.queued.push(text);
+                self.queue_next(text, false);
                 return;
             }
         };
@@ -2682,6 +2718,9 @@ impl App {
         }
         let mut texts: Vec<&str> = self.steer.iter().map(|n| n.text.as_str()).collect();
         texts.extend(self.queued.iter().map(String::as_str));
+        if let Some(q) = self.chat_queue() {
+            texts.extend(q.items.iter().map(|i| i.text.as_str()));
+        }
         if let Some(c) = self.conversation.ready() {
             for m in c.messages.iter().filter(|m| m.role == "user") {
                 texts.push(m.text.as_str());
@@ -2717,8 +2756,9 @@ impl App {
     /// The turn ended: notes it never read go out next, as ordinary messages.
     fn settle_steer(&mut self) {
         let unread: Vec<String> = self.steer.drain(..).filter(|n| !n.read).map(|n| n.text).collect();
-        for (i, text) in unread.into_iter().enumerate() {
-            self.queued.insert(i, text);
+        // Each goes before the queue, in the order sent: the last is put first first.
+        for text in unread.into_iter().rev() {
+            self.queue_next(text, true);
         }
     }
 
@@ -2727,25 +2767,136 @@ impl App {
         self.composer.clear();
         let text = format!("/{name}");
         if matches!(self.turn, Turn::Working { .. }) {
-            self.queued.push(text);
+            self.queue_next(text, false);
         } else {
             self.dispatch(text, tx);
         }
     }
 
+    /// The saved chat's queue on the server, once it has been read.
+    pub fn chat_queue(&self) -> Option<&crate::chat::ServerQueue> {
+        match (&self.server_queue, &self.chat_id) {
+            (Some((c, q)), Some(id)) if c == id => Some(q),
+            _ => None,
+        }
+    }
+
+    /// The queued messages shown under the chat box, first first, with each
+    /// server message's id (none while it is still being saved, or for a chat
+    /// not saved yet, whose queue waits here).
+    pub fn queue_rows(&self) -> Vec<(Option<String>, String)> {
+        let mut rows: Vec<(Option<String>, String)> = self.chat_queue().map(|q| q.items.iter().map(|i| ((!i.id.is_empty()).then(|| i.id.clone()), i.text.clone())).collect()).unwrap_or_default();
+        rows.extend(self.queued.iter().map(|t| (None, t.clone())));
+        rows
+    }
+
+    /// Whether the chat's queue waits for the person after a stop or a failure.
+    pub fn queue_held(&self) -> bool {
+        self.chat_queue().is_some_and(|q| q.held && !q.items.is_empty())
+    }
+
+    /// Queues a message behind the turn: on the server for a saved chat, so it
+    /// survives the app quitting; here for one not saved yet. `first` puts it
+    /// before the others.
+    fn queue_next(&mut self, text: String, first: bool) {
+        let Some(conversation) = self.chat_id.clone() else {
+            if first { self.queued.insert(0, text) } else { self.queued.push(text) }
+            return;
+        };
+        if self.chat_queue().is_none() {
+            self.server_queue = Some((conversation.clone(), crate::chat::ServerQueue::default()));
+        }
+        if let Some((_, q)) = self.server_queue.as_mut() {
+            let item = crate::chat::QueuedItem { id: String::new(), text: text.clone() };
+            if first { q.items.insert(0, item) } else { q.items.push(item) }
+        }
+        let style = Some(self.prefs.response_style.key().to_string());
+        self.net.queue_add(conversation, text, self.turn_selection(), style, self.helper_selection(), first);
+    }
+
     /// Sends a queued message now: the turn under way stops, and this one goes next.
     pub fn send_queued_now(&mut self, i: usize) {
-        if i < self.queued.len() {
-            let m = self.queued.remove(i);
-            self.queued.insert(0, m);
-            self.stop_turn();
+        let rows = self.queue_rows();
+        match rows.get(i) {
+            Some((Some(id), _)) => {
+                let Some(conversation) = self.chat_id.clone() else { return };
+                // The server stops the turn; it ends here as a stop, not a failure.
+                if let Turn::Working { stopping, .. } = &mut self.turn {
+                    *stopping = true;
+                }
+                self.net.queue_send_now(conversation, id.clone());
+            }
+            Some((None, _)) if i >= rows.len() - self.queued.len() => {
+                let m = self.queued.remove(i - (rows.len() - self.queued.len()));
+                self.queued.insert(0, m);
+                self.stop_turn();
+            }
+            _ => {}
         }
     }
 
     pub fn unqueue(&mut self, i: usize) {
-        if i < self.queued.len() {
-            self.queued.remove(i);
+        let rows = self.queue_rows();
+        let server = rows.len() - self.queued.len();
+        match rows.get(i) {
+            Some((Some(id), _)) => {
+                let Some(conversation) = self.chat_id.clone() else { return };
+                if let Some((_, q)) = self.server_queue.as_mut() {
+                    q.items.retain(|x| &x.id != id);
+                }
+                if self.editing_queued.as_ref() == Some(id) {
+                    self.editing_queued = None;
+                    self.composer.clear();
+                }
+                self.net.queue_remove(conversation, id.clone());
+            }
+            Some((None, _)) if i >= server => {
+                self.queued.remove(i - server);
+            }
+            _ => {}
         }
+    }
+
+    /// Moves a queued message one place earlier.
+    pub fn queue_up(&mut self, i: usize) {
+        let rows = self.queue_rows();
+        let server = rows.len() - self.queued.len();
+        if i == 0 {
+            return;
+        }
+        if i < server {
+            let (Some(id), Some(before)) = (rows[i].0.clone(), rows[i - 1].0.clone()) else { return };
+            let Some(conversation) = self.chat_id.clone() else { return };
+            if let Some((_, q)) = self.server_queue.as_mut() {
+                q.items.swap(i, i - 1);
+            }
+            self.net.queue_move(conversation, id, Some(before));
+        } else if i > server {
+            self.queued.swap(i - server, i - server - 1);
+        }
+    }
+
+    /// Puts a queued message in the chat box to edit; sending it replaces the
+    /// message where it stands. Pressing Edit again leaves it as it was.
+    pub fn edit_queued(&mut self, i: usize, tx: &mut Tx) {
+        let Some((Some(id), text)) = self.queue_rows().get(i).cloned() else { return };
+        if self.editing_queued.as_ref() == Some(&id) {
+            self.editing_queued = None;
+            self.composer.clear();
+            return;
+        }
+        self.editing_queued = Some(id);
+        self.composer.replace_text(text);
+        tx.focus("composer-input", false);
+    }
+
+    /// Lets a queue held after a stop or a failure run again.
+    pub fn resume_queue(&mut self) {
+        let Some(conversation) = self.chat_id.clone() else { return };
+        if let Some((_, q)) = self.server_queue.as_mut() {
+            q.held = false;
+        }
+        self.net.queue_resume(conversation);
     }
 
     // ---- The "/" menu and the "+" menu ---------------------------------------
@@ -3306,21 +3457,26 @@ impl App {
     }
 
     /// Keeps the open chat current while it sits idle on screen, as the web's
-    /// chat does: every 4 seconds while a helper it started still works (its
-    /// result and the turn after it land on the server), otherwise every 20
-    /// seconds, which also picks up a turn started on another device or a
-    /// follow-up posted into the chat.
+    /// chat does: every 2 seconds while queued messages wait to start (the
+    /// server starts the next one when a turn ends), every 4 while a helper it
+    /// started still works (its result and the turn after it land on the
+    /// server), otherwise every 20 seconds, which also picks up a turn started
+    /// on another device or a follow-up posted into the chat.
     fn sync_open_chat(&mut self, tx: &mut Tx) {
         if self.screen != Screen::Workspace || !self.chat_shown() || self.syncing || !matches!(self.turn, Turn::Idle) {
             return;
         }
         let (Some(scope), Some(id)) = (self.chat_scope(), self.chat_id.clone()) else { return };
         let Some(c) = self.conversation.ready().filter(|c| c.id == id) else { return };
-        let every = std::time::Duration::from_secs(if helpers_working(&c.messages) { 4 } else { 20 });
+        let waiting = self.chat_queue().is_some_and(|q| !q.held && !q.items.is_empty());
+        let every = std::time::Duration::from_secs(if waiting { 2 } else if helpers_working(&c.messages) { 4 } else { 20 });
         let since = self.synced_at.elapsed();
         if since >= every {
             self.syncing = true;
             self.synced_at = std::time::Instant::now();
+            if waiting || since >= std::time::Duration::from_secs(20) {
+                self.net.queue(id.clone());
+            }
             self.net.sync(scope, id);
         } else {
             tx.wake_after(every - since);
@@ -3916,11 +4072,40 @@ impl App {
                 if self.chat_scope().as_deref() == Some(business.as_str()) && self.chat_id.as_deref() == Some(conversation.as_str()) && matches!(self.turn, Turn::Idle) {
                     self.open_logs.retain(|(i, _)| *i != usize::MAX);
                     self.turn = Turn::Working { message, request: Some(request), progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
+                    // A turn the server started from the queue: the queue no longer lists it.
+                    if self.chat_queue().is_some() {
+                        self.net.queue(conversation.clone());
+                    }
                     // What the chat said before the turn shows while it runs.
                     if self.conversation.ready().is_none_or(|c| c.id != conversation) {
                         self.net.conversation(business, conversation);
                     }
                     tx.scroll_to_bottom("transcript");
+                }
+            }
+            Reply::Queue { conversation, result, started } => {
+                match result {
+                    Ok(q) => {
+                        if self.chat_id.as_deref() == Some(conversation.as_str()) {
+                            // A message being edited that another device sent or removed is no longer edited.
+                            if self.editing_queued.as_ref().is_some_and(|id| !q.items.iter().any(|i| &i.id == id)) {
+                                self.editing_queued = None;
+                            }
+                            self.server_queue = Some((conversation.clone(), q));
+                            // The server started a turn (an idle chat, resume): follow it here.
+                            if started && matches!(self.turn, Turn::Idle) {
+                                if let Some(scope) = self.chat_scope() {
+                                    self.syncing = true;
+                                    self.net.sync(scope, conversation);
+                                }
+                            }
+                        }
+                    }
+                    Err(ApiError::Unauthorized) => self.signed_out(Some(ApiError::Unauthorized.message())),
+                    Err(_) => {
+                        self.notice = Some("Couldn't update the queued messages. They were reloaded.".into());
+                        self.net.queue(conversation);
+                    }
                 }
             }
             Reply::NoteSent { local, result } => {
@@ -3939,11 +4124,8 @@ impl App {
                     Err(_) => {
                         if let Some(at) = self.steer.iter().position(|n| n.local == local) {
                             let n = self.steer.remove(at);
-                            if matches!(self.turn, Turn::Working { .. }) {
-                                self.queued.insert(0, n.text);
-                            } else {
-                                self.queued.push(n.text);
-                            }
+                            let working = matches!(self.turn, Turn::Working { .. });
+                            self.queue_next(n.text, working);
                         }
                     }
                 }
@@ -3989,13 +4171,14 @@ impl App {
                         if new {
                             self.adopt_side();
                         }
-                        self.net.conversation(business, conversation);
+                        self.follow_queue(business, conversation);
                     }
                     Err(e) if e.is_empty() => {}
-                    // Stopped on purpose: what the run said so far reloads with the chat.
+                    // Stopped on purpose: what the run said so far reloads with the chat
+                    // (and a message sent now from the queue is followed).
                     Err(_) if matches!(self.turn, Turn::Working { stopping: true, .. }) => {
                         self.turn = Turn::Idle;
-                        self.net.conversation(business, conversation);
+                        self.follow_queue(business, conversation);
                     }
                     Err(error) => {
                         let message = match &self.turn {

@@ -835,12 +835,15 @@ mod steer_tests {
         let mut s = App::new();
         crate::fixtures::agent_working(&mut s);
         s.queued.clear();
+        s.server_queue = None;
+        let texts = |s: &App| s.queue_rows().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
         s.steer_or_queue("Only the pricing page".into());
         assert_eq!(s.steer.len(), 1, "steered, not queued");
-        assert!(s.queued.is_empty());
-        // A slash command still waits for the turn to end.
+        assert!(texts(&s).is_empty());
+        // A slash command still waits for the turn to end, in the chat's queue on the server.
         s.steer_or_queue("/summary".into());
-        assert_eq!(s.queued, vec!["/summary".to_string()]);
+        assert_eq!(texts(&s), vec!["/summary".to_string()]);
+        assert!(s.queued.is_empty(), "a saved chat queues on the server");
         // The run reads the first; a second it never reads goes out next, ahead of the queue.
         s.steer[0].id = Some("n1".into());
         if let Turn::Working { progress, .. } = &mut s.turn {
@@ -851,7 +854,7 @@ mod steer_tests {
         s.steer_or_queue("One paragraph".into());
         s.settle_steer_for_test();
         assert!(s.steer.is_empty());
-        assert_eq!(s.queued, vec!["One paragraph".to_string(), "/summary".to_string()]);
+        assert_eq!(texts(&s), vec!["One paragraph".to_string(), "/summary".to_string()]);
     }
 
     #[test]
@@ -869,6 +872,35 @@ mod steer_tests {
     }
 
     #[test]
+    fn the_server_queue_moves_edits_removes_and_pauses() {
+        let mut s = App::new();
+        crate::fixtures::agent_compose(&mut s);
+        let mut tx = rune::Tx::default();
+        let texts = |s: &App| s.queue_rows().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+        assert_eq!(texts(&s), vec!["Then draft the FAQ from the approved facts.".to_string(), "And send me the weekly brief.".to_string()]);
+        s.queue_up(1);
+        assert_eq!(texts(&s)[0], "And send me the weekly brief.");
+        // Editing puts the text in the chat box; sending replaces it where it stands, without a new turn.
+        s.edit_queued(0, &mut tx);
+        assert_eq!(s.editing_queued.as_deref(), Some("q2"));
+        assert_eq!(s.composer.text, "And send me the weekly brief.");
+        s.composer.replace_text("Send me the weekly brief on Monday.");
+        s.send_message(&mut tx);
+        assert_eq!(s.editing_queued, None);
+        assert_eq!(texts(&s)[0], "Send me the weekly brief on Monday.");
+        assert!(s.steer.is_empty(), "an edit is not a note to the run");
+        s.unqueue(0);
+        assert_eq!(texts(&s), vec!["Then draft the FAQ from the approved facts.".to_string()]);
+        // Paused after a stop: shown as held until resumed.
+        if let Some((_, q)) = s.server_queue.as_mut() {
+            q.held = true;
+        }
+        assert!(s.queue_held());
+        s.resume_queue();
+        assert!(!s.queue_held());
+    }
+
+    #[test]
     fn a_turn_being_stopped_queues_instead() {
         let mut s = App::new();
         crate::fixtures::agent_working(&mut s);
@@ -877,7 +909,7 @@ mod steer_tests {
         }
         s.steer_or_queue("Never mind".into());
         assert!(s.steer.is_empty());
-        assert_eq!(s.queued.last().map(String::as_str), Some("Never mind"));
+        assert_eq!(s.queue_rows().last().map(|(_, t)| t.as_str()), Some("Never mind"));
     }
 }
 

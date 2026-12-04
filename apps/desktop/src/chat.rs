@@ -1034,6 +1034,31 @@ fn model_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(home).join("Library/Application Support/OpenRecord/agent-model"))
 }
 
+/// One message waiting on the server behind the chat's turn.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct QueuedItem {
+    pub id: String,
+    pub text: String,
+}
+
+/// A chat's queued messages on the server, first first; `held` once the person
+/// stopped a turn (or one failed), until they resume it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ServerQueue {
+    #[serde(default)]
+    pub held: bool,
+    #[serde(default)]
+    pub items: Vec<QueuedItem>,
+}
+
+/// What a change to the queue returns: the queue now, and the request it started, if any.
+#[derive(Clone, Debug, Deserialize)]
+pub struct QueueChange {
+    pub queue: ServerQueue,
+    #[serde(default)]
+    pub started: Option<String>,
+}
+
 /// A request the server holds for a conversation (`GET /api/agent/requests`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct PendingRequest {
@@ -1080,6 +1105,53 @@ impl Client {
             note_id: String,
         }
         self.post::<R>(&format!("/api/agent/requests/{}/notes", enc(request)), json!({ "text": text })).map(|r| r.note_id)
+    }
+
+    // ---- The chat's queue on the server ------------------------------------
+
+    pub fn queue(&self, conversation: &str) -> ApiResult<ServerQueue> {
+        self.get(&format!("/api/agent/conversations/{}/queue", enc(conversation)))
+    }
+
+    /// Queues a message behind the turn (first: before the others); an idle chat sends it at once.
+    pub fn queue_add(&self, conversation: &str, text: &str, selection: Option<Value>, style: Option<String>, helpers: Option<Value>, first: bool) -> ApiResult<QueueChange> {
+        // Sent as a turn would be: this app draws generated views.
+        let mut body = json!({ "text": text, "surfaces": ["ui"] });
+        if let Some(h) = helpers {
+            body["helpers"] = h;
+        }
+        if let Some(s) = selection {
+            body["selection"] = s;
+        }
+        if let Some(s) = style {
+            body["style"] = json!(s);
+        }
+        if first {
+            body["first"] = json!(true);
+        }
+        self.post(&format!("/api/agent/conversations/{}/queue", enc(conversation)), body)
+    }
+
+    pub fn queue_edit(&self, item: &str, text: &str) -> ApiResult<ServerQueue> {
+        self.patch(&format!("/api/agent/queue/{}", enc(item)), json!({ "text": text }))
+    }
+
+    /// Moves a message before another (None: to the end).
+    pub fn queue_move(&self, item: &str, before: Option<&str>) -> ApiResult<ServerQueue> {
+        self.post(&format!("/api/agent/queue/{}/move", enc(item)), json!({ "before": before }))
+    }
+
+    pub fn queue_remove(&self, item: &str) -> ApiResult<ServerQueue> {
+        self.delete(&format!("/api/agent/queue/{}", enc(item)))
+    }
+
+    pub fn queue_resume(&self, conversation: &str) -> ApiResult<QueueChange> {
+        self.post(&format!("/api/agent/conversations/{}/queue/resume", enc(conversation)), json!({}))
+    }
+
+    /// Sends a message next: the turn under way stops and the queue is released.
+    pub fn queue_send_now(&self, item: &str) -> ApiResult<QueueChange> {
+        self.post(&format!("/api/agent/queue/{}/send-now", enc(item)), json!({}))
     }
 
     pub fn cancel_request(&self, request: &str) -> ApiResult<()> {

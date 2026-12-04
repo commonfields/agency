@@ -185,6 +185,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-chart-top", fixtures::agent_chart_top),
     ("agent-working", fixtures::agent_working),
     ("agent-steer", fixtures::agent_steer),
+    ("agent-queue-held", fixtures::agent_queue_held),
     ("agent-blanks", fixtures::agent_blanks),
     ("agent-feedforward", fixtures::agent_feedforward),
     ("agent-models", fixtures::agent_models),

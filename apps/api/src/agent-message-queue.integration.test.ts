@@ -82,6 +82,9 @@ suite("message queue (disposable PostgreSQL, no live model)", () => {
     expect((await run(readQueue(m, f.conversationId))).items.map(i => i.text)).toEqual(["Third", "First"])
     await run(moveQueued(m, c.id, { before: null }))
     expect((await run(readQueue(m, f.conversationId))).items.map(i => i.text)).toEqual(["First", "Third"])
+    const unread = await run(queueMessage(m, f.conversationId, { text: "Unread note", first: true }))
+    expect((await run(readQueue(m, f.conversationId))).items.map(i => i.text)).toEqual(["Unread note", "First", "Third"])
+    await run(removeQueued(m, unread.id))
 
     await run(executeAgentRequest(await claim(turn), answered))
     const after = await jobs(f)

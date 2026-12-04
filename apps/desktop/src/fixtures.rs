@@ -264,9 +264,23 @@ pub fn agent_compose(s: &mut App) {
             m.context = Some(crate::chat::ContextUse { history_chars: 92_000, budget_chars: 100_000, verbatim: 6, compacted: 4, omitted: 0 });
         }
     }
-    s.queued = vec!["Then draft the FAQ from the approved facts.".into(), "And send me the weekly brief.".into()];
+    let chat = s.chat_id.clone().unwrap_or_default();
+    s.server_queue = Some((chat, crate::chat::ServerQueue { held: false, items: vec![
+        crate::chat::QueuedItem { id: "q1".into(), text: "Then draft the FAQ from the approved facts.".into() },
+        crate::chat::QueuedItem { id: "q2".into(), text: "And send me the weekly brief.".into() },
+    ] }));
     s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), text: "# Pricing\n\nStarter 49\nTeam 149\n".into() }];
     s.composer = rune::TextEdit::new("/camp");
+}
+
+/// A queue paused after the person stopped the turn: the first message offers Resume.
+pub fn agent_queue_held(s: &mut App) {
+    agent_compose(s);
+    s.turn = Turn::Idle;
+    s.composer = rune::TextEdit::new("");
+    if let Some((_, q)) = s.server_queue.as_mut() {
+        q.held = true;
+    }
 }
 
 pub fn agent_archived(s: &mut App) {
