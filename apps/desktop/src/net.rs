@@ -24,10 +24,12 @@ pub enum Reply {
     Prospects(String,u64,ApiResult<crate::prospects::Workspace>),
     ProspectAction(String,ApiResult<()>),
     Ugc(String, ApiResult<crate::ugc::UgcResearch>),
-    UgcCover(String, u64, String, Option<(u32, u32, Vec<u8>)>),
+    UgcCover(String, String, Option<(u32, u32, Vec<u8>)>),
     UgcPost(String, u64, ApiResult<crate::ugc::PostDetail>),
     UgcBrands(String, u64, ApiResult<crate::ugc::BrandPage>),
     UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
+    UgcCreators(String, u64, ApiResult<crate::ugc::CreatorPage>),
+    UgcSaved(String, String, ApiResult<crate::ugc::Saved>),
     AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
     Logo(String, Option<(u32, u32, Vec<u8>)>),
@@ -462,14 +464,10 @@ impl Net {
         self.spawn(move |c, send| send(Reply::SetupStarted(c.start_setup(&website, &goal, engagement))));
     }
 
-    pub fn ugc_cover(&self, business: String, generation: u64, slug: String, url: String) {
+    pub fn ugc_cover(&self, business: String, url: String) {
         self.spawn(move |_c, send| {
-            send(Reply::UgcCover(
-                business,
-                generation,
-                slug,
-                crate::ugc::fetch_cover(&url),
-            ))
+            let pixels = crate::ugc::fetch_cover(&url);
+            send(Reply::UgcCover(business, url, pixels))
         });
     }
 
@@ -479,13 +477,27 @@ impl Net {
     pub fn ugc_post(&self, business: String, generation: u64, slug: String) {
         self.spawn(move |c, send| { let result = c.ugc_post(&business, &slug); send(Reply::UgcPost(business, generation, result)); });
     }
+    pub fn ugc_save(&self, business: String, slug: String) {
+        self.spawn(move |c, send| { let result = c.ugc_save(&business, &slug); send(Reply::UgcSaved(business, slug, result)); });
+    }
     pub fn ugc_brands(&self, business: String, generation: u64, query: String) {
         self.spawn(move |c, send| { let result = c.ugc_brands(&business, &query); send(Reply::UgcBrands(business, generation, result)); });
     }
+    pub fn ugc_creators(&self, business: String, generation: u64, query: String, offset: usize) {
+        self.spawn(move |c, send| { let result = c.ugc_creators(&business, &query, offset); send(Reply::UgcCreators(business, generation, result)); });
+    }
 
-    pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery) {
+    /// One page of the library. While the library is still answering a new
+    /// filter for the first time, it asks again every three seconds, for up to
+    /// two minutes, and only then reports the page.
+    pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery, refresh: bool) {
         self.spawn(move |c, send| {
-            let result = c.ugc_catalog(&business, &query);
+            let mut result = c.ugc_catalog(&business, &query, refresh);
+            for _ in 0..40 {
+                if !matches!(&result, Ok(page) if page.pending) { break; }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                result = c.ugc_catalog(&business, &query, false);
+            }
             send(Reply::UgcCatalog(business, generation, result));
         });
     }

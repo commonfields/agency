@@ -46,7 +46,12 @@ describe.skipIf(!testDb)("GET /api/businesses/:id/ugc", () => {
     expect((await call("invalid", owner.token)).status).toBe(422)
     expect(await (await call(owner.business, owner.token)).json()).toEqual({ reports: [] })
 
-    for (const path of ["catalog", "brands", "posts/sample"]) {
+    const save = (token?: string, business = owner.business) => web.handler(new Request(`http://localhost/api/businesses/${business}/ugc/posts/sample/save`,
+      { method: "POST", headers: token ? { cookie: `or_session=${token}` } : {} }))
+    expect((await save()).status).toBe(401)
+    expect((await save(other.token)).status).toBe(404)
+
+    for (const path of ["catalog", "brands", "creators", "posts/sample"]) {
       const request = (token?: string) => web.handler(new Request(`http://localhost/api/businesses/${owner.business}/ugc/${path}`, { headers: token ? { cookie: `or_session=${token}` } : {} }))
       expect((await request()).status).toBe(401)
       expect((await request(other.token)).status).toBe(404)

@@ -884,12 +884,21 @@ pub fn ugc_catalog(s: &mut App) {
         }
     }
     s.ugc_catalog.page = Load::Ready(serde_json::from_value(json!({
-        "count": 120, "offset": 0, "nextOffset": null,
+        "count": 120, "limited": true,
+        "facets": {
+            "hookType": [{"value": "Tutorial", "count": 48}, {"value": "Listicle", "count": 30}, {"value": "Review", "count": 22}, {"value": "Showcase", "count": 12}, {"value": "Relatable meme", "count": 5}, {"value": "Skit", "count": 2}, {"value": "Comparison", "count": 1}],
+            "style": [{"value": "Photo carousel", "count": 52}, {"value": "Talking head", "count": 40}, {"value": "Text overlay", "count": 28}],
+            "platform": [{"value": "TikTok", "count": 110}, {"value": "Instagram", "count": 10}],
+            "industry": [{"value": "Travel & entertainment", "count": 70}, {"value": "Home & lifestyle", "count": 50}],
+            "creator": [{"value": "Nano (<10K)", "count": 60}, {"value": "Micro (10K–100K)", "count": 40}, {"value": "Mid (100K–1M)", "count": 15}, {"value": "Macro (1M+)", "count": 5}],
+            "category": [{"value": "Acme Outdoors", "count": 18}, {"value": "Northwind Packs", "count": 9}]
+        },
         "posts": [
             { "slug": "example-trail", "title": "How I organize a weekend pack", "brand": "Acme Outdoors",
               "platform": "TikTok", "hook": "Tutorial", "style": "Talking head", "views": 140000,
               "publishedAt": "2026-12-01", "openingLine": "Packing for two days does not need two bags.",
               "followers": 12000, "caption": "Two days, one pack. Here is what earns its place.", "region": "US", "likes": 4200, "comments": 86, "saves": 910, "shares": 340,
+              "durationSec": 24, "viewsPerFollower": 11.67, "saveRatePct": 0.65, "creatorSize": "Micro (10K–100K)", "sound": "original sound",
               "transcript": [{"t":0,"text":"Packing for two days does not need two bags."},{"t":3,"text":"Start with what you will actually use."}],
               "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
               "coverUrl": "https://ugcformatsmedia.com/covers/example.jpg", "videoUrl": "https://ugcformatsmedia.com/videos/example.mp4",
@@ -912,7 +921,7 @@ pub fn ugc_detail(s: &mut App) {
 }
 pub fn ugc_brands(s: &mut App) {
     ugc_catalog(s);
-    s.ugc_catalog.brands_tab = true;
+    s.ugc_catalog.section = crate::ugc::Section::Brands;
     s.ugc_catalog.brands = Load::Ready(serde_json::from_value(json!({"count": 1, "brands": [{
         "slug": "acme-outdoors", "name": "Acme Outdoors", "category": "Outdoors", "industry": "Travel", "kind": "Product",
         "about": "Equipment for lighter weekends outside.", "creators": 12, "medianViews": 32000, "posts": 18, "views": 640000, "dataAsOf": "2026-12-01"
@@ -921,7 +930,7 @@ pub fn ugc_brands(s: &mut App) {
 
 pub fn ugc(s: &mut App) {
     page(s, Page::Ugc);
-    s.ugc_catalog.saved = true;
+    s.ugc_catalog.section = crate::ugc::Section::Saved;
     let research: crate::ugc::UgcResearch = serde_json::from_value(json!({
         "reports": [{
             "id": "ugc-sample",

@@ -202,6 +202,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         if s.business_picker.is_some() {
             shell::business_picker_dialog(s, &t, &k, &mut layers);
         }
+        // An open creator post is a popup over the UGC library.
+        if let (Some(post), View::Workspace, crate::state::Page::Ugc) = (&s.ugc_catalog.selected, s.view, s.page) {
+            layers.extend(ugc::post_dialog(s, &t, post));
+        }
         // An open answer is a popup over the AI answers list.
         if let (Some(a), View::Workspace, crate::state::Page::AiAnswers) = (&s.answer, s.view, s.page) {
             layers.extend(answer::dialog(s, &t, &k, a));
@@ -302,6 +306,8 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
             col().key("page-analytics").w_full().grow(1.0).min_h(0.0).child(overview::view(s, t, false)),
             None,
         ),
+        // UGC has its own filter sidebar beside the grid; each scrolls on its own.
+        View::Workspace if s.page == crate::state::Page::Ugc => (col().key("page-ugc").w_full().grow(1.0).min_h(0.0).child(ugc::view(s, t)), None),
         // AI presence: visibility and accuracy as tabs over one sheet, as Analytics draws its sections.
         View::Workspace if s.page.ai() => (
             col().key("page-ai").w_full().grow(1.0).min_h(0.0).child(ai_search::shell(s, t)),

@@ -86,85 +86,201 @@ impl Client {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum CatalogPlatform {
+/// Which part of the library the UGC page shows, as the reference's sidebar lists them.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Section {
     #[default]
-    All,
-    TikTok,
-    Instagram,
+    Posts,
+    Brands,
+    Creators,
+    Saved,
 }
 
-impl CatalogPlatform {
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Views,
+    Reach,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Newest, Sort::Views, Sort::Reach];
     pub fn title(self) -> &'static str {
+        match self { Sort::Newest => "Newest", Sort::Views => "Most viewed", Sort::Reach => "Best reach" }
+    }
+    fn param(self) -> &'static str {
+        match self { Sort::Newest => "newest", Sort::Views => "views", Sort::Reach => "reach" }
+    }
+}
+
+/// One filter of the post library. Each maps to the library's own parameter.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Facet {
+    /// Videos or carousels (`type`).
+    PostType,
+    /// Apps or physical products (`kind`).
+    BrandType,
+    Platform,
+    Industry,
+    Hook,
+    Style,
+    /// Creator size (`creator`), for example "Nano (<10K)".
+    CreatorSize,
+    /// One brand, by its exact name (`category`).
+    Brand,
+}
+
+impl Facet {
+    fn param(self) -> &'static str {
         match self {
-            Self::All => "All platforms",
-            Self::TikTok => "TikTok",
-            Self::Instagram => "Instagram",
+            Facet::PostType => "type", Facet::BrandType => "kind", Facet::Platform => "platform", Facet::Industry => "industry",
+            Facet::Hook => "hookType", Facet::Style => "style", Facet::CreatorSize => "creator", Facet::Brand => "category",
+        }
+    }
+    /// The name shown for a value: the library's own, except the two fixed pairs.
+    pub fn value_title(self, value: &str) -> String {
+        match (self, value) {
+            (Facet::PostType, "video") => "Videos".into(),
+            (Facet::PostType, "carousel") => "Carousels".into(),
+            (Facet::BrandType, "app") => "Apps".into(),
+            (Facet::BrandType, "product") => "Physical products".into(),
+            _ => value.to_string(),
         }
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct CatalogQuery {
     pub text: String,
-    pub brand: Option<String>,
-    pub platform: CatalogPlatform,
-    pub carousels: bool,
-    pub most_viewed: bool,
-    pub offset: usize,
+    /// At most one value per filter, as the library takes them.
+    pub filters: Vec<(Facet, String)>,
+    pub sort: Sort,
 }
 
 impl CatalogQuery {
-    fn path(&self, business: &str) -> String {
-        let mut path = format!(
-            "/api/businesses/{}/ugc/catalog?offset={}",
-            enc(business),
-            self.offset
-        );
-        if let Some(brand) = &self.brand { path.push_str(&format!("&category={}", enc(brand))); }
+    pub fn get(&self, facet: Facet) -> Option<&str> {
+        self.filters.iter().find(|(f, _)| *f == facet).map(|(_, v)| v.as_str())
+    }
+    /// Picks a value, or clears it when it is already picked.
+    pub fn toggle(&mut self, facet: Facet, value: &str) {
+        let same = self.get(facet) == Some(value);
+        self.filters.retain(|(f, _)| *f != facet);
+        if !same {
+            self.filters.push((facet, value.to_string()));
+        }
+    }
+    pub fn clear(&mut self, facet: Facet) {
+        self.filters.retain(|(f, _)| *f != facet);
+    }
+    pub fn is_filtered(&self) -> bool {
+        !self.filters.is_empty() || !self.text.is_empty()
+    }
+    pub fn path(&self, business: &str, refresh: bool) -> String {
+        let mut path = format!("/api/businesses/{}/ugc/catalog?sort={}", enc(business), self.sort.param());
         if !self.text.is_empty() {
             path.push_str(&format!("&q={}", enc(&self.text)));
         }
-        if self.platform != CatalogPlatform::All {
-            path.push_str(&format!("&platform={}", self.platform.title()));
+        for (facet, value) in &self.filters {
+            path.push_str(&format!("&{}={}", facet.param(), enc(value)));
         }
-        if self.carousels {
-            path.push_str("&style=Photo%20carousel");
-        }
-        if self.most_viewed {
-            path.push_str("&sort=views");
+        if refresh {
+            path.push_str("&refresh=1");
         }
         path
     }
 }
 
 pub struct CatalogView {
-    pub saved: bool,
-    pub brands_tab: bool,
+    pub section: Section,
+    pub query: CatalogQuery,
+    pub input: rune::TextEdit,
+    pub page: crate::state::Load<CatalogPage>,
+    /// The last page shown, kept while a new one loads so the grid never empties.
+    pub shown: Option<CatalogPage>,
+    pub generation: u64,
+    /// Filter groups opened past their first few values.
+    pub expanded: BTreeSet<&'static str>,
     pub brands: crate::state::Load<BrandPage>,
     pub brands_generation: u64,
+    pub brand_input: rune::TextEdit,
+    pub creators: crate::state::Load<CreatorPage>,
+    pub creators_generation: u64,
+    pub creator_input: rune::TextEdit,
+    pub creator_offsets: Vec<usize>,
     pub selected: Option<CatalogPost>,
     pub detail: crate::state::Load<PostDetail>,
     pub detail_generation: u64,
-    pub input: rune::TextEdit,
-    pub query: CatalogQuery,
-    pub page: crate::state::Load<CatalogPage>,
-    pub previous: Vec<usize>,
-    pub generation: u64,
+    /// Slugs saved as research from this page, and the one being saved.
+    pub saved_posts: BTreeSet<String>,
+    pub saving: Option<String>,
+    /// Pictures by address, kept across searches so a filter never fetches the same picture twice.
     pub covers: std::collections::BTreeMap<String, Option<crate::logos::Logo>>,
+    pub covers_failed: BTreeSet<String>,
 }
 
 impl Default for CatalogView {
     fn default() -> Self {
         Self {
-            saved: false,
-            brands_tab: false, brands: crate::state::Load::Idle, brands_generation: 0, selected: None, detail: crate::state::Load::Idle, detail_generation: 0,
-            input: rune::TextEdit::new(""),
+            section: Section::Posts,
             query: CatalogQuery::default(),
+            input: rune::TextEdit::new(""),
             page: crate::state::Load::Idle,
-            previous: Vec::new(),
+            shown: None,
             generation: 0,
+            expanded: BTreeSet::new(),
+            brands: crate::state::Load::Idle,
+            brands_generation: 0,
+            brand_input: rune::TextEdit::new(""),
+            creators: crate::state::Load::Idle,
+            creators_generation: 0,
+            creator_input: rune::TextEdit::new(""),
+            creator_offsets: Vec::new(),
+            selected: None,
+            detail: crate::state::Load::Idle,
+            detail_generation: 0,
+            saved_posts: BTreeSet::new(),
+            saving: None,
             covers: Default::default(),
+            covers_failed: BTreeSet::new(),
+        }
+    }
+}
+
+impl CatalogView {
+    pub fn cover(&self, url: Option<&String>) -> Option<&rune::Pixels> {
+        url.and_then(|u| self.covers.get(u)).and_then(|c| c.as_ref()).and_then(|c| c.pixels())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct FacetCount {
+    pub value: String,
+    pub count: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Facets {
+    pub category: Vec<FacetCount>,
+    pub topic: Vec<FacetCount>,
+    pub industry: Vec<FacetCount>,
+    pub platform: Vec<FacetCount>,
+    pub hook_type: Vec<FacetCount>,
+    pub style: Vec<FacetCount>,
+    pub creator: Vec<FacetCount>,
+}
+
+impl Facets {
+    pub fn of(&self, facet: Facet) -> &[FacetCount] {
+        match facet {
+            Facet::Platform => &self.platform,
+            Facet::Industry => &self.industry,
+            Facet::Hook => &self.hook_type,
+            Facet::Style => &self.style,
+            Facet::CreatorSize => &self.creator,
+            Facet::Brand => &self.category,
+            Facet::PostType | Facet::BrandType => &[],
         }
     }
 }
@@ -172,10 +288,19 @@ impl Default for CatalogView {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogPage {
-    pub count: usize,
-    pub offset: usize,
-    pub next_offset: Option<usize>,
+    pub count: f64,
     pub posts: Vec<CatalogPost>,
+    #[serde(default)]
+    pub facets: Facets,
+    #[serde(default)]
+    pub limited: bool,
+    #[serde(default)]
+    pub cached_at: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
+    /// The library is still answering for the first time; ask again shortly.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -204,38 +329,107 @@ pub struct CatalogPost {
     #[serde(default)] pub saves: Option<f64>,
     #[serde(default)] pub shares: Option<f64>,
     #[serde(default)] pub transcript: Vec<TranscriptLine>,
+    #[serde(default)] pub topic: Option<String>,
+    #[serde(default)] pub industry: Option<String>,
+    #[serde(default)] pub creator_size: Option<String>,
+    #[serde(default)] pub sound: Option<String>,
+    #[serde(default)] pub hashtags: Vec<String>,
+    #[serde(default)] pub engagement_rate_pct: Option<f64>,
+    #[serde(default)] pub save_rate_pct: Option<f64>,
+    #[serde(default)] pub views_per_follower: Option<f64>,
+}
+
+impl CatalogPost {
+    pub fn is_carousel(&self) -> bool {
+        self.style.as_deref() == Some("Photo carousel")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TranscriptLine { pub t: f64, pub text: String }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct PostDetail { pub post: CatalogPost, pub related: Vec<CatalogPost> }
+pub struct PostDetail { pub post: CatalogPost, #[serde(default)] pub related: Vec<CatalogPost> }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct BrandPage { pub count: usize, pub brands: Vec<Brand> }
+pub struct BrandPage { pub count: f64, pub brands: Vec<Brand>, #[serde(default)] pub stale: bool }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Brand {
     pub slug: String, pub name: String, pub category: Option<String>, pub industry: Option<String>,
     pub kind: Option<String>, pub about: Option<String>, pub creators: Option<f64>,
     pub median_views: Option<f64>, pub posts: Option<f64>, pub views: Option<f64>, pub data_as_of: Option<String>,
+    #[serde(default)] pub logo_url: Option<String>,
+    #[serde(default)] pub median_save_rate_pct: Option<f64>,
 }
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatorPage { pub count: f64, pub offset: usize, pub next_offset: Option<usize>, pub creators: Vec<Creator>, #[serde(default)] pub stale: bool }
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Creator {
+    pub handle: String, pub platform: Option<String>, pub profile_url: Option<String>, pub followers: Option<f64>, pub size: Option<String>,
+    pub category: Option<String>, pub region: Option<String>, pub bio: Option<String>, pub photo_url: Option<String>,
+    pub posts: Option<f64>, pub views: Option<f64>, pub views_per_post: Option<f64>,
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved { pub observation_id: String }
 
 impl Client {
     pub fn ugc_post(&self, business: &str, slug: &str) -> ApiResult<PostDetail> {
         self.get(&format!("/api/businesses/{}/ugc/posts/{}", enc(business), enc(slug)))
     }
+    pub fn ugc_save(&self, business: &str, slug: &str) -> ApiResult<Saved> {
+        self.post(&format!("/api/businesses/{}/ugc/posts/{}/save", enc(business), enc(slug)), serde_json::json!({}))
+    }
     pub fn ugc_brands(&self, business: &str, query: &str) -> ApiResult<BrandPage> {
         self.get(&format!("/api/businesses/{}/ugc/brands?q={}", enc(business), enc(query)))
     }
-    pub fn ugc_catalog(&self, business: &str, query: &CatalogQuery) -> ApiResult<CatalogPage> {
-        self.get(&query.path(business))
+    pub fn ugc_creators(&self, business: &str, query: &str, offset: usize) -> ApiResult<CreatorPage> {
+        self.get(&format!("/api/businesses/{}/ugc/creators?q={}&offset={offset}", enc(business), enc(query)))
+    }
+    pub fn ugc_catalog(&self, business: &str, query: &CatalogQuery, refresh: bool) -> ApiResult<CatalogPage> {
+        self.get(&query.path(business, refresh))
+    }
+}
+
+/// Compact counts as the library shows them: 26.6K, 3.7M.
+pub fn compact(n: f64) -> String {
+    let (v, unit) = if n >= 1e9 { (n / 1e9, "B") } else if n >= 1e6 { (n / 1e6, "M") } else if n >= 1e3 { (n / 1e3, "K") } else { return format!("{n:.0}") };
+    let s = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+    format!("{}{unit}", s.trim_end_matches(".0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_is_one_value_per_group_and_a_second_press_clears_it() {
+        let mut q = CatalogQuery::default();
+        q.toggle(Facet::Hook, "Tutorial");
+        q.toggle(Facet::Hook, "Listicle");
+        q.toggle(Facet::PostType, "carousel");
+        assert_eq!(q.get(Facet::Hook), Some("Listicle"));
+        q.toggle(Facet::PostType, "carousel");
+        assert_eq!(q.get(Facet::PostType), None);
+        q.text = "skin & care".into();
+        q.sort = Sort::Reach;
+        assert_eq!(q.path("b", true), "/api/businesses/b/ugc/catalog?sort=reach&q=skin%20%26%20care&hookType=Listicle&refresh=1");
+    }
+
+    #[test]
+    fn counts_read_as_the_library_writes_them() {
+        assert_eq!(compact(950.0), "950");
+        assert_eq!(compact(26_600.0), "26.6K");
+        assert_eq!(compact(3_000_000.0), "3M");
+        assert_eq!(compact(541_100.0), "541K");
     }
 }
 
 /// Only public, fixed-provider image URLs from the catalog are fetched.
 pub fn fetch_cover(url: &str) -> Option<(u32, u32, Vec<u8>)> {
     use std::io::{Cursor, Read};
-    let path = url.strip_prefix("https://ugcformatsmedia.com/covers/")?;
+    let path = ["covers/", "brands/", "creators/"].iter().find_map(|folder| url.strip_prefix(&format!("https://ugcformatsmedia.com/{folder}")))?;
     if path.contains(['?', '#'])
         || !path
             .bytes()
