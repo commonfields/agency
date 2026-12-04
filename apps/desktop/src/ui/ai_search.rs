@@ -66,8 +66,8 @@ pub fn shell(s: &App, t: &Theme) -> El {
         Page::AiDiscovery => scroll("ai-discovery-scroll", discovery(s, t)),
         _ => scroll("ai-visibility-scroll", view(s, t)),
     };
-    // Straight on the page, as Analytics is: no inset card behind it.
-    let sheet = col().key("ai-sheet").w_full().grow(1.0).min_h(0.0).child(inner);
+    // On Home's canvas, as Analytics is: one inset sheet under the tabs.
+    let sheet = col().key("ai-sheet").w_full().grow(1.0).min_h(0.0).mb(12.0).radius(16.0).fill(kit::paper(t)).clip_rounded(16.0).child(inner);
     col().key("ai-shell").w_full().h_full().min_h(0.0).px(20.0).child(tabs(s, t)).child(sheet)
 }
 
@@ -388,10 +388,8 @@ fn gaps(t: &Theme, r: &Report, brand: &str) -> El {
         let card = row()
             .key(format!("ai-gap-{k}"))
             .w_full()
-            .padding(14.0)
+            .py(12.0)
             .gap(14.0)
-            .radius(10.0)
-            .border(1.0, t.border)
             .items_start()
             .child(
                 col()

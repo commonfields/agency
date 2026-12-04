@@ -43,10 +43,8 @@ pub fn view(s: &App, t: &Theme) -> El {
             Section::Saved => research_view(s, t),
         }))
         .scroll(ScrollSpec { stick_bottom: false });
-    let inset = shadows(
-        col().key("ugc-inset").grow(1.0).min_w(0.0).h_full().radius(10.0).fill(t.background).border(1.0, t.border).clip_rounded(10.0).child(content),
-        &t.panel_shadow,
-    );
+    // Home's canvas beside the filters: a faint sheet with no shadow, which would show through it.
+    let inset = col().key("ugc-inset").grow(1.0).min_w(0.0).h_full().radius(16.0).fill(crate::ui::kit::paper(t)).clip_rounded(16.0).child(content);
     row().key("ugc").w_full().h_full().min_h(0.0).padding(8.0).gap(8.0).child(post_filters(s, t)).child(inset)
 }
 

@@ -157,7 +157,7 @@ fn lists(s: &App, t: &Theme, data: &Workspace) -> El {
 }
 
 fn empty(t: &Theme, title: &str, body: &str) -> El {
-    col().key("prospects-empty").w_full().py(56.0).gap(8.0).items_center().radius(12.0).border(1.0, t.border)
+    col().key("prospects-empty").w_full().py(56.0).gap(8.0).items_center()
         .child(ico(&icons::BUILDING, 20.0, t.muted_foreground))
         .child(label(title, type_::SM_MEDIUM, t.foreground))
         .child(label(body, type_::SM, t.muted_foreground).wrap().max_w(460.0))
@@ -232,7 +232,7 @@ fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
         }
         body = body.child(line);
     }
-    col().key("prospect-table").w_full().radius(10.0).border(1.0, hairline(t, 0.6)).clip_rounded(10.0).child(body).scroll_x()
+    col().key("prospect-table").w_full().child(body).scroll_x()
 }
 
 fn flag_rank(kind: &str) -> u8 {
@@ -388,8 +388,8 @@ pub fn dialog(s: &App, t: &Theme, data: &Workspace, id: &str) -> Vec<El> {
 
 // ---------------------------------------------------------------- Monitoring and outreach
 
-fn panel(t: &Theme, key: &str) -> El {
-    col().key(key.to_string()).w_full().max_w(760.0).gap(12.0).padding(18.0).radius(12.0).border(1.0, t.border)
+fn panel(_t: &Theme, key: &str) -> El {
+    col().key(key.to_string()).w_full().max_w(760.0).gap(12.0).py(12.0)
 }
 
 fn monitors(s: &App, t: &Theme, data: &Workspace) -> El {
