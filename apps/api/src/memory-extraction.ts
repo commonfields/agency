@@ -21,6 +21,9 @@ export const EXTRACTION_SYSTEM = "You extract durable facts about a business fro
 export const worthExtracting = (message: string) => {
   const m = message.trim()
   if (m.length < 25 || m.length > 6000 || m.startsWith("/")) return false
+  // Only questions ("what should we improve on our website?") state nothing to remember.
+  const sentences = m.split(/(?<=[.!?])\s+/).map(x => x.trim()).filter(Boolean)
+  if (sentences.every(x => x.endsWith("?"))) return false
   const firstPerson = /\b(we|we're|we've|our|ours|us|i|i'm|i've|my)\b/i.test(m)
   const durable = /\b(always|never|prefer|don't|do not|avoid|decided|decision|focus|target|sell|serve|customers?|clients?|price|pricing|budget|goal|launch|plan|moved|switched|now|no longer|instead|stopped|started|hired|open|close|located|based|team|brand|tone|competitor|sale|sales|promo|promotion|discount|offer|offers|tagline|slogan|costs?|charge|start at|starts at|orders?|store|shop|website|platform|use|using|run|running)\b/i.test(m)
   return firstPerson && durable
