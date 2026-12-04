@@ -14,6 +14,14 @@ interface Meta {
  * whenNotToUse names the near-miss and the capability to use instead.
  */
 const META: Readonly<Record<string, Meta>> = {
+  read_prospects: { ns:"work",title:"Read prospect lists, signals and email delivery",not:"Not proof of verified contacts, opt-in, customers or revenue.",evidence:["observation"] },
+  create_prospect_list: { ns:"work",title:"Save a prospect list",not:"Not for contacting businesses.",evidence:["receipt"] },
+  import_prospects: { ns:"work",title:"Import scoped Maps research into a prospect list",not:"Not an opt-in or contact verification.",evidence:["receipt"] },
+  propose_prospect_monitor: { ns:"work",title:"Propose a disabled daily prospect search",not:"Not permission to start paid monitoring.",evidence:["proposal"] },
+  read_outreach_results: { ns:"work",title:"Read what outreach got back",not:"Replies and wins are what the team recorded, not read from inboxes; not revenue.",evidence:["observation"] },
+  find_prospects: { ns:"work",title:"Find local businesses in a city and add them to a list",not:"Not ratings, reviews or map rankings; not verified contacts or permission to contact.",evidence:["observation"] },
+  check_prospect_websites: { ns:"work",title:"Check prospects' own websites for what they need",not:"Not proof a feature is missing elsewhere; published emails are not permission to contact.",evidence:["observation"] },
+  prepare_outreach_email: { ns:"work",title:"Prepare an exact email for approval",not:"Not permission to send. Requires operator-recorded opt-in and approval.",evidence:["proposal"] },
   create_artifact: { ns: "work", title: "Write and save a finished piece of work", not: "Not for changing an existing artifact (edit_artifact), a campaign plan (record_campaign_draft) or publishing (prepare_wordpress_change, prepare_page_change).", evidence: ["draft"] },
   edit_artifact: { ns: "work", title: "Change a saved artifact as a new version", not: "Not for a new piece (create_artifact) or for publishing it.", evidence: ["draft"] },
   read_artifact: { ns: "work", title: "Read a saved artifact's content", not: "Not for the list of artifacts (list_artifacts) or as evidence about the business.", evidence: ["none"] },
@@ -47,6 +55,7 @@ const META: Readonly<Record<string, Meta>> = {
   remember: { ns: "work", title: "Save a durable business preference or lesson", not: "Not for investigation findings (record_investigation_note) or personal data.", evidence: ["note"] },
   search_insider_knowledge: { ns: "work", title: "Search what the team shared about how the business works", not: "Not for public pages (search_web).", evidence: ["none"] },
   save_insider_source: { ns: "work", title: "Keep a transcript, notes or a document the team shared", not: "Not for short notes (remember).", evidence: ["note"] },
+  recall_memory: { ns: "work", title: "Search the business's memory", not: "Not evidence: notes are working context, and replaced ones were true only when saved.", evidence: ["note"] },
   forget_memory: { ns: "work", title: "Remove a saved business memory", not: "Not for rewriting investigation history, which is append-only.", evidence: ["note"] },
   cross_source_marketing_investigation: { ns: "research", title: "Investigate how a company markets across sources", not: "Not for the business's own metrics (read_search_performance, read_revenue).", slow: true, publicScope: true, evidence: ["observation"] },
   research_company: { ns: "research", title: "Research a company profile, loops, pricing and hiring", not: "Not for AI answer questions (ask_ai_assistants) or broad market questions (web_research).", cost: "metered", slow: true, publicScope: true, evidence: ["observation"] },
@@ -70,6 +79,8 @@ const META: Readonly<Record<string, Meta>> = {
   read_ad_campaigns: { ns: "media", title: "Read Google Ads campaigns", not: "Not for performance numbers (read_ad_performance).", evidence: ["none"] },
   prepare_account_action: { ns: "media", title: "Prepare an ad, review reply or LinkedIn post for approval", not: "Not for website changes (prepare_wordpress_change, prepare_page_change).", evidence: ["proposal"] },
   read_content_calendar: { ns: "work", title: "Read the content calendar for a week", not: "Not for results of posts (read_linkedin_posts) or campaign plans (read_marketing_campaigns).", evidence: ["none"] },
+  prepare_campaign_distribution: { ns: "work", title: "Prepare tracked campaign LinkedIn distribution for approval", not: "Never publishes or approves; requires an exact artifact and observed campaign landing page.", evidence: ["proposal"] },
+  read_campaign_distribution: { ns: "measurement", title: "Read campaign distribution receipts and LinkedIn statistics", not: "Not causal lift or customer attribution.", evidence: ["observation"] },
   read_linkedin_posts: { ns: "media", title: "Read LinkedIn pages, profiles and post results", not: "Not for other companies' LinkedIn (run_research) or ads (read_ad_performance).", evidence: ["none"] },
   propose_growth_opportunity: { ns: "strategy", title: "Propose a growth opportunity under the goal", not: "Not for a full campaign (record_campaign_draft) or an already rejected idea.", evidence: ["proposal"] },
   draft_source_action: { ns: "research", title: "Draft a source action hypothesis", not: "Not for proposing site changes.", evidence: ["proposal"] },

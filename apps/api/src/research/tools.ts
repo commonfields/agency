@@ -146,7 +146,7 @@ export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, schedu
   else {
     const net = yield* researchNet
     // Capabilities need only services the agent's tools already have.
-    const out = yield* (c.run({ accountId: ctx.accountId, userId: ctx.userId, businessId: ctx.businessId, net, now: new Date() }, input) as Effect.Effect<Observed | Refused, unknown, AgentToolDeps>).pipe(Effect.either)
+    const out = yield* (c.run({ accountId: ctx.accountId, userId: ctx.userId, businessId: ctx.businessId, net, now: new Date(), observationId: r.id }, input) as Effect.Effect<Observed | Refused, unknown, AgentToolDeps>).pipe(Effect.either)
     if (out._tag === "Left") row = yield* settle(r.id, { status: "FAILED", failure: "UNAVAILABLE" })
     else if (isRefused(out.right)) {
       row = yield* settle(r.id, { status: "FAILED", failure: out.right.refused.replace(/[^A-Z_]/g, "").slice(0, 40) || "REFUSED" })

@@ -195,6 +195,14 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
 }
 
 // Hides the page under the app's picture of it, or shows it again in place.
+// Embedded UGC media occupies an opaque workspace card, so its view sits
+// above the renderer. The app hides it whenever a menu or dialog is present.
+void or_preview_front(void) {
+    if (previewBox.superview && previewHost) {
+        [previewBox.superview addSubview:previewBox positioned:NSWindowAbove relativeTo:previewHost];
+    }
+}
+
 void or_preview_conceal(int on) {
     concealed = on != 0;
     if (!previewBox) return;

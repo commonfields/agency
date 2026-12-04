@@ -45,8 +45,10 @@ fn items(s: &App) -> Vec<Item> {
     if bid.is_some() {
         let name = s.active_business().map(|x| x.name.clone()).unwrap_or_else(|| "Workspace".into());
         let review = |topic: &str| Go::Ask(format!("Review {topic} for this business using the available tools. Show what you checked and what needs my attention."));
-        let pages: [(&str, Go, &'static rune::Icon, &str); 11] = [
+        let pages: [(&str, Go, &'static rune::Icon, &str); 13] = [
             ("Agent", Go::View(View::Agent), &icons::LAYOUT_GRID, "chat setup status plan report"),
+            ("Prospects", Go::Page(Page::Prospects), &icons::NAV_CAMPAIGNS, "lead lists outreach email monitoring"),
+            ("UGC", Go::Page(Page::Ugc), &icons::NAV_UGC, "creator short form tiktok video hooks formats"),
             ("Channels", Go::Page(Page::Channels), &icons::GLOBE, "channels connect integrations google ads meta stripe wordpress analytics"),
             ("Work", Go::Page(Page::Campaigns), &icons::INBOX, "initiatives approvals executions campaigns"),
             ("Overview", Go::Page(Page::Overview), &icons::LAYOUT_GRID, "results today dashboard analytics overview"),

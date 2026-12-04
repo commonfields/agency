@@ -860,6 +860,94 @@ fn insights() -> Insights {
     }
 }
 
+pub fn ugc_catalog(s: &mut App) {
+    page(s, Page::Ugc);
+    if let Ok(directory) = std::env::var("OPENRECORD_UGC_FIXTURE_COVERS") {
+        for (slug, file) in [
+            ("example-trail", "first.jpg"),
+            ("example-pack", "second.jpg"),
+        ] {
+            if let Ok(bytes) = std::fs::read(std::path::Path::new(&directory).join(file)) {
+                if let Ok(image) = image::load_from_memory(&bytes) {
+                    let rgba = image.thumbnail(500, 900).to_rgba8();
+                    s.ugc_catalog.covers.insert(
+                        slug.into(),
+                        Some(crate::logos::Logo::new(
+                            s.images.as_deref(),
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.into_raw(),
+                        )),
+                    );
+                }
+            }
+        }
+    }
+    s.ugc_catalog.page = Load::Ready(serde_json::from_value(json!({
+        "count": 120, "limited": true,
+        "facets": {
+            "hookType": [{"value": "Tutorial", "count": 48}, {"value": "Listicle", "count": 30}, {"value": "Review", "count": 22}, {"value": "Showcase", "count": 12}, {"value": "Relatable meme", "count": 5}, {"value": "Skit", "count": 2}, {"value": "Comparison", "count": 1}],
+            "style": [{"value": "Photo carousel", "count": 52}, {"value": "Talking head", "count": 40}, {"value": "Text overlay", "count": 28}],
+            "platform": [{"value": "TikTok", "count": 110}, {"value": "Instagram", "count": 10}],
+            "industry": [{"value": "Travel & entertainment", "count": 70}, {"value": "Home & lifestyle", "count": 50}],
+            "creator": [{"value": "Nano (<10K)", "count": 60}, {"value": "Micro (10K–100K)", "count": 40}, {"value": "Mid (100K–1M)", "count": 15}, {"value": "Macro (1M+)", "count": 5}],
+            "category": [{"value": "Acme Outdoors", "count": 18}, {"value": "Northwind Packs", "count": 9}]
+        },
+        "posts": [
+            { "slug": "example-trail", "title": "How I organize a weekend pack", "brand": "Acme Outdoors",
+              "platform": "TikTok", "hook": "Tutorial", "style": "Talking head", "views": 140000,
+              "publishedAt": "2026-12-01", "openingLine": "Packing for two days does not need two bags.",
+              "followers": 12000, "caption": "Two days, one pack. Here is what earns its place.", "region": "US", "likes": 4200, "comments": 86, "saves": 910, "shares": 340,
+              "durationSec": 24, "viewsPerFollower": 11.67, "saveRatePct": 0.65, "creatorSize": "Micro (10K–100K)", "sound": "original sound",
+              "transcript": [{"t":0,"text":"Packing for two days does not need two bags."},{"t":3,"text":"Start with what you will actually use."}],
+              "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
+              "coverUrl": "https://ugcformatsmedia.com/covers/example.jpg", "videoUrl": "https://ugcformatsmedia.com/videos/example.mp4",
+              "url": "https://www.ugcformats.com/formats/example-trail" },
+            { "slug": "example-pack", "title": "Three ways to pack lighter", "brand": "Acme Outdoors",
+              "platform": "Instagram", "hook": "Listicle", "style": "Photo carousel", "views": 32000,
+              "url": "https://www.ugcformats.com/formats/example-pack" }
+        ]
+    })).expect("UGC catalog scene"));
+}
+
+pub fn ugc_detail(s: &mut App) {
+    ugc_catalog(s);
+    if let Load::Ready(page) = &s.ugc_catalog.page {
+        s.ugc_catalog.selected = page.posts.first().cloned();
+        if let Some(post) = &s.ugc_catalog.selected {
+            s.ugc_catalog.detail = Load::Ready(crate::ugc::PostDetail { post: post.clone(), related: page.posts.iter().skip(1).cloned().collect() });
+        }
+    }
+}
+pub fn ugc_brands(s: &mut App) {
+    ugc_catalog(s);
+    s.ugc_catalog.section = crate::ugc::Section::Brands;
+    s.ugc_catalog.brands = Load::Ready(serde_json::from_value(json!({"count": 1, "brands": [{
+        "slug": "acme-outdoors", "name": "Acme Outdoors", "category": "Outdoors", "industry": "Travel", "kind": "Product",
+        "about": "Equipment for lighter weekends outside.", "creators": 12, "medianViews": 32000, "posts": 18, "views": 640000, "dataAsOf": "2026-12-01"
+    }]})).expect("UGC brands scene"));
+}
+
+pub fn ugc(s: &mut App) {
+    page(s, Page::Ugc);
+    s.ugc_catalog.section = crate::ugc::Section::Saved;
+    let research: crate::ugc::UgcResearch = serde_json::from_value(json!({
+        "reports": [{
+            "id": "ugc-sample",
+            "question": "Which creator formats should we test for Acme Outdoors?",
+            "observedAt": ago(60),
+            "note": "Hooks and styles are inferred from captions and post metadata. This sample is too small to predict performance.",
+            "sampleSize": 7,
+            "examples": [
+                { "position": 1, "account": "@trailnotes", "caption": "Three things I check before pitching a tent.", "views": 140000, "viewsPerFollower": 11.2, "saveRatePct": 3.6, "hook": "LISTICLE", "style": "PHOTO_CAROUSEL" },
+                { "position": 2, "account": "@campwithjo", "caption": "How to pack for one night without overpacking.", "views": 32000, "viewsPerFollower": 4.8, "saveRatePct": 1.9, "hook": "TUTORIAL", "style": "ORIGINAL_SOUND" }
+            ]
+        }]
+    })).expect("UGC scene");
+    s.ugc_browse.choose_report(&research.reports[0]);
+    s.ugc = Load::Ready(research);
+}
+
 pub fn campaigns_empty(s: &mut App) {
     page(s, Page::Campaigns);
     s.campaigns = crate::state::Load::Ready(vec![]);
@@ -1033,7 +1121,9 @@ pub fn campaign_open(s: &mut App) {
     }));
     s.campaign_runs = Load::Ready(vec![crate::api::CampaignRun {
         campaign_revision: 4, status: "WAITING_FOR_APPROVAL".into(), stale: false,
-        tasks: vec![crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },
+        tasks: vec![crate::api::CampaignRunTask { title: "LinkedIn launch post".into(), state: "SCHEDULED".into(), next: "Approved; waiting for the scheduled publishing job. Campaign results will distinguish visits from conversions.".into(),
+            task_id: Some("22222222-2222-4222-8222-222222222222".into()), account_action_id: Some("33333333-3333-4333-8333-333333333333".into()), tracked_link: Some("https://northstar.test/pricing-guide?utm_source=linkedin&utm_medium=social&utm_campaign=or-test&utm_content=22222222".into()), ..Default::default() },
+            crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },
             crate::api::CampaignRunTask { title: "Email the trial list".into(), state: "HUMAN_HANDOFF".into(), next: "Give the owner the draft and channel handoff.".into(), ..Default::default() }],
     }]);
 }
@@ -1126,6 +1216,7 @@ pub fn ai_answer_review(s: &mut App) {
 
 pub fn channels(s: &mut App) {
     s.channel_status = Load::Ready(crate::channel_status::Status {
+        research: vec![],
         measure: vec![
             crate::channel_status::read_search_console(&serde_json::json!({ "configured": true, "binding": { "siteUrl": "sc-domain:northstar.test" }, "connections": [] })),
             crate::channel_status::Row { key: "revenue", mark: "stripe", title: "Stripe", purpose: "Revenue and new customers, so results are counted in money.", identity: None, state: Some(crate::channel_status::State::Available) },
@@ -1499,5 +1590,38 @@ pub fn ai_search(s: &mut App) {
         if let Some(b) = c.business_id.clone() {
             s.drafts.set(&format!("{b}:new"), "Compare us with Lumen BI for agencies");
         }
+    }
+}
+
+pub fn prospects(s: &mut App) {
+    page(s, Page::Prospects);
+    s.prospects.data=Load::Ready(serde_json::from_str(r##"{
+        "listId":"list-1","offset":0,"nextOffset":null,
+        "lists":[{"id":"list-1","name":"Dentists in Austin","count":6},{"id":"list-2","name":"Cafes in Lisbon","count":0}],
+        "prospects":[{"id": "prospect-1", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Bright Smile Dental", "website": "https://brightsmile.example", "phone": "+1 512 555 0101", "address": "100 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [{"network": "instagram", "url": "https://www.instagram.com/brightsmile"}], "public_email": "hello@brightsmile.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": {"reachable": true, "https": true, "copyrightYear": 2019, "booking": false, "ordering": false, "menu": false, "checkout": false, "emails": ["hello@brightsmile.example"], "ads": []}, "signal_kinds": ["OUTDATED_WEBSITE", "NO_ONLINE_BOOKING", "NO_SOCIAL_LINKS"], "people": [{"name": "Dr. Maria Lopez", "role": "Founder and dentist", "email": "maria@brightsmile.example", "linkedin": "https://www.linkedin.com/in/example"}]}, {"id": "prospect-2", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Cedar Coffee", "website": null, "phone": "+1 512 555 0100", "address": "107 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": "owner@example.test", "contact_state": "OPTED_IN", "contact_revision": 2, "revision": 1, "stage": "RESEARCHING", "notes": "", "category": "cafe", "city": "Austin", "socials": [], "public_email": null, "checked_at": null, "website_check": null, "signal_kinds": ["NO_LISTED_WEBSITE"], "people": []}, {"id": "prospect-3", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Lakeside Family Dentistry", "website": "http://lakesidedental.example", "phone": "+1 512 555 0144", "address": "114 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "READY", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": null, "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["NO_HTTPS", "RUNS_ADS"], "people": []}, {"id": "prospect-4", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Oak Hill Dental Studio", "website": "https://oakhill.example", "phone": "+1 512 555 0177", "address": "121 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": "info@oakhill.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["WEBSITE_BROKEN"], "people": []}, {"id": "prospect-5", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Riverside Smiles", "website": "https://riversidesmiles.example", "phone": null, "address": "128 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "CONTACTED", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": null, "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": [], "people": []}, {"id": "prospect-6", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Congress Ave Orthodontics", "website": "https://congressortho.example", "phone": "+1 512 555 0190", "address": "135 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": "front@congressortho.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["NO_ONLINE_BOOKING", "EMAIL_FOUND"], "people": []}],
+        "monitors":[{"id":"monitor-1","list_id":"list-1","query":"cafes in Bristol","enabled":false,"next_run_at":"2026-12-05T00:00:00Z","last_status":"OBSERVED","last_error":null}],
+        "signals":[{"id":"signal-1","name":"Cedar Coffee","kind":"NO_LISTED_WEBSITE","observation_id":"observation-1","created_at":"2026-12-04T00:00:00Z"}],
+        "settings":{"sender":"hello@example.test","postal_address":"10 Example Street"},"emailConnected":true,
+        "messages":[{"id":"message-1","prospect_id":"prospect-1","recipient":"owner@example.test","sender":"hello@example.test","subject":"The details you requested","body":"Hi, here are the details we discussed.\n\n10 Example Street\nUnsubscribe: https://example.test/unsubscribe","status":"DRAFT","failure":null}],
+        "coverage":"Sample data."
+}"##).expect("prospecting scene"));
+    s.prospects.list=Some("list-1".into());
+}
+
+pub fn prospect_open(s: &mut App) {
+    prospects(s);
+    s.open_prospect("prospect-1");
+}
+
+/// Long-form table cells stay readable in generated chat/report surfaces.
+pub fn agent_report_table(s: &mut App) {
+    agent_artifact(s);
+    let view = serde_json::json!({"root":"research","elements":[{"id":"research","type":"table","columns":["Name","Category and finding","Source and date","Fit and questions"],"rows":[
+        ["LejDJ","SEEN: Its homepage lists DJs for weddings, corporate events, private parties and other occasions, with music and equipment packages.","Homepage · fetched 4 December 2026","INFERRED: A potential partner. Verify its current services, coverage and willingness to collaborate. No contact details were verified."],
+        ["Historical lead","SEEN: An older article describes a DJ listing service. Its registration page was unavailable.","Article · published 2018","Historical lead only. Current identity and contact details remain unknown."]
+    ]}]}).to_string();
+    if let Some(artifact)=s.artifacts.last_mut().and_then(|p|if let Load::Ready(a)=&mut p.loaded {Some(a)}else{None}) {
+        artifact.title="Denmark DJs: initial research".into();
+        artifact.content=format!("# Denmark DJs: initial research\n\nPublic evidence and inferred fit remain separate.\n\n```ui\n{view}\n```\n\n## Next step\nVerify the current sources before outreach.");
     }
 }

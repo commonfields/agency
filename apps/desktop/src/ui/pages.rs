@@ -19,6 +19,8 @@ pub fn view_page(s: &App, t: &Theme, page: Page) -> El {
         Page::AiDiscovery => crate::ui::ai_search::discovery(s, t),
         Page::Overview => crate::ui::overview::view(s, t, false),
         Page::Campaigns => crate::ui::campaigns::view(s, t),
+        Page::Prospects => crate::ui::prospects::view(s,t),
+        Page::Ugc => crate::ui::ugc::view(s, t),
         Page::AiAnswers => ai_answers(s, t),
         Page::Channels => crate::ui::channels::view(s, t),
         Page::Usage => crate::ui::account_pages::usage(s, t),

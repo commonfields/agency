@@ -8,7 +8,10 @@ import { BUSINESS_PROVIDERS } from "./defs-business.js"
 
 const contact = (env: NodeJS.ProcessEnv) => env["RESEARCH_CONTACT"]?.trim() || null
 
+import { LOCAL_PROVIDERS } from "../local-business-sources.js"
+
 const HAND_WRITTEN: ReadonlyArray<Provider> = [
+  ...LOCAL_PROVIDERS,
   { id: "apple", name: "Apple App Store and Podcasts (public lookup)", hosts: ["itunes.apple.com"], auth: { kind: "none" },
     note: "Apple's public search and lookup: listings, ratings counts and recent reviews as Apple shows them. Ratings are for the country asked." },
   { id: "github", name: "GitHub", hosts: ["api.github.com"], auth: { kind: "bearer", optional: true },

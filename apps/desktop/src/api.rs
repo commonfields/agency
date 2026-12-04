@@ -614,6 +614,8 @@ pub struct CampaignRun {
 }
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct CampaignRunTask {
+    #[serde(default)]
+    pub account_action_id: Option<String>,
     /// The deliverable's task, so the owner can report it sent.
     #[serde(default, rename = "taskId")]
     pub task_id: Option<String>,
@@ -1200,14 +1202,16 @@ impl Client {
         #[serde(rename_all = "camelCase")]
         struct PublicationProgress { title: String, state: String, stale: bool, next_action: String, artifact_id: String, publication_id: Option<String>, live_url: Option<String>, inquiries: u64,
             task_id: String, #[serde(default)] channel: Option<String>, #[serde(default)] tracked_link: Option<String>, #[serde(default)] handoff: Option<Handoff> }
-        let progress: Progress = self.get(&format!("/api/businesses/{}/campaign-publications/campaigns/{}", enc(business), enc(campaign)))?;
+        let mut progress: Progress = self.get(&format!("/api/businesses/{}/campaign-publications/campaigns/{}", enc(business), enc(campaign)))?;
         let mut runs = v.runs;
+        let bound_social: std::collections::HashSet<String> = runs.iter().filter(|r| !r.stale).flat_map(|r| r.tasks.iter()).filter(|t| t.account_action_id.is_some()).filter_map(|t| t.task_id.clone()).collect();
+        progress.deliverables.retain(|d| !bound_social.contains(&d.task_id));
         if !progress.deliverables.is_empty() {
             let stale = progress.deliverables.iter().any(|d| d.stale);
             let status = if progress.deliverables.iter().all(|d| d.state == "LIVE") { "LIVE" } else { "IN_PROGRESS" };
             runs.insert(0, CampaignRun { campaign_revision: progress.revision, status: status.into(), stale,
                 tasks: progress.deliverables.into_iter().map(|d| CampaignRunTask { title: d.title, state: d.state, next: d.next_action, artifact_id: Some(d.artifact_id), publication_id: d.publication_id, live_url: d.live_url, inquiries: d.inquiries,
-                    web: d.channel.as_deref().unwrap_or("WEBSITE") == "WEBSITE", task_id: Some(d.task_id), tracked_link: d.tracked_link, handoff: d.handoff.map(|h| h.status) }).collect() });
+                    web: d.channel.as_deref().unwrap_or("WEBSITE") == "WEBSITE", task_id: Some(d.task_id), tracked_link: d.tracked_link, handoff: d.handoff.map(|h| h.status), account_action_id: None }).collect() });
         }
         Ok(runs)
     }

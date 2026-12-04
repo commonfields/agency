@@ -11,6 +11,7 @@ mod ai_search;
 mod artifacts;
 mod backdrop;
 mod native_preview;
+mod prospects;
 mod page_shot;
 mod panel_thread;
 mod api;
@@ -43,6 +44,7 @@ mod surface;
 mod theme;
 mod tick;
 mod timeline;
+mod ugc;
 mod ui;
 mod update;
 mod visual;
@@ -167,6 +169,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("signin", fixtures::signin),
     ("agent", fixtures::agent),
     ("agent-artifact", fixtures::agent_artifact),
+    ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
@@ -226,6 +229,12 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("overview-realtime", fixtures::overview_realtime),
     ("overview-events", fixtures::overview_events),
     ("campaigns", fixtures::campaigns),
+    ("ugc", fixtures::ugc),
+    ("prospects", fixtures::prospects),
+    ("prospect-open", fixtures::prospect_open),
+    ("ugc-catalog", fixtures::ugc_catalog),
+    ("ugc-detail", fixtures::ugc_detail),
+    ("ugc-brands", fixtures::ugc_brands),
     ("campaigns-empty", fixtures::campaigns_empty),
     ("campaign", fixtures::campaign_open),
     ("campaign-brief", fixtures::campaign_brief),
@@ -251,6 +260,10 @@ fn main() {
     // Deterministic renderer probe, before creating an application or reading a session.
     if std::env::args().nth(1).as_deref() == Some("--preview-test-document") {
         println!("{}", native_preview::document("<style>html,body{margin:0;height:100%;background:blue}</style><script>document.body.style.background='red'</script>"));
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--preview-test-video") {
+        if let Some(html) = std::env::args().nth(2).and_then(|url| native_preview::video_document(&url)) { println!("{html}"); } else { std::process::exit(2); }
         return;
     }
     rune::prewarm_gpu();

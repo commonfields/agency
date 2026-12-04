@@ -30,7 +30,7 @@ describe("actionable marketing work", () => {
     const work = assess(c).items
     expect(work.some(i => i.key === "distribution" || i.key === "measurement-plan")).toBe(false)
     expect(work.find(i => i.key === "measurement-evidence")?.kind).toBe("CAPABILITY_GAP")
-    expect(work.find(i => i.key === "distribution-adapter")?.detail).toContain("not implemented")
+    expect(work.find(i => i.key === "distribution-adapter")?.detail).toContain("Email and other social channels remain manual")
   })
   it("does not invent a budget or grant authority through the plan", () => {
     const c = campaign(); c.brief = { ...c.brief, distribution: { ...plan(), budget: "" } }
@@ -71,11 +71,12 @@ describe("actionable marketing work", () => {
   })
   it("makes /marketing actionable without exposing unrelated writes", () => {
     const tools = ["read_marketing_work", "record_campaign_draft", "record_campaign_revision", "record_campaign_run", "prepare_wordpress_change", "prepare_account_action", "forget_memory", "propose_check_run",
-      "read_objective_investigations", "read_investigation", "open_investigation", "record_investigation_note", "wait_for_investigation"].map(name => ({ name, description: "", parametersJsonSchema: {} }))
+      "read_objective_investigations", "read_investigation", "open_investigation", "record_investigation_note", "wait_for_investigation", "prepare_campaign_distribution", "read_campaign_distribution", "read_linkedin_posts", "find_research_capabilities", "run_research"].map(name => ({ name, description: "", parametersJsonSchema: {} }))
     const names = commandTools("/marketing Work on onboarding", tools).map(t => t.name)
     expect(names).toContain("read_marketing_work")
     expect(names).toContain("record_campaign_revision")
     expect(names).toContain("prepare_account_action")
+    for (const name of ["prepare_campaign_distribution", "read_campaign_distribution", "read_linkedin_posts", "find_research_capabilities", "run_research"]) expect(names).toContain(name)
     expect(names).not.toContain("forget_memory")
     expect(names).not.toContain("propose_check_run")
     for (const name of ["read_objective_investigations", "read_investigation", "open_investigation", "record_investigation_note"]) expect(names).toContain(name)
@@ -90,4 +91,12 @@ describe("actionable marketing work", () => {
     expect(MARKETING_OPERATING_POLICY).toContain("For an assessment/status-only request, remain read-only")
     expect(MARKETING_OPERATING_POLICY).toContain("do the permitted work in this turn")
   })
+  it("recognizes LinkedIn distribution and waits for an approved scheduled post", () => {
+    const c = campaign(); c.brief = { ...c.brief, tasks: [{ ...c.brief.tasks[0]!, title: "LinkedIn launch", channel: "SOCIAL" }] }
+    const work = marketingCampaignWork(c, "2026-11-06", { status: "SCHEDULED", tasks: [{ taskId: c.brief.tasks[0]!.id, state: "SCHEDULED", adapter: "linkedin" }] })
+    expect(work.items.some(i => i.key === "distribution-adapter")).toBe(false)
+    expect(work.items.find(i => i.key === "delivery")).toMatchObject({ kind: "HUMAN_DECISION" })
+    expect(work.items.find(i => i.key === "delivery")!.tools).not.toContain("prepare_campaign_distribution")
+  })
+
 })

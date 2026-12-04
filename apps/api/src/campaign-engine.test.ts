@@ -37,4 +37,15 @@ describe("campaign preparation state machine", () => {
     expect(campaignRunReport(brief, 1, 1, receipt("VERIFIED", true, "github")).status).toBe("DELIVERY_OBSERVED")
     expect(campaignRunReport(brief, 1, 1, receipt("FAILED", null, "github")).status).toBe("BLOCKED")
   })
+  it("distinguishes scheduled LinkedIn distribution, observed receipt and failed delivery", () => {
+    const social: CampaignBrief = { ...brief, tasks: [{ ...brief.tasks[0]!, channel: "SOCIAL" }] }
+    const linked = (status: string, observed: boolean | null = null) => campaignRunReport(social, 1, 1, receipt(status, observed, "linkedin"))
+    expect(linked("PROPOSED").tasks[0]!.state).toBe("WAITING_FOR_APPROVAL")
+    expect(linked("SCHEDULED").status).toBe("SCHEDULED")
+    expect(linked("EXECUTING").tasks[0]!.state).toBe("VERIFYING")
+    expect(linked("DONE", false).tasks[0]!.state).toBe("VERIFYING")
+    expect(linked("DONE", true).status).toBe("DELIVERY_OBSERVED")
+    for (const status of ["FAILED", "UNDONE", "STALE"]) expect(linked(status).status).toBe("BLOCKED")
+  })
+
 })

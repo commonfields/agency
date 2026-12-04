@@ -118,6 +118,7 @@ const main = async () => {
       }), ctx as never))
     }
     await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never))
+    await seedProspects(db, session, businessId)
 
     // Everything below is written once, in one transaction.
     if (await one(`SELECT 1 FROM authoritative_facts WHERE business_id = $1 LIMIT 1`, [businessId])) {
@@ -277,6 +278,89 @@ const main = async () => {
   } finally {
     await db.end()
   }
+}
+
+// ---- Prospects: sample lists that show every part of the Prospects page ----
+// Fictional businesses on .example domains; no real company or person. Runs
+// on every seed and skips itself once its lists exist.
+type Row = readonly [name: string, category: string, city: string, site: string | null, email: string | null, phone: string | null,
+  flags: ReadonlyArray<string>, stage: string, people: ReadonlyArray<readonly [string, string, string | null]>, socials: ReadonlyArray<string>]
+const PROSPECT_LISTS: ReadonlyArray<readonly [string, string, string, ReadonlyArray<Row>]> = [
+  ["Marketing agencies in London", "marketing agency", "London", [
+    ["Northlight Digital", "marketing agency", "London", "northlight.example", "hello@northlight.example", "+44 20 7946 0101", ["NO_SOCIAL_LINKS", "RUNS_ADS", "EMAIL_FOUND"], "READY", [["Amara Okafor", "Founder", "amara@northlight.example"], ["Tom Reyes", "Head of SEO", null]], []],
+    ["Bramble & Co", "marketing agency", "London", "bramble.example", "studio@bramble.example", "+44 20 7946 0102", ["OUTDATED_WEBSITE", "EMAIL_FOUND"], "CONTACTED", [["Lucy Bramble", "Managing director", "lucy@bramble.example"]], ["linkedin", "instagram"]],
+    ["Signal Path Media", "advertising agency", "London", "signalpath.example", null, "+44 20 7946 0103", ["RUNS_ADS"], "NEW", [], ["linkedin", "x"]],
+    ["Kite Growth", "marketing agency", "London", "kitegrowth.example", "team@kitegrowth.example", null, ["NO_HTTPS", "EMAIL_FOUND"], "REPLIED", [["Priya Nair", "Growth lead", "priya@kitegrowth.example"]], ["linkedin"]],
+    ["Hollow Oak Creative", "advertising agency", "London", null, null, "+44 20 7946 0105", ["NO_LISTED_WEBSITE"], "NEW", [], []],
+    ["Tidewater Content", "marketing agency", "London", "tidewater.example", "hi@tidewater.example", "+44 20 7946 0106", ["NO_ONLINE_BOOKING", "EMAIL_FOUND"], "RESEARCHING", [], ["instagram", "linkedin"]],
+    ["Copper Lantern PR", "public relations", "London", "copperlantern.example", null, "+44 20 7946 0107", ["WEBSITE_BROKEN"], "NEW", [], []],
+    ["Fieldnote Studio", "marketing agency", "London", "fieldnote.example", "contact@fieldnote.example", "+44 20 7946 0108", ["NO_SOCIAL_LINKS", "EMAIL_FOUND"], "WON", [["Jonas Weller", "Partner", "jonas@fieldnote.example"]], []],
+    ["Parallel Lines Agency", "advertising agency", "London", "parallellines.example", null, null, [], "NEW", [], ["linkedin", "youtube"]],
+    ["Bluefin Search", "marketing agency", "London", "bluefin.example", "seo@bluefin.example", "+44 20 7946 0110", ["OUTDATED_WEBSITE", "NO_ONLINE_BOOKING", "EMAIL_FOUND"], "LOST", [["Hannah Cole", "SEO director", null]], ["linkedin"]],
+    ["Morrow & Vale", "public relations", "London", "morrowvale.example", null, "+44 20 7946 0111", ["RUNS_ADS", "NO_HTTPS"], "NEW", [], ["x"]],
+    ["Wren Social", "marketing agency", "London", "wrensocial.example", "hello@wrensocial.example", "+44 20 7946 0112", ["EMAIL_FOUND"], "READY", [["Ella Wren", "Founder", "ella@wrensocial.example"]], ["instagram", "tiktok", "linkedin"]],
+  ]],
+  ["SaaS companies in Berlin", "software company", "Berlin", [
+    ["Ledgerly", "software company", "Berlin", "ledgerly.example", "sales@ledgerly.example", "+49 30 901820 01", ["RUNS_ADS", "EMAIL_FOUND"], "READY", [["Mira Hoffmann", "VP Marketing", "mira@ledgerly.example"]], ["linkedin"]],
+    ["Formwise", "software company", "Berlin", "formwise.example", null, null, ["NO_SOCIAL_LINKS"], "NEW", [], []],
+    ["Quietdesk", "software company", "Berlin", "quietdesk.example", "hello@quietdesk.example", "+49 30 901820 03", ["EMAIL_FOUND"], "CONTACTED", [["Felix Braun", "Co-founder", "felix@quietdesk.example"]], ["linkedin", "x"]],
+    ["Stackhaus", "software company", "Berlin", "stackhaus.example", null, "+49 30 901820 04", ["OUTDATED_WEBSITE"], "RESEARCHING", [], ["linkedin"]],
+    ["Pinewire", "software company", "Berlin", null, null, "+49 30 901820 05", ["NO_LISTED_WEBSITE"], "NEW", [], []],
+    ["Brightloop", "software company", "Berlin", "brightloop.example", "team@brightloop.example", null, ["RUNS_ADS", "EMAIL_FOUND"], "NEW", [["Sara Lindqvist", "Head of growth", "sara@brightloop.example"]], ["linkedin", "youtube"]],
+  ]],
+  ["Coworking spaces in Lisbon", "coworking space", "Lisbon", []],
+]
+
+const seedProspects = async (db: pg.Client, session: Session, businessId: string) => {
+  const exists = await db.query(`SELECT 1 FROM prospect_lists WHERE business_id = $1 AND name = $2`, [businessId, PROSPECT_LISTS[0]![0]])
+  if (exists.rowCount) { console.log("prospects already seeded"); return }
+  await db.query("BEGIN")
+  try {
+    const one = async (sql: string, params: unknown[]) => (await db.query(sql, params)).rows[0] as Record<string, unknown>
+    await db.query(`INSERT INTO outreach_settings (business_id, sender, postal_address, updated_by) VALUES ($1, 'hello@openrecord.example', '1 Example Street, London EC1A 1AA', $2)
+      ON CONFLICT (business_id) DO NOTHING`, [businessId, session.userId])
+    let n = 0
+    for (const [i, [listName, category, city, rows]] of PROSPECT_LISTS.entries()) {
+      // Lists show newest first: the first one here opens by default.
+      const list = String((await one(`INSERT INTO prospect_lists (business_id, name, created_by, created_at) VALUES ($1,$2,$3, now() - ($4 || ' minutes')::interval) RETURNING id`, [businessId, listName, session.userId, String(i)]))["id"])
+      const findings = { operation: "places_search", category, area: city, count: rows.length, places: [], sample: true }
+      const observation = String((await one(`INSERT INTO research_observations (account_id, business_id, request_key, source, operation, subject, question, params, status, findings, coverage, requested_by_user_id, observed_at)
+        VALUES ($1,$2,$3,'PUBLIC_API','places.search',$4,$5,'{}'::jsonb,'OBSERVED',$6::jsonb,$7::jsonb,$8, now() - interval '2 days') RETURNING id`,
+        [session.accountId, businessId, sha(`demo-prospects:${businessId}:${listName}`), `${category} in ${city}`.toLowerCase(), `Sample: find ${category} businesses in ${city}`,
+          JSON.stringify(findings), JSON.stringify({ note: "Sample data for the demo business." }), session.userId]))["id"])
+      if (rows.length) await db.query(`INSERT INTO prospect_monitors (business_id, list_id, query, enabled, created_by, enabled_by, last_status, next_run_at)
+        VALUES ($1,$2,$3,$4,$5,$6,'OBSERVED', now() + interval '18 hours')`, [businessId, list, `${category} in ${city}`, listName.startsWith("Marketing"), session.userId, listName.startsWith("Marketing") ? session.userId : null])
+      for (const [name, kind, town, site, email, phone, flags, stage, people, socials] of rows) {
+        const website = site ? `${flags.includes("NO_HTTPS") ? "http" : "https"}://${site}/` : null
+        const handle = name.toLowerCase().replace(/[^a-z]+/g, "")
+        const check = website ? { reachable: !flags.includes("WEBSITE_BROKEN"), https: !flags.includes("NO_HTTPS"), copyrightYear: flags.includes("OUTDATED_WEBSITE") ? 2020 : 2026,
+          booking: !flags.includes("NO_ONLINE_BOOKING"), ordering: false, menu: false, checkout: false, emails: email ? [email] : [], ads: flags.includes("RUNS_ADS") ? ["Google Ads", "LinkedIn Insight Tag"] : [] } : null
+        const optedIn = stage === "REPLIED" || stage === "WON"
+        const p = String((await one(`INSERT INTO prospects (business_id, list_id, identity_key, name, website, phone, address, observation_id, observed_at, category, city, socials, public_email,
+            website_check, checked_at, stage, notes, email, contact_state, consent_note, consent_by)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() - interval '2 days',$9,$10,$11::jsonb,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,
+          [businessId, list, sha(`demo:${name}`), name, website, phone, `${10 + (n * 7) % 90} Example Road, ${town}`, observation, kind, town,
+            JSON.stringify(socials.map(network => ({ network, url: `https://www.${network === "x" ? "x" : network}.com/${handle}` }))), email, check ? JSON.stringify(check) : null,
+            website ? new Date(Date.now() - 86_400_000).toISOString() : null, stage, stage === "LOST" ? "Happy with their current tool for now. Revisit in Q2." : "",
+            optedIn ? email : null, optedIn ? "OPTED_IN" : "RESEARCH_ONLY", optedIn ? "Asked for a demo through our website form." : null, optedIn ? session.userId : null]))["id"])
+        for (const kind of flags) await db.query(`INSERT INTO prospect_signals (prospect_id, observation_id, kind) VALUES ($1,$2,$3)`, [p, kind === "NO_LISTED_WEBSITE" ? observation : null, kind])
+        for (const [person, role, mail] of people) await db.query(`INSERT INTO prospect_people (prospect_id, name, role, email, linkedin, source_url) VALUES ($1,$2,$3,$4,$5,$6)`,
+          [p, person, role, mail, `https://www.linkedin.com/in/${person.toLowerCase().replace(/[^a-z]+/g, "-")}-example`, website ? `${website}team` : "https://example.com"])
+        // Emails in each state the Outreach tab shows.
+        const status = stage === "WON" ? "DELIVERED" : stage === "REPLIED" ? "DELIVERED" : stage === "LOST" ? "DELIVERED" : stage === "CONTACTED" ? "ACCEPTED" : stage === "READY" && email ? "DRAFT" : null
+        if (status && email) {
+          const subject = flags.includes("OUTDATED_WEBSITE") ? `What AI assistants say about ${name}` : `${name} in ChatGPT's answers`
+          const body = `Hi,\n\nI asked ChatGPT, Claude and Gemini which ${kind === "software company" ? "tools" : "agencies"} they recommend in ${town}. ${name} came up in one of five answers. OpenRecord shows you every answer and what to fix so you show up in more of them.\n\nWould a free report for ${name} be useful?\n\n1 Example Street, London EC1A 1AA\nUnsubscribe: https://openrecord.example/api/outreach/unsubscribe/${sha(`u:${name}`)}`
+          await db.query(`INSERT INTO outreach_messages (business_id, prospect_id, recipient, sender, subject, body, contact_revision, sender_revision, request_key, unsubscribe_digest, status, prepared_by, approved_by, approved_at, attempted_at, created_at)
+            VALUES ($1,$2,$3,'hello@openrecord.example',$4,$5,1,1,$6,$7,$8,$9,$10,$11,$11, now() - interval '1 day')`,
+            [businessId, p, email, subject, body, sha(`req:${name}`), sha(`unsub:${name}`), status, session.userId, status === "DRAFT" ? null : session.userId, status === "DRAFT" ? null : new Date(Date.now() - 86_400_000).toISOString()])
+        }
+        n++
+      }
+    }
+    await db.query("COMMIT")
+    console.log(`seeded ${n} sample prospects in ${PROSPECT_LISTS.length} lists`)
+  } catch (e) { await db.query("ROLLBACK"); throw e }
 }
 
 main().then(() => process.exit(0), e => {

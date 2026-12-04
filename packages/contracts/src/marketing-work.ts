@@ -10,7 +10,7 @@ export interface MarketingWorkItem {
 }
 export interface MarketingRunState {
   status: string
-  tasks: readonly { taskId: string; state: string }[]
+  tasks: readonly { taskId: string; state: string; adapter?: string | null }[]
 }
 
 /** Missing planning inputs are not a marketing score or proof of readiness.
@@ -62,6 +62,8 @@ export function marketingCampaignWork(campaign: Campaign, today: string, run?: M
   if (run?.status === "CANCELLED") add("delivery", 5, "Respect the stopped campaign run", "HUMAN_DECISION", "Do not restart, link proposals or replay external work without a new explicit instruction.")
   else if (run?.status === "WAITING_FOR_APPROVAL" || run?.tasks.some(t => t.state === "WAITING_FOR_APPROVAL")) add("delivery", 55, "Review the prepared external change", "HUMAN_DECISION",
     "The operator must approve the exact proposal. Preparing it is not publication.", ["read_campaign_runs", "read_proposals"])
+  else if (run?.status === "SCHEDULED" || run?.tasks.some(t => t.state === "SCHEDULED")) add("delivery", 55, "Wait for approved scheduled distribution", "HUMAN_DECISION",
+    "The durable publishing job is already scheduled. Read its state or use the calendar to change it; do not prepare a duplicate post.", ["read_campaign_runs", "read_campaign_distribution", "read_content_calendar"])
   else if (run?.status === "VERIFYING" || run?.tasks.some(t => t.state === "VERIFYING")) add("delivery", 55, "Check the existing delivery receipt", "AGENT_WORK",
     "Read the adapter state. Do not create a duplicate change or treat publication as live verification.", ["read_campaign_runs"])
   else if (run?.tasks.some(t => t.state === "BLOCKED")) add("delivery", 55, "Investigate the failed or rejected delivery", "HUMAN_DECISION",
@@ -70,10 +72,10 @@ export function marketingCampaignWork(campaign: Campaign, today: string, run?: M
     "An earlier revision has observed delivery. Review its exact content and the new brief; do not prepare a duplicate publication.", ["read_campaign_runs"])
   else if (run?.status !== "DELIVERY_OBSERVED" && c.tasks.length) add("delivery", 60, "Advance the next supported delivery", "AGENT_WORK",
     "Read current runs and connected targets first. Start a revision-pinned preparation run if needed; prepare an exact supported change for approval and link its receipt. A draft does not prove quality or delivery.",
-    ["read_campaign_runs", "record_campaign_run", "read_wordpress_content", "prepare_wordpress_change", "record_campaign_delivery"])
+    ["read_campaign_runs", "record_campaign_run", "read_wordpress_content", "prepare_wordpress_change", "record_campaign_delivery", "read_linkedin_posts", "prepare_campaign_distribution", "read_campaign_distribution"])
 
-  if (c.tasks.some(t => t.channel !== "WEBSITE" && t.status !== "DONE")) add("distribution-adapter", 70, "Make unsupported delivery an explicit handoff", "CAPABILITY_GAP",
-    "The campaign receipt playbook currently links WordPress changes only. Other supported account actions may be proposed separately; email/social sending and campaign-bound receipts are not implemented. Prepare usable copy, identify who sends it and say what remains manual.")
+  if (c.tasks.some(t => t.channel !== "WEBSITE" && t.status !== "DONE" && !(t.channel === "SOCIAL" && (/linked\s*in/i.test(t.title + " " + (c.distribution?.primaryChannel ?? "")) || run?.tasks.some(r => r.taskId === t.id && r.adapter === "linkedin"))))) add("distribution-adapter", 70, "Make unsupported delivery an explicit handoff", "CAPABILITY_GAP",
+    "Campaign-bound WordPress, GitHub and approved LinkedIn distribution are supported. Email and other social channels remain manual. Prepare usable copy and identify who sends unsupported deliverables.")
   add("measurement-evidence", 80, "Connect campaign-specific outcome evidence", "CAPABILITY_GAP",
     "Campaign result text is operator-recorded. Campaign-bound verified instrumentation, measured outcome snapshots and automatic review scheduling are not implemented. Read available source data with its window and limitations; do not claim campaign attribution.")
   items.sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key))

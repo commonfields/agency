@@ -27,6 +27,9 @@ OpenRecord's agent researches other companies and AI answers with its own code. 
 | History | `page.snapshot`, `page.changes`, `site.history`, `archive.compare` |
 | Company | `domain.registration`, `domain.dns`, `company.jobs` |
 | Social and community | `social.youtube`, `social.bluesky`, `community.hackernews` |
+| Short-form formats | `social.tiktok_post` (one public TikTok post: figures, followers, hook and style), `formats.compare` (TikTok posts, accounts found through search, and team figures for Instagram and others, grouped by hook and style with views per follower and save rate) |
+| UGC library | `ugc.catalog_search`, `ugc.catalog_post` read UGC Formats metadata and media links with attribution. Public searches expose at most 24 results. The desktop renders portrait covers and opens playback in the side panel. |
+| Local business | `local_business.plan`, `local_business.read`, `local_business.job` cover Maps search, public contacts and socials, reviews, Meta and Google ads, website research, geographic Maps rank, bulk discovery and TypeSafe Jev classification. Direct provider credentials are managed in desktop Channels → Research sources. |
 | Advertising and search | `ads.meta_library` (business's own Meta connection), `search.results` (the server's configured web search) |
 | AI visibility | `ai.answers` (the team's own subscriptions), `ai.visibility`, `ai.citations`, `ai.fact_check`, `ai.traffic` (uploaded logs) |
 
@@ -89,3 +92,31 @@ Other limits:
 - The ad library API covers EU-delivered and political or issue ads.
 - YouTube and job-board feeds show recent items only.
 - AI answers are what the team's connected models say through the bridge, not what every assistant user sees.
+
+
+## Native local-business research
+
+OpenRecord owns the workflow, saved observations and agent tools. It calls Serper,
+ScrapeCreators, Crawl4AI, Local Falcon, MapsData and OpenRouter directly using the
+business's encrypted credentials. No treg token, relay or runtime catalog is used.
+The provider request contracts were checked against the Apache-2.0 reference
+snapshot at `vendor/treg` commit `8e402a0` and provider documentation linked in code.
+No upstream service code is required at runtime.
+
+`local_business.plan` reports provider connection availability, typed schemas and
+the research sequence. `local_business.read` supports only its closed list of
+public research operations, including POST reads. Calls use the existing SSRF-safe
+endpoint executor, secret scrubbing, research call audit and observation storage.
+Provider billing applies directly; there is no guaranteed $0.08 price or enforced
+per-call dollar cap on a business's provider account. Set spending limits there.
+
+Bulk discovery is bounded to 50 rows across five explicit cities, with one email
+per business and variants disabled. Its persisted observation id is the submission
+idempotency key. Identical research inputs reuse the same daily observation and
+submission key, including retries after a failed response. `local_business.job` checks account and business ownership of the
+original saved observation before polling the job. Queued jobs remain pending;
+result download links expire and are never fetched with provider credentials.
+
+Maps rank validates coordinates, keyword and place id. `ai.answers` supplies AI
+visibility. The judge classifies evidence as inference. The agent saves a cited
+business research table with `create_artifact`; outreach retains existing approvals.

@@ -34,8 +34,10 @@ Delivery adapters (use whichever is connected for that business):
 The agent must publish through the adapter that matches the business's
 **connected** channel, not a fixed global preference order.
 
-Email and social stay drafts plus tracked links; the owner sends or posts.
-OpenRecord does not auto-post or move ad money.
+LinkedIn campaign posts can use exact artifact-bound approval, scheduled publishing
+and provider read-back receipts. Email and other social channels stay drafts plus
+tracked links; the owner sends or posts.
+The agent never approves its own posts or moves ad money.
 
 ## What companies pay for
 

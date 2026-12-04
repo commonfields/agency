@@ -25,6 +25,15 @@ pub fn view(s: &App, t: &Theme) -> El {
                 match p.kind {
                     Kind::WordPress => "WordPress",
                     Kind::Webflow => "Webflow",
+                    Kind::Research(id) => match id {
+                        "resend" => "Resend email",
+                        "serper" => "Serper",
+                        "scrapecreators" => "ScrapeCreators",
+                        "crawl4ai" => "Crawl4AI",
+                        "localfalcon" => "Local Falcon",
+                        "mapsdata" => "MapsData",
+                        _ => "OpenRouter evidence judge",
+                    },
                     Kind::Stripe => "Stripe",
                     Kind::Google => "Google Search Console",
                     Kind::GoogleAds => "Google Ads",
@@ -38,7 +47,7 @@ pub fn view(s: &App, t: &Theme) -> El {
             .grow(1.0),
         )
         .child(
-            button(t, "channel-setup-close", "Back to channels", Variant::Ghost)
+            button(t, "channel-setup-close", "Close setup", Variant::Ghost)
                 .on_press(|s: &mut App| s.close_channel()),
         );
     if !p.busy {
@@ -96,12 +105,35 @@ pub fn view(s: &App, t: &Theme) -> El {
             body = body.child(label("In Webflow, open Site settings, then Apps & integrations, and generate a site API token with read and write access to Pages and CMS.", type_::XS, t.muted_foreground).wrap())
                 .child(label("Site ID (only if the token opens more than one site)", type_::XS_MEDIUM, t.foreground))
                 .child(TextInput::new(&p.site).label("Webflow site ID").placeholder("Leave empty for a site API token").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full());
+        } else if matches!(p.kind, Kind::Research(_)) {
+            body = body.child(label(if p.kind == Kind::Research("resend") { "Connect a Resend API key for your verified sending domain. Prospects sends only exact approved emails to contacts with recorded opt-in. Provider fees apply." } else { "Create an API key in this provider's dashboard and paste it here. OpenRecord sends research requests directly to the provider. Its credits, subscription and spending limits apply." }, type_::XS, t.muted_foreground).wrap());
+            if let Kind::Research(id) = p.kind {
+                let url = match id {
+                    "resend" => "https://resend.com/api-keys",
+                    "serper" => "https://serper.dev/api-keys",
+                    "scrapecreators" => "https://scrapecreators.com",
+                    "crawl4ai" => "https://api.crawl4ai.com/dashboard/",
+                    "localfalcon" => "https://www.localfalcon.com/api/credentials/",
+                    "mapsdata" => "https://app.mapsdata.ai/settings",
+                    _ => "https://openrouter.ai/keys",
+                };
+                body = body.child(
+                    button(
+                        t,
+                        "research-provider-dashboard",
+                        "Open provider dashboard",
+                        Variant::Outline,
+                    )
+                    .on_press_tx(move |s: &mut App, tx| s.open_source(url, tx)),
+                );
+            }
         } else {
             body = body.child(label("Use a Stripe restricted key with read-only access to Charges. Full secret keys are refused.", type_::XS, t.muted_foreground).wrap());
         }
         let name = match p.kind {
             Kind::WordPress => "Application password",
             Kind::Webflow => "Site API token",
+            Kind::Research(_) => "Provider API key",
             _ => "Restricted key",
         };
         body = body

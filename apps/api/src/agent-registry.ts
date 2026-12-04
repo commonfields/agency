@@ -1,3 +1,5 @@
+import { prospectDeclarations, dispatchProspecting } from "./prospecting.js"
+import { distributionDeclarations, dispatchDistribution } from "./campaign-distribution.js"
 // One registry for every tool the agent can call. Each entry declares what the
 // tool may do (read, save working memory, or propose work), whether repeating
 // it is safe, and how it is labelled in run progress. Dispatch is closed: a
@@ -70,6 +72,8 @@ const proposeCheckRun = (ctx: ToolContext, args: unknown) => Effect.gen(function
 
 const declared = (list: ReadonlyArray<ToolDeclaration>, name: string) => list.find(d => d.name === name)!
 export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
+  ...prospectDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "read_prospects" || declaration.name === "read_outreach_results" ? "read" : declaration.name.startsWith("prepare_") || declaration.name.startsWith("propose_") ? "propose" : "record", replay: declaration.name === "read_prospects" || declaration.name === "read_outreach_results" ? "safe" : "deduplicated", scope: "general", run: (ctx,args) => dispatchProspecting(ctx,declaration.name,args) })),
+  ...distributionDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "prepare_campaign_distribution" ? "propose" : "read", replay: declaration.name === "prepare_campaign_distribution" ? "deduplicated" : "safe", scope: "general", run: (ctx, args) => dispatchDistribution(ctx, declaration.name, args) })),
   // A hosted campaign page: link an exact artifact revision, prepare it for approval, read delivery, issue a prelaunch test link.
   ...campaignPublicationDeclarations.map((declaration): AgentToolSpec => {
     const effect = declaration.name === "read_campaign_delivery" ? "read" : declaration.name === "prepare_campaign_publication" ? "propose" : "record"
@@ -109,7 +113,7 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     run: (ctx, args) => dispatchExecutionTool(ctx, declaration.name, args) })),
   ...investigationDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
     run: (ctx, args) => dispatchInvestigation(ctx, declaration.name, args) })),
-  ...memoryDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
+  ...memoryDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "recall_memory" ? "read" : "record", replay: declaration.name === "recall_memory" ? "safe" : "deduplicated", scope: "general",
     run: (ctx, args) => dispatchMemory(ctx, declaration.name, args) })),
   // What the team shared about how the business really works: search it, or keep a transcript or notes from the chat.
   ...insiderDeclarations.map((declaration): AgentToolSpec => {
@@ -246,6 +250,7 @@ export const classifyToolFailure = (e: unknown): ToolFailure => {
   if (tag === "CampaignReviewRefused") return { ...toolFailure("REFUSED"), guidance: `Review refused: ${(e as { reason?: string }).reason ?? "unknown"}. EvidenceInsufficient means only INCONCLUSIVE fits the recorded evidence; ReviewAlreadyWaiting means the owner has not decided the last one. Read read_campaign_results; do not retry unchanged inputs.` }
   if (tag === "PublicationRefused") return { ...toolFailure("REFUSED"), guidance: `Publication refused: ${(e as { reason?: string }).reason ?? "unknown"}. Read current campaign delivery and artifact revisions. Do not retry unchanged inputs or bypass prelaunch testing or operator approval.` }
   if (tag === "CampaignMeasurementRefused") return { ...toolFailure("REFUSED"), guidance: `Refused: ${(e as { reason?: string }).reason ?? "unknown"}${(e as { bindingId?: string }).bindingId ? ` (existing binding ${(e as { bindingId?: string }).bindingId})` : ""}. Read read_campaign_outcome and the opportunity's plan. A bound deliverable is never rebound silently; only an operator can dissolve a binding. Do not retry unchanged inputs.` }
+  if (tag === "DistributionRefused") return { ...toolFailure("REFUSED"), guidance: `Distribution refused: ${(e as { reason?: string }).reason ?? "unknown"}. Read the current campaign run, artifact binding and observed landing page. Do not bypass approval, replace a binding or retry unchanged inputs.` }
   if (tag === "CampaignRunRefused") return { ...toolFailure("REFUSED"), guidance: `Refused: ${(e as { reason?: string }).reason ?? "unknown"}. The campaign run is stale, cancelled, too large or has a conflicting delivery link, or the change is not a pending change prepared for this run. Read its current run and brief. Do not replay external work, replace links or retry unchanged inputs.` }
   if (tag === "AgentInvestigationConflict") return { ...toolFailure("REFUSED"), guidance: "The investigation state changed. Read read_investigation for its current state_note_id before deciding whether a new state change is still appropriate. Do not blindly retry." }
   if (tag === "GrowthExecutionRefused") {

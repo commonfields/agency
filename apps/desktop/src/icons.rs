@@ -106,3 +106,8 @@ pub static CIRCLE_DOT: Icon = nav("circle-dot", r#"<circle cx="12" cy="12" r="2"
 pub static PANEL_RIGHT: Icon = lucide("panel-right", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></g>"#);
 pub static MAXIMIZE_2: Icon = lucide("maximize-2", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></g>"#);
 pub static MINIMIZE_2: Icon = lucide("minimize-2", r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></g>"#);
+
+pub static NAV_UGC: Icon = nav(
+    "nav-ugc",
+    r#"<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3.5" width="14" height="17" rx="3"/><path d="m10 9 5 3-5 3z"/></g>"#,
+);

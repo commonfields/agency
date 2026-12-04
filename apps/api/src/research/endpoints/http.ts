@@ -5,7 +5,7 @@
 import { isForbiddenIp, readCapped, defaultTransport, type HttpTransport } from "@openrecord/representation"
 import { ACCOUNT_HOST, type Provider, type Request } from "./types.js"
 
-export type CallFailure = "NOT_ALLOWED" | "NOT_PUBLIC" | "AUTH" | "FORBIDDEN" | "NOT_FOUND" | "RATE_LIMITED" | "REDIRECTED" | "INVALID_REQUEST" | "UNAVAILABLE" | "MALFORMED" | "NOT_CONFIGURED"
+export type CallFailure = "NOT_ALLOWED" | "NOT_PUBLIC" | "AUTH" | "FORBIDDEN" | "NOT_FOUND" | "RATE_LIMITED" | "REDIRECTED" | "INVALID_REQUEST" | "UNAVAILABLE" | "MALFORMED" | "NOT_CONFIGURED" | "PAYMENT_REQUIRED"
 export type CallResult = { readonly ok: true; readonly json: unknown } | { readonly ok: false; readonly failure: CallFailure; readonly retryAfterS: number | null }
 
 const MAX_RESPONSE = 6_000_000
@@ -77,6 +77,7 @@ export async function send(provider: Provider, prepared: { url: string; method: 
   const retryAfterS = Number.isFinite(retry) && retry >= 0 ? Math.min(Math.ceil(retry), 3600) : null
   if (res.status >= 300 && res.status < 400) return fail("REDIRECTED")
   if (res.status === 401) return fail("AUTH")
+  if (res.status === 402) return fail("PAYMENT_REQUIRED")
   if (res.status === 403) return fail("FORBIDDEN")
   if (res.status === 404) return fail("NOT_FOUND")
   if (res.status === 429) return fail("RATE_LIMITED", retryAfterS)

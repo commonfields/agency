@@ -26,6 +26,7 @@ mod overview;
 pub use overview::number as overview_number;
 pub(crate) mod inbox;
 mod pages;
+mod prospects;
 mod shell;
 pub use shell::{Resize, TITLEBAR, TRAFFIC_LIGHT_INSET};
 mod settings;
@@ -69,6 +70,19 @@ pub fn follow_drawn(rt: &rune::Runtime<App>) {
         static COVERED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
     let s = &rt.state;
+    if let Some((r, _)) = rt.presented("ugc-video") {
+        if let Some(url) = s.ugc_catalog.selected.as_ref().and_then(|p| p.video_url.as_deref()) {
+            if s.native_view_clear() && r[1] >= 48.0 && !s.side_shown() {
+                crate::native_preview::preview_keep(&[]);
+                crate::native_preview::conceal(false);
+                crate::native_preview::show_video(url, r);
+                crate::native_preview::place(r);
+                crate::native_preview::preview_pass_through(true);
+            } else { crate::native_preview::clear(); }
+            return;
+        }
+    }
+
     if !s.page_shot_moving() { COVERED.with(|c| c.set(0)); }
     match rt.presented("artifact-html") {
         // While its picture moves in its place the page stays where it was, hidden (`page_shot`).
@@ -188,6 +202,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         if s.business_picker.is_some() {
             shell::business_picker_dialog(s, &t, &k, &mut layers);
         }
+        // An open prospect is a popup over its list.
+        if let (Some(id), View::Workspace, crate::state::Page::Prospects, crate::state::Load::Ready(data)) = (&s.prospects.selected, s.view, s.page, &s.prospects.data) {
+            layers.extend(prospects::dialog(s, &t, data, id));
+        }
+        // An open creator post is a popup over the UGC library.
+        if let (Some(post), View::Workspace, crate::state::Page::Ugc) = (&s.ugc_catalog.selected, s.view, s.page) {
+            layers.extend(ugc::post_dialog(s, &t, post));
+        }
         // An open answer is a popup over the AI answers list.
         if let (Some(a), View::Workspace, crate::state::Page::AiAnswers) = (&s.answer, s.view, s.page) {
             layers.extend(answer::dialog(s, &t, &k, a));
@@ -288,6 +310,8 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
             col().key("page-analytics").w_full().grow(1.0).min_h(0.0).child(overview::view(s, t, false)),
             None,
         ),
+        // UGC has its own filter sidebar beside the grid; each scrolls on its own.
+        View::Workspace if s.page == crate::state::Page::Ugc => (col().key("page-ugc").w_full().grow(1.0).min_h(0.0).child(ugc::view(s, t)), None),
         // AI presence: visibility and accuracy as tabs over one sheet, as Analytics draws its sections.
         View::Workspace if s.page.ai() => (
             col().key("page-ai").w_full().grow(1.0).min_h(0.0).child(ai_search::shell(s, t)),
@@ -461,3 +485,5 @@ fn notice_toast(t: &Theme, text_: &str) -> El {
         &t.float_shadow,
     )
 }
+
+mod ugc;

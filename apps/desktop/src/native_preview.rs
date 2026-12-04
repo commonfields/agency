@@ -1,6 +1,7 @@
 //! macOS WebKit document slot, positioned by Rune's measured layout.
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn or_preview_front();
     fn or_preview_show(html: *const std::ffi::c_char, x: f64, y: f64, w: f64, h: f64, motion: i32);
     fn or_preview_hide();
     fn or_preview_clear();
@@ -204,8 +205,12 @@ pub fn snapshot_take() -> Result<Option<Shot>, ()> {
 }
 
 pub fn show(content: &str, rect: [f32; 4], motion: bool) {
+    show_document(&document(content), rect, motion);
+}
+
+fn show_document(content: &str, rect: [f32; 4], motion: bool) {
     #[cfg(target_os = "macos")]
-    if let Ok(html) = std::ffi::CString::new(document(content)) {
+    if let Ok(html) = std::ffi::CString::new(content) {
         let (r, g, b) = page_color(content);
         // SAFETY: called only by Rune's main-thread layout handler; C copies the string.
         unsafe {
@@ -223,8 +228,32 @@ pub fn show(content: &str, rect: [f32; 4], motion: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = (content, rect, motion);
 }
+/// A fixed-provider, scriptless media document, separate from artifact permissions.
+pub fn video_document(url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://ugcformatsmedia.com/videos/")?;
+    if !path.ends_with(".mp4") || !path.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c)) { return None; }
+    Some(format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src https://ugcformatsmedia.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><meta name=\"referrer\" content=\"no-referrer\"><style>html,body{{margin:0;width:100%;height:100%;background:#000}}video{{width:100%;height:100%;object-fit:contain}}</style><video controls autoplay muted playsinline preload=\"metadata\" src=\"{}\">Video unavailable</video>", escape(url)))
+}
+pub fn show_video(url: &str, rect: [f32; 4]) {
+    if let Some(html) = video_document(url) {
+        show_document(&html, rect, false);
+        #[cfg(target_os = "macos")]
+        unsafe { or_preview_front(); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_permissions_are_limited_to_provider_media() {
+        assert!(super::video_document("https://evil.test/videos/a.mp4").is_none());
+        assert!(super::video_document("https://ugcformatsmedia.com/videos/a.mp4?token=x").is_none());
+        let html = super::video_document("https://ugcformatsmedia.com/videos/a.mp4").unwrap();
+        assert!(html.contains("media-src https://ugcformatsmedia.com"));
+        assert!(html.contains("default-src 'none'"));
+        assert!(html.contains("controls autoplay muted"));
+        assert!(!super::document("<video></video>").contains("media-src"));
+    }
     #[test]
     fn hostile_documents_remain_in_a_scriptless_sandbox() {
         let page = super::document(
