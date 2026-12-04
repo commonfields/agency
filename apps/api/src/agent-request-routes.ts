@@ -4,6 +4,7 @@ import { decodeRouteId } from "@openrecord/contracts"
 import { Effect } from "effect"
 import { HttpServerRequest } from "@effect/platform"
 import { addRequestNote, cancelAgentRequest, enqueueAgentRequest } from "./agent-request-queue.js"
+import { editQueued, moveQueued, queueMessage, readQueue, removeQueued, resumeQueue, sendQueuedNow } from "./agent-message-queue.js"
 import { json, operatorSessionFor, readJson, type WithSession } from "./record-routes.js"
 
 const PRIVATE = { "cache-control": "no-store" }
@@ -22,7 +23,23 @@ export const agentRequestApi = (withSession: WithSession) => {
     const result = yield* enqueueAgentRequest({ accountId:session.accountId,userId:session.userId,businessId },yield* readJson)
     return yield* json(202,result,PRIVATE)
   })).pipe(Effect.catchAll(failure))
+  /** A route on one of the member's chats or queued messages, by its id in the path. */
+  const byId = <A, E, R>(param: string, status: number, run: (member: { accountId: string; userId: string }, id: string) => Effect.Effect<A, E, R>) =>
+    operator(session => Effect.gen(function*() {
+      const { params } = yield* HttpRouter.RouteContext
+      const id = params[param] ?? ""
+      if (decodeRouteId(id)._tag === "Left") return yield* json(422, { _tag: "InvalidRequest" })
+      return yield* json(status, yield* run({ accountId: session.accountId, userId: session.userId }, id), PRIVATE)
+    })).pipe(Effect.catchAll(failure))
   return HttpRouter.empty.pipe(
+    // Messages queued behind the chat's turn (agent-message-queue.ts).
+    HttpRouter.get("/api/agent/conversations/:id/queue", byId("id", 200, readQueue)),
+    HttpRouter.post("/api/agent/conversations/:id/queue", byId("id", 201, (m, id) => Effect.flatMap(readJson, body => queueMessage(m, id, body)))),
+    HttpRouter.post("/api/agent/conversations/:id/queue/resume", byId("id", 200, resumeQueue)),
+    HttpRouter.patch("/api/agent/queue/:itemId", byId("itemId", 200, (m, id) => Effect.flatMap(readJson, body => editQueued(m, id, body)))),
+    HttpRouter.post("/api/agent/queue/:itemId/move", byId("itemId", 200, (m, id) => Effect.flatMap(readJson, body => moveQueued(m, id, body)))),
+    HttpRouter.post("/api/agent/queue/:itemId/send-now", byId("itemId", 200, sendQueuedNow)),
+    HttpRouter.del("/api/agent/queue/:itemId", byId("itemId", 200, removeQueued)),
     HttpRouter.post("/api/businesses/:id/agent/requests",enqueue(true)),
     HttpRouter.post("/api/agent/requests",enqueue(false)),
     HttpRouter.get("/api/agent/requests",operator(session => Effect.gen(function*() {
