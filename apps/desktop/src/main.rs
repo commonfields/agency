@@ -174,6 +174,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),
+    ("channels-shared-research", fixtures::channels_shared_research),
+    ("channels-registered-tools", fixtures::channels_registered_tools),
     ("channels-wordpress", fixtures::channels_wordpress),
     ("channels-google", fixtures::channels_google),
     ("agent-empty", fixtures::agent_empty),

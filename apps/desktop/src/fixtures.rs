@@ -1412,6 +1412,28 @@ pub fn channels_wordpress(s: &mut App) {
         site: rune::TextEdit::new("https://northstar.test"), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
         busy: false, authorizing: false, error: None, confirming_disconnect: false });
 }
+/// A direct research provider with an explicitly granted account key; no network.
+pub fn channels_registered_tools(s: &mut App) {
+    channels(s);
+    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::NativeTools,
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-tool".into(), id: "fixture-tool".into(), title: "Company research · revision 2".into(), bound: true },
+        ] }), site: rune::TextEdit::new("gtm.accounts"), username: rune::TextEdit::new("Buyer accounts"), secret: rune::TextEdit::new("Find matching company accounts before contact enrichment"),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
+pub fn channels_shared_research(s: &mut App) {
+    channels(s);
+    if let Load::Ready(status) = &mut s.channel_status {
+        status.research.push(crate::channel_status::Row { key: "apollo", mark: "apollo", title: "Apollo", purpose: "Target companies, hiring and decision-maker research.", identity: None, state: Some(crate::channel_status::State::Connected) });
+    }
+    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Research("apollo"),
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-shared".into(), id: "fixture-shared".into(), title: "Agency research".into(), bound: true },
+        ] }), site: rune::TextEdit::new(""), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
 pub fn channels_google(s: &mut App) {
     channels(s);
     s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,

@@ -2,6 +2,7 @@
 // API; where it needs an account, it is the business's own (added by its team
 // on the Channels page), never an OpenRecord account. "paid" providers bill
 // the business's account and stay unused until the business connects one.
+import { GTM_PROVIDERS } from "./defs-gtm.js"
 import { DIRECTORY_PROVIDERS } from "./generated.js"
 import type { Provider } from "./types.js"
 import { BUSINESS_PROVIDERS } from "./defs-business.js"
@@ -11,7 +12,7 @@ const contact = (env: NodeJS.ProcessEnv) => env["RESEARCH_CONTACT"]?.trim() || n
 import { LOCAL_PROVIDERS } from "../local-business-sources.js"
 
 const HAND_WRITTEN: ReadonlyArray<Provider> = [
-  ...LOCAL_PROVIDERS,
+  ...LOCAL_PROVIDERS, ...GTM_PROVIDERS,
   { id: "apple", name: "Apple App Store and Podcasts (public lookup)", hosts: ["itunes.apple.com"], auth: { kind: "none" },
     note: "Apple's public search and lookup: listings, ratings counts and recent reviews as Apple shows them. Ratings are for the country asked." },
   { id: "github", name: "GitHub", hosts: ["api.github.com"], auth: { kind: "bearer", optional: true },

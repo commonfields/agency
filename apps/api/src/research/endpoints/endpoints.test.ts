@@ -81,6 +81,11 @@ describe("calls", () => {
   it("scrubs a credential from anything echoed back", () => {
     expect(scrub({ next: "https://x/?key=AIzaSECRETKEY&page=2", note: "AIzaSECRETKEY" }, ["AIzaSECRETKEY"])).toEqual({ next: "https://x/?key=[credential removed]&page=2", note: "[credential removed]" })
   })
+  it("scrubs JSON-escaped, URL-encoded and base64 credential echoes without corrupting JSON", () => {
+    const secret = 'TEST-key"with\\escapes+/='
+    expect(scrub({ raw: secret, url: encodeURIComponent(secret), basic: Buffer.from(secret).toString("base64") },[secret]))
+      .toEqual({ raw: "[credential removed]",url: "[credential removed]",basic: "[credential removed]" })
+  })
 })
 
 describe("parsers", () => {

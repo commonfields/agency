@@ -23,7 +23,13 @@ export const scrub = <T>(value: T, secrets: ReadonlyArray<string>): T => {
   if (!live.length) return value
   const json = JSON.stringify(value)
   let out = json
-  for (const s of live) out = out.split(s).join("[credential removed]").split(encodeURIComponent(s)).join("[credential removed]")
+  for (const s of live) {
+    // Match the serialized form first so a trailing backslash cannot leave
+    // a partial JSON escape behind. Auth echoes may also use Basic/base64.
+    const forms = [...new Set([s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s), Buffer.from(s).toString("base64")])]
+      .sort((a, b) => b.length - a.length)
+    for (const form of forms) out = out.split(form).join("[credential removed]")
+  }
   return out === json ? value : JSON.parse(out) as T
 }
 

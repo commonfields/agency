@@ -120,3 +120,167 @@ result download links expire and are never fetched with provider credentials.
 Maps rank validates coordinates, keyword and place id. `ai.answers` supplies AI
 visibility. The judge classifies evidence as inference. The agent saves a cited
 business research table with `create_artifact`; outreach retains existing approvals.
+
+## SEO and AEO reverse engineering
+
+`reverse_engineer_seo` starts a domain investigation. Its inputs are `domain`,
+`brand`, optional `market` (default `US`), and `mode`: `full` (default), `seo`,
+`aeo`, or `gap`. Gap mode also requires `ownDomain`. The tool reads scoped saved
+research and provider availability, and returns the collection method. It makes
+no provider calls and does not authorize spending.
+
+The agent collects research through the existing tools, keeping observation IDs.
+The collection method covers company stage, monthly search history, keywords,
+landing pages, links, page traits, changes, repeated neutral AI questions, cited
+sources, crawler policy, competitor gaps, proposed moves, and measurement.
+Unavailable sources remain unknown. Provider calls retain the existing encrypted
+credentials, host restrictions, quotas, research-credit reservations and business
+budget checks. A team's own DataForSEO connection is billed directly by that
+provider; this change does not establish a new price or a zero-markup guarantee.
+
+Added research operations:
+
+| Operation | Evidence |
+| --- | --- |
+| `seo.top_pages` | Estimated visits and keyword counts per landing page |
+| `seo.backlink_details` | Source URL, target URL, anchor, follow status and dates |
+| `seo.anchors` | Anchor texts, link counts and referring-domain counts |
+| `seo.page_anatomy` | Raw HTML traits from up to ten public pages |
+| `seo.ai_access` | Published robot policy, llms.txt and readable HTML |
+
+`seo.ranked_keywords` now preserves estimated visits, difficulty and rank changes.
+Its default ordering remains search volume; `order: "visits"` sorts by estimated
+visits. Keyword, page and link pulls support limits up to 1,000 and offsets up to
+9,000. These are bounded samples of provider databases, never every backlink or
+AI mention on the web.
+
+`build_seo_playbook` takes the investigation inputs, 1–60 explicit
+`observationIds`, up to ten `moves`, and optional reviewed `findings`. Each move
+and finding cites selected observation IDs. Only observed evidence from the
+current account and business is accepted; SEO evidence must match the selected
+domains and market. Each move has a time horizon, channel, action prompt, success
+signal and risk. Findings cover stage, page design, changes, AI questions, AI
+access and failed tactics; they are interpretations with stated limits.
+
+The builder calculates traffic growth across the observed period, keyword
+groups, sampled page concentration, keyword gaps, target mentions in saved AI
+answers, repeat coverage and cited sources. It saves a `REPORT`/`HTML` artifact
+through the existing transactional, content-deduplicated artifact store and
+returns its card to desktop chat. Identical retries reuse the artifact. There is
+no new schema, public route or desktop UI. Reports are bounded by the existing
+150,000-character artifact limit; oversize reports are refused.
+
+Report tables and charts are generated from selected evidence. HTML is escaped;
+links accept only public HTTP(S) URLs. Reports load no scripts or remote assets.
+Navigation links and expandable backlink tables work within the artifact
+sandbox and offline. Shares describe the selected sample, not domain totals.
+Missing visit estimates are not replaced with search volume. Branded questions
+are excluded from AI visibility denominators; mentions are not recommendations.
+
+### Upstream scope and remaining parity
+
+The reference was treg's `skills/rea-seo/SKILL.md` at upstream commit
+`b80e3bb9dba371f7495be2982c916e9da3db9c79`, inspected on 2026-12-04.
+This is an independent implementation using OpenRecord's infrastructure; no treg
+source or skill text is embedded. Treg's current `LICENSE` includes a restriction
+on hosted or embedded services for third parties without prior written permission.
+
+This implementation is not full treg parity. Remaining differences include:
+
+- Consumer ChatGPT, Gemini, Google AI Mode and AI Overview scraping, and treg's
+  provider fallback routes. Existing AI checks use connected model subscriptions.
+- Historical keyword snapshots for dating the start of an SEO push; today's
+  ranked keywords and archive capture dates cannot establish that date.
+- Bulk probabilistic classification, recommendation scoring, fact-judging quality
+  audits and automatic correlation/control analyses. Reviewed findings can record
+  evidence and limitations, but do not implement these statistical operations.
+- Treg's exact dashboard, ECharts Sankeys and network charts, CSV exports and
+  reader-brand generator. The current report uses script-free tables, a traffic
+  chart and expandable backlink rows under the existing artifact policy.
+- Live paid-provider and installed-desktop verification. Fixture tests do not
+  establish provider credentials, consumer-product coverage or customer outcomes.
+
+The broader treg registry, CLI execution, team credential sharing and non-SEO
+provider catalog are separate products and are not imported by this change.
+
+## Native tools, shared credentials and GTM research
+
+These capabilities are OpenRecord implementations. They do not connect to treg,
+embed its source, require its CLI, or use its account or billing. Existing
+research providers continue to call their own documented APIs directly.
+
+The eight GTM steps use `gtm.accounts`, `gtm.hiring`, `gtm.company`,
+`gtm.decision_makers`, `gtm.linkedin_posts`, `gtm.work_email`,
+`gtm.verify_email` and `gtm.phone`. `gtm.person` resolves candidate IDs to an
+available full name and LinkedIn profile before contact enrichment. Apollo provides company and people research;
+HarvestAPI reads public LinkedIn posts; Hunter finds and assesses work email;
+AI Ark supplies phone matches. Their official references are linked on each
+endpoint in `endpoints/defs-gtm.ts`. Search results, masked names, estimated
+firmographics, catch-all email assessments and phone matches retain their limits.
+No lookup records consent or sends a message. Provider subscriptions, account
+eligibility, credits and terms apply; no universal price per lead is claimed.
+
+`plan_gtm_research` returns the collection method and connection status.
+`read_native_workflow` provides OpenRecord-owned growth, seasonal-marketing,
+social-content and prospecting methods. These are advisory instructions, not a
+new execution runtime or permission grant. Research still passes through
+`run_research`, its input validation, business scope, quota, saved observations,
+and same-day reuse where appropriate.
+
+Migration `0130_native_tool_registry.sql` adds the account credential vault,
+explicit business grants, registered tools and metadata-only audit events.
+Ciphertexts bind to the account and credential ID. A saved account key grants
+nothing until an operator assigns it to a business in that same account. Both
+application checks and composite foreign keys enforce that boundary. Rotation
+invalidates cached tokens; revocation clears ciphertext and grants. A business
+can override a grant with its own private connection. Explicitly selecting a
+shared key replaces that private connection. Disconnecting a provider clears
+both forms of access in one transaction.
+
+Desktop Channels includes direct GTM provider setup. An empty shared-name field
+saves a private business key. A name saves or rotates an account key and grants
+it to the current business; the form explains that rotating a named key affects
+all businesses already granted it. Existing shared keys can be selected or
+unlinked in the same form. Plaintext credentials remain in transient secure
+inputs and are never returned by list routes or agent tools.
+
+Operator-only APIs, protected by the normal session and origin checks:
+
+| Route | Operation |
+| --- | --- |
+| `GET /api/shared-research-credentials` | List own-account labels, providers, hints and grants |
+| `PUT /api/shared-research-credentials` | Save or rotate a named credential |
+| `DELETE /api/shared-research-credentials/:credential` | Revoke and clear all its grants |
+| `PUT /api/businesses/:id/research-credential-grants/:credential` | Explicitly grant the same-account key |
+| `DELETE /api/businesses/:id/research-credential-grants/:credential` | Unlink that business |
+| `GET /api/businesses/:id/registered-tools` | List registered tools and manifests |
+| `POST /api/businesses/:id/registered-tools` | Register or revise a named tool |
+| `DELETE /api/businesses/:id/registered-tools/:tool` | Revoke the tool and advance its revision |
+
+Registration accepts one closed manifest: `API_READ` references an existing
+reviewed endpoint; `CLI_READ` selects the restricted GitHub driver; `WORKFLOW`
+stores advisory instructions and reviewed endpoint IDs. Arbitrary hosts, HTTP
+write actions, command strings and executable paths cannot be registered.
+Identical registrations keep the same revision. A change or revocation advances
+it, and `call_registered_tool` refuses a stale revision. The agent can list and
+call tools, but cannot register one, share a key or grant itself permissions.
+Desktop Channels → Research sources → Registered tools creates API-read aliases
+and the constrained GitHub CLI entry, and revokes existing entries. Custom
+workflow manifests use the operator API; normal playbooks remain in the existing
+composer and playbook editor.
+
+`tools.github_read` runs only fixed `gh api --method GET` commands for repository,
+issue or release data. It uses the business's resolved GitHub credential, a
+fresh temporary home and a minimal environment; ambient server logins and
+unrelated keys are not inherited. No shell or caller-supplied flags are used.
+Output is capped, timeouts and cancellation stop the child, diagnostics are
+withheld, returned credentials are scrubbed, and the temporary home is removed.
+The default executable is `/usr/local/bin/gh`. This is a constrained vendor CLI
+adapter, not a general command runner. Other CLI drivers require their own
+reviewed argument and credential contracts.
+
+This adds native platform building blocks, not every endpoint or provider in
+another product's catalog. Generic write adapters, arbitrary vendor CLIs,
+reseller account agreements, universal pricing, and a custom-workflow manifest editor
+are not implemented. Live paid-provider results require real connected accounts;
+fixture tests establish contracts and isolation, not data coverage or lead quality.

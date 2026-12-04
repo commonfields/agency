@@ -15,6 +15,7 @@ pub enum Kind {
     Stripe,
     WordPress,
     Webflow,
+    NativeTools,
     /// Direct data-provider credential, encrypted by the API for this business.
     Research(&'static str),
 }
@@ -29,6 +30,12 @@ impl Kind {
             "revenue" => Self::Stripe,
             "wordpress" => Self::WordPress,
             "webflow" => Self::Webflow,
+            "native_tools" => Self::NativeTools,
+            "github_data" => Self::Research("github"),
+            "apollo" => Self::Research("apollo"),
+            "hunter" => Self::Research("hunter"),
+            "harvest" => Self::Research("harvest"),
+            "aiark" => Self::Research("aiark"),
             "resend" => Self::Research("resend"),
             "serper" => Self::Research("serper"),
             "scrapecreators" => Self::Research("scrapecreators"),
@@ -49,6 +56,7 @@ impl Kind {
             Self::Stripe => "revenue",
             Self::WordPress => "wordpress",
             Self::Webflow => "webflow",
+            Self::NativeTools => "native_tools",
             Self::Research(id) => id,
         }
     }
@@ -59,6 +67,7 @@ impl Kind {
             Self::Stripe => format!("/api/revenue/clients/{b}"),
             Self::WordPress => format!("/api/businesses/{b}/wordpress"),
             Self::Webflow => format!("/api/businesses/{b}/webflow"),
+            Self::NativeTools => format!("/api/businesses/{b}/registered-tools"),
             Self::Research(_) => format!("/api/businesses/{b}/research-connections"),
             _ => format!("/api/ads/clients/{b}"),
         }
@@ -125,17 +134,31 @@ impl Client {
     pub fn channel_detail(&self, business: &str, kind: Kind) -> ApiResult<Detail> {
         let path = kind.path(business);
         let status: Value = self.get(&path)?;
+        if kind == Kind::NativeTools {
+            return Ok(Detail { configured: true, connected: false, warning: None,
+                choices: items(&status, "tools").iter().map(|tool| Choice {
+                    connection: text(tool, "id"), id: text(tool, "id"),
+                    title: format!("{} · revision {}", text(tool, "name"), tool["revision"].as_i64().unwrap_or(1)), bound: true,
+                }).collect(),
+            });
+        }
         // Direct research providers use the same encrypted credential store.
         if let Kind::Research(provider) = kind {
             let providers = items(&status, "providers");
             let entry = providers.iter().find(|p| p["id"] == provider);
             let configured = status["available"] == true && entry.is_some();
             let connected = entry.is_some_and(|p| p["connected"] == true);
+            let shared: Option<Value> = self.get("/api/shared-research-credentials").ok();
+            let choices = shared.as_ref().map(|v| items(v, "credentials").iter()
+                .filter(|c| c["provider"] == provider && c["status"] == "ACTIVE")
+                .map(|c| Choice {
+                    connection: text(c, "id"), id: text(c, "id"), title: text(c, "label"),
+                    bound: entry.is_some_and(|p| p["connectionScope"] == "shared")
+                        && items(c, "businesses").iter().any(|b| b.as_str() == Some(business)),
+                }).collect()).unwrap_or_default();
             return Ok(Detail {
-                configured,
-                connected,
-                choices: Vec::new(),
-                warning: None,
+                configured, connected, choices,
+                warning: if shared.is_none() { Some("Shared account keys could not be loaded; a private business key still works.".into()) } else { None },
             });
         }
         let configured = if kind.keyed() || kind == Kind::Google {
@@ -267,6 +290,12 @@ impl Client {
     ) -> ApiResult<Option<String>> {
         let base = kind.path(business);
         let response: Value = match action {
+            Action::Save { site, username, secret } if kind == Kind::NativeTools => {
+                let manifest = if site.trim() == "tools.github_read" { json!({ "kind": "CLI_READ", "driver": "github" }) }
+                    else { json!({ "kind": "API_READ", "endpointId": site.trim() }) };
+                self.post(&base, json!({ "name": username.trim(), "description": secret.trim(), "manifest": manifest }))?
+            },
+            Action::Unbind(c) if kind == Kind::NativeTools => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
             Action::Authorize => {
                 let (path, body) = if kind == Kind::Google {
                     (
@@ -309,11 +338,17 @@ impl Client {
                 }
                 r
             }
-            Action::Save { secret, .. } if matches!(kind, Kind::Research(_)) => self.call(
-                "PUT",
-                &format!("{base}/{}", kind.key()),
-                Some(json!({ "credential": secret.trim() })),
-            )?,
+            Action::Save { secret, username, .. } if matches!(kind, Kind::Research(_)) => {
+                if username.trim().is_empty() {
+                    self.call("PUT", &format!("{base}/{}", kind.key()), Some(json!({ "credential": secret.trim() })))?
+                } else {
+                    let saved: Value = self.call("PUT", "/api/shared-research-credentials", Some(json!({ "provider": kind.key(), "label": username.trim(), "credential": secret.trim() })))?;
+                    let id = text(&saved, "id");
+                    self.call("PUT", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&id)), Some(json!({})))?
+                }
+            },
+            Action::Bind(c) if matches!(kind, Kind::Research(_)) => self.call("PUT", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&c.id)), Some(json!({})))?,
+            Action::Unbind(c) if matches!(kind, Kind::Research(_)) => self.call("DELETE", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&c.id)), None)?,
             Action::Save { secret, .. } if kind == Kind::Stripe => {
                 self.post(&format!("{base}/stripe"), json!({ "key": secret }))?
             }
@@ -370,7 +405,7 @@ impl App {
             loaded: Load::Loading,
             site: TextEdit::new(""),
             username: TextEdit::new(""),
-            secret: TextEdit::new("").secure(),
+            secret: if kind == Kind::NativeTools { TextEdit::new("") } else { TextEdit::new("").secure() },
             busy: false,
             authorizing: false,
             error: None,

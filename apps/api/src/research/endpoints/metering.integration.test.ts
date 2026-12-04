@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { HttpApp } from "@effect/platform"
-import { Effect, Layer, Redacted } from "effect"
+import { Effect, Layer, Redacted, Schema } from "effect"
 import { PgClient } from "@effect/sql-pg"
 import { AdsProvider, adsConfigFromEnv } from "@openrecord/ads"
 import {
@@ -68,7 +68,7 @@ suite("research call metering (disposable PostgreSQL)", () => {
   const apple = { results: [{ trackId: 1, trackName: "Rival", userRatingCount: 10 }] }
   const transport: HttpTransport = { lookup: async () => ["93.184.216.34"], fetch: async (raw, init) => {
     const u = new URL(raw); seen.push({ url: u, init })
-    const body = u.hostname === "api.dataforseo.com" ? serp : apple
+    const body = u.hostname === "api.ramp.com" ? u.pathname.endsWith("/token") ? { access_token: `test-bearer-${seen.length}` } : { data: [{ id: "test-transaction" }] } : u.hostname === "api.dataforseo.com" ? serp : apple
     return { status: u.hostname === "api.dataforseo.com" ? upstream : 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)), peerIp: "93.184.216.34" } } }
   const ads = adsConfigFromEnv({ GA4_TOKEN_ENCRYPTION_KEYS: `k1:${Buffer.alloc(32, 5).toString("base64")}` })
   const layer = Layer.mergeAll(repos, Layer.succeed(ResearchHttp, transport), Layer.succeed(AdsProvider, ads))
@@ -97,6 +97,81 @@ suite("research call metering (disposable PostgreSQL)", () => {
     pool.query("INSERT INTO research_credit_entries(account_id, kind, amount_micro, note) VALUES ($1, 'TOPUP', $2, 'TEST')", [accountId, micro])
   const authOf = (i: number) => String((seen[i]!.init.headers as Record<string, string>)["authorization"])
   const basic = (s: string) => `Basic ${Buffer.from(s).toString("base64")}`
+
+  it("shares credentials only by explicit same-account grants and revokes access durably", async () => {
+    const f = await fixture(), foreign = await fixture()
+    const sibling = String((await pool.query("INSERT INTO businesses(account_id,name) VALUES($1,'TEST sibling') RETURNING id",[f.accountId])).rows[0].id)
+    const web = HttpApp.toWebHandlerLayer(makeRouter(),layer as never)
+    const call = (method: string,path: string,session: string | null,body?: unknown,origin?: string) => web.handler(new Request(`http://localhost${path}`,{ method, headers: { ...(session ? { cookie: `or_session=${session}` } : {}), ...(body ? { "content-type": "application/json" } : {}), ...(origin ? { origin } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }))
+    try {
+      expect((await call("GET","/api/shared-research-credentials",null)).status).toBe(401)
+      expect((await call("PUT","/api/shared-research-credentials",f.session,{ provider: "seo_data", label: "Agency SEO",credential: OWN },"https://evil.test")).status).toBe(403)
+      const saved = await call("PUT","/api/shared-research-credentials",f.session,{ provider: "seo_data",label: "Agency SEO",credential: OWN })
+      expect(saved.status).toBe(200)
+      const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.UUID }))(await saved.json())
+      const rawList = await (await call("GET","/api/shared-research-credentials",f.session)).json()
+      expect(JSON.stringify(rawList)).not.toContain(OWN)
+      const list = Schema.decodeUnknownSync(Schema.Struct({ credentials: Schema.Array(Schema.Struct({ id: Schema.UUID,provider: Schema.String,businesses: Schema.Array(Schema.UUID) })) }))(rawList)
+      expect(list.credentials[0]).toMatchObject({ id, provider: "seo_data",businesses: [] })
+      expect((await serpRun({ ...f.ctx,businessId: sibling },"ungranted key")).right.data.status).toBe("NOT_AVAILABLE")
+      expect((await call("PUT",`/api/businesses/${foreign.businessId}/research-credential-grants/${id}`,foreign.session,{})).status).toBe(404)
+      expect((await call("PUT",`/api/businesses/${sibling}/research-credential-grants/${id}`,f.session,{})).status).toBe(200)
+      expect((await serpRun({ ...f.ctx,businessId: sibling },"granted key")).right.data.status).toBe("OBSERVED")
+      expect(authOf(seen.length-1)).toBe(basic(OWN))
+      const connection = Schema.decodeUnknownSync(Schema.Struct({ providers: Schema.Array(Schema.Struct({ id: Schema.String,connected: Schema.Boolean,connectionScope: Schema.NullOr(Schema.String) })) }))(await (await call("GET",`/api/businesses/${sibling}/research-connections`,f.session)).json())
+      expect(connection.providers.find((p: { id: string }) => p.id === "seo_data")).toMatchObject({ connected: true,connectionScope: "shared" })
+      expect((await call("DELETE",`/api/shared-research-credentials/${id}`,foreign.session)).status).toBe(404)
+      expect((await call("DELETE",`/api/shared-research-credentials/${id}`,f.session)).status).toBe(200)
+      expect((await serpRun({ ...f.ctx,businessId: sibling },"revoked key")).right.data.status).toBe("NOT_AVAILABLE")
+      expect((await pool.query("SELECT credential_ciphertext FROM shared_research_credentials WHERE id=$1",[id])).rows[0].credential_ciphertext).toBeNull()
+      expect((await pool.query("SELECT count(*) FROM research_credential_grants WHERE credential_id=$1",[id])).rows[0].count).toBe("0")
+    } finally { await web.dispose() }
+  })
+
+  it("registers scoped native reads and advisory workflows, refuses stale revisions and write-shaped manifests", async () => {
+    const f = await fixture(), other = await fixture()
+    const web = HttpApp.toWebHandlerLayer(makeRouter(),layer as never)
+    const call = (path: string,body: unknown) => web.handler(new Request(`http://localhost${path}`,{ method: "POST",headers: { cookie: `or_session=${f.session}`,"content-type":"application/json" },body: JSON.stringify(body) }))
+    try {
+      const manifest = { name: "App lookup", description: "Read a public app store record", manifest: { kind: "API_READ", endpointId: "apps.apple.search" } }
+      const response = await call(`/api/businesses/${f.businessId}/registered-tools`,manifest)
+      expect(response.status).toBe(201)
+      const Registered = Schema.Struct({ id: Schema.UUID,revision: Schema.Int })
+      const saved = Schema.decodeUnknownSync(Registered)(await response.json())
+      const list = await tool(f.ctx,"list_registered_tools",{})
+      expect(list.right.data.tools[0]).toMatchObject({ id: saved.id,revision: 1 })
+      const args = { toolId: saved.id, revision: 1, question: "What app listings match this business?",arguments: { term: "Rival" } }
+      expect((await tool(f.ctx,"call_registered_tool",args)).right.data.status).toBe("OBSERVED")
+      expect((await tool(other.ctx,"call_registered_tool",args))._tag).toBe("Left")
+      const repeated = Schema.decodeUnknownSync(Registered)(await (await call(`/api/businesses/${f.businessId}/registered-tools`,manifest)).json())
+      expect(repeated.revision).toBe(1)
+      expect((await call(`/api/businesses/${f.businessId}/registered-tools`,{ ...manifest,description: "Read listings with a revised operator instruction" })).status).toBe(201)
+      expect((await tool(f.ctx,"call_registered_tool",args)).right.data.status).toBe("STALE_TOOL")
+      expect((await call(`/api/businesses/${f.businessId}/registered-tools`,{ ...manifest,manifest: { kind: "SHELL",command: "curl evil.test" } })).status).toBe(422)
+      expect((await call(`/api/businesses/${f.businessId}/registered-tools`,{ ...manifest,manifest: { kind: "API_READ",endpointId: "geo.update_target" } })).status).toBe(422)
+      const workflow = Schema.decodeUnknownSync(Registered)(await (await call(`/api/businesses/${f.businessId}/registered-tools`,{ name: "Our app research",description: "Read app listings before writing a comparison",manifest: { kind: "WORKFLOW",instructions: "Read the app listing and state what is unknown.",endpoints: ["apps.apple.search"] } })).json())
+      const result = await tool(f.ctx,"call_registered_tool",{ toolId: workflow.id,revision: workflow.revision,question: "Read the registered research workflow" })
+      expect(result.right.data.note).toMatch(/grants no credentials/)
+      expect((await tool(f.ctx,"read_native_workflow",{ workflow: "growth-teardown" })).right.data.steps.length).toBeGreaterThan(3)
+      expect((await tool(f.ctx,"plan_gtm_research",{ objective: "Find relevant companies and confirm who makes the buying decision" })).right.data.steps).toHaveLength(8)
+    } finally { await web.dispose() }
+  })
+
+  it("refreshes cached access tokens when a shared key is rotated by another process", async () => {
+    const f = await fixture(), id = randomUUID()
+    const encrypt = (secret: string) => ads.cipher!.encrypt(secret,`shared-research:${f.accountId}:${id}`)
+    await pool.query("INSERT INTO shared_research_credentials(id,account_id,provider,label,credential_ciphertext,credential_hint,status,created_by_user_id) VALUES($1,$2,'ramp','TEST shared Ramp',$3,'test','ACTIVE',$4)",[id,f.accountId,encrypt("test_client_123:test_secret_1234567890"),f.userId])
+    await pool.query("INSERT INTO research_credential_grants(account_id,business_id,provider,credential_id,granted_by_user_id) VALUES($1,$2,'ramp',$3,$4)",[f.accountId,f.businessId,id,f.userId])
+    const run = (from: string) => tool(f.ctx,"run_research",{ capability: "finance.ramp.transactions",question: "Read the connected business card transactions",input: { from,to: "2026-11-30" } })
+    const before = seen.length
+    expect((await run("2026-11-01")).right.data.status).toBe("OBSERVED")
+    const first = authOf(seen.length-1)
+    // No local cache invalidation: model an API rotation while this worker stays alive.
+    await pool.query("UPDATE shared_research_credentials SET credential_ciphertext=$1 WHERE id=$2",[encrypt("test_client_456:test_secret_0987654321"),id])
+    expect((await run("2026-11-02")).right.data.status).toBe("OBSERVED")
+    expect(authOf(seen.length-1)).not.toBe(first)
+    expect(seen.slice(before).filter(r => r.url.pathname.endsWith("/token"))).toHaveLength(2)
+  })
 
   it("serves a priced endpoint on the platform account only with credit, charges it, and refunds a failed call", async () => {
     process.env["OPENRECORD_SEO_DATA_CREDENTIAL"] = PLATFORM

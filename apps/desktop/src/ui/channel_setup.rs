@@ -23,9 +23,15 @@ pub fn view(s: &App, t: &Theme) -> El {
         .child(
             label(
                 match p.kind {
+                    Kind::NativeTools => "Registered tools",
                     Kind::WordPress => "WordPress",
                     Kind::Webflow => "Webflow",
                     Kind::Research(id) => match id {
+                        "github" => "GitHub research",
+                        "apollo" => "Apollo",
+                        "hunter" => "Hunter",
+                        "harvest" => "HarvestAPI",
+                        "aiark" => "AI Ark",
                         "resend" => "Resend email",
                         "serper" => "Serper",
                         "scrapecreators" => "ScrapeCreators",
@@ -90,6 +96,27 @@ pub fn view(s: &App, t: &Theme) -> El {
     if let Some(w) = &detail.warning {
         body = body.child(label(w.clone(), type_::XS, t.partial).wrap());
     }
+    if p.kind == Kind::NativeTools {
+        let k = super::kit(t);
+        body = body.child(label("Give a reviewed research capability a name for this business. This grants no provider credentials or write permissions. Ask the agent for the capability ID if you are unsure.", type_::XS, t.muted_foreground).wrap())
+            .child(label("Tool name", type_::XS_MEDIUM, t.foreground))
+            .child(TextInput::new(&p.username).label("Tool name").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().username).build(&k).w_full())
+            .child(label("Capability ID", type_::XS_MEDIUM, t.foreground))
+            .child(TextInput::new(&p.site).label("Capability ID").placeholder("For example: gtm.accounts or tools.github_read").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
+            .child(label("When the agent should use it", type_::XS_MEDIUM, t.foreground))
+            .child(TextInput::new(&p.secret).label("Tool description").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full())
+            .child(label("Saving a changed tool under the same name advances its revision. Old revisions stop working; the agent must inspect the new one.", type_::XS, t.muted_foreground).wrap())
+            .child(row().child(button(t, "register-native-tool", "Save tool", Variant::Primary)
+                .disabled(p.username.text.trim().len() < 2 || p.site.text.trim().is_empty() || p.secret.text.trim().len() < 5)
+                .on_press(|s: &mut App| s.save_channel())));
+        for (i, tool) in detail.choices.iter().enumerate() {
+            let selected = tool.clone();
+            body = body.child(row().w_full().gap(8.0).center_y()
+                .child(label(tool.title.clone(), type_::XS, t.foreground).grow(1.0).min_w(0.0).wrap())
+                .child(button(t, &format!("revoke-native-tool-{i}"), "Revoke", Variant::Outline).on_press(move |s: &mut App| s.channel_action(Action::Unbind(selected.clone())))));
+        }
+        return body;
+    }
     if p.kind.keyed() {
         if detail.connected {
             body = body.child(label("Connected. Replacing the credentials changes the account used by this business.", type_::XS, t.muted_foreground).wrap());
@@ -107,8 +134,23 @@ pub fn view(s: &App, t: &Theme) -> El {
                 .child(TextInput::new(&p.site).label("Webflow site ID").placeholder("Leave empty for a site API token").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full());
         } else if matches!(p.kind, Kind::Research(_)) {
             body = body.child(label(if p.kind == Kind::Research("resend") { "Connect a Resend API key for your verified sending domain. Prospects sends only exact approved emails to contacts with recorded opt-in. Provider fees apply." } else { "Create an API key in this provider's dashboard and paste it here. OpenRecord sends research requests directly to the provider. Its credits, subscription and spending limits apply." }, type_::XS, t.muted_foreground).wrap());
+            body = body.child(label("Shared connection name (optional)", type_::XS_MEDIUM, t.foreground))
+                .child(TextInput::new(&p.username).label("Shared connection name").placeholder("Blank keeps this key private to this business").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().username).build(&k).w_full())
+                .child(label("A named key is saved for your account and granted to this business. Other businesses need an explicit grant. Replacing a named key affects every business already granted it.", type_::XS, t.muted_foreground).wrap());
+            for (i, choice) in detail.choices.iter().enumerate() {
+                let c = choice.clone();
+                body = body.child(row().w_full().gap(8.0).center_y()
+                    .child(label(format!("Shared: {}", c.title), type_::XS, t.foreground).grow(1.0).min_w(0.0).wrap())
+                    .child(button(t, &format!("research-shared-{i}"), if c.bound { "Stop using" } else { "Use shared key" }, Variant::Outline)
+                        .on_press(move |s: &mut App| s.channel_action(if c.bound { Action::Unbind(c.clone()) } else { Action::Bind(c.clone()) }))));
+            }
             if let Kind::Research(id) = p.kind {
                 let url = match id {
+                    "github" => "https://github.com/settings/personal-access-tokens/new",
+                    "apollo" => "https://app.apollo.io/#/settings/integrations/api",
+                    "hunter" => "https://hunter.io/api-keys",
+                    "harvest" => "https://harvestapi.io",
+                    "aiark" => "https://app.ai-ark.com",
                     "resend" => "https://resend.com/api-keys",
                     "serper" => "https://serper.dev/api-keys",
                     "scrapecreators" => "https://scrapecreators.com",

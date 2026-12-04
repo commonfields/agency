@@ -292,8 +292,10 @@ pub fn view(s: &App, t: &Theme) -> El {
             }
             list = list.child(channel_row(t, &business, r));
         }
-        let action = (title == "Research sources").then(|| button(t, "local-business-research", "Research local businesses", Variant::Outline)
-            .on_press(|s: &mut App| s.ask_agent("Use local_business.plan to help me find and research local businesses. First establish the category, location and my goal. Show the research scope, direct provider connections and billing before running paid lookups. Save the cited findings as an artifact.")));
+        let action = (title == "Research sources").then(|| row().gap(8.0)
+            .child(button(t, "local-business-research", "Research local businesses", Variant::Outline)
+                .on_press(|s: &mut App| s.ask_agent("Use local_business.plan to help me find and research local businesses. First establish the category, location and my goal. Show the research scope, direct provider connections and billing before running paid lookups. Save the cited findings as an artifact.")))
+            .child(button(t, "native-tool-settings", "Registered tools", Variant::Outline).on_press(|s: &mut App| s.open_channel("native_tools"))));
         c = c.child(kit::panel(
             t,
             &format!("channel-group-{title}"),
