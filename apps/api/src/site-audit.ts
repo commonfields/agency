@@ -78,7 +78,7 @@ const FROM_INSPECTOR: Partial<Record<FindingKind, { area: AuditArea; title: stri
 interface Page { readonly url: string; readonly doc: WebDocument; readonly read: ReadablePage | null; readonly findings: ReadonlyArray<DerivedFinding> }
 type Hit = { readonly url: string }
 
-const normal = (raw: string): string | null => {
+export const normal = (raw: string): string | null => {
   try { const u = new URL(raw); if (u.protocol !== "http:" && u.protocol !== "https:") return null; u.hash = ""; return u.toString() } catch { return null }
 }
 const cut = (s: string, n: number) => s.length > n ? `${s.slice(0, n - 1)}…` : s
@@ -94,7 +94,7 @@ const pool = async <T, R>(items: ReadonlyArray<T>, limit: number, deadline: numb
 }
 
 /** Sitemaps: robots.txt entries on this origin, else /sitemap.xml; one level of index. */
-const readSitemaps = async (web: WebAccessService, origin: string, declared: ReadonlyArray<string>, deadline: number, max = 500) => {
+export const readSitemaps = async (web: WebAccessService, origin: string, declared: ReadonlyArray<string>, deadline: number, max = 500) => {
   const sitemapUrls = [...new Set([...declared.filter(s => normal(s)?.startsWith(origin)), `${origin}/sitemap.xml`])].slice(0, 3)
   const listed = new Set<string>()
   let found = false, invalid = false

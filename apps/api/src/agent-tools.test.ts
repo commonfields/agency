@@ -18,6 +18,7 @@ describe("agent tool harness", () => {
       "assess_web_page",
       "audit_website",
       "compare_acquisition_batches",
+      "crawl_website",
       "discover_buyer_questions",
       "map_website",
       "measure_web_performance",
