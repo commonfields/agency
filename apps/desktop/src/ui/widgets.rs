@@ -260,9 +260,10 @@ pub fn alert(t: &Theme, key: &str, title: Option<&str>, body: El) -> El {
         .child(body)
 }
 
-/// A raised surface: the card colour held by a white rim inside a hairline.
-pub fn card(t: &Theme) -> El {
-    shadows(col().w_full().radius(12.0).fill(t.card), &t.card_shadow)
+/// A section on the page canvas. Pages draw on one inset sheet, as Home
+/// does, so a section has no surface of its own.
+pub fn card(_t: &Theme) -> El {
+    col().w_full()
 }
 
 /// A page's title and the sentence under it.

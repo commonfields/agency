@@ -41,7 +41,7 @@ pub mod widgets;
 
 pub(crate) use shell::web_url;
 
-use rune::{Cursor, Cx, El, ScrollSpec, SpringPair, Transition, col, el, row};
+use rune::{Cursor, Cx, El, SpringPair, Transition, col, el, row};
 use rune_kit::{Kit, PaletteSeed};
 
 use crate::state::{App, Screen, View};
@@ -317,16 +317,10 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
             col().key("page-ai").w_full().grow(1.0).min_h(0.0).child(ai_search::shell(s, t)),
             None,
         ),
+        // The other pages draw on Home's canvas: one inset sheet, the page scrolling inside it.
         View::Workspace => {
-            let page = col()
-                .key(format!("page-scroll-{}", s.channel_setup.as_ref().map(|p| p.generation).unwrap_or(0)))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                // Full width inside the content inset, as the web's workspace pages are.
-                .child(col().w_full().px(40.0).pt(32.0).pb(40.0).child(pages::view(s, t)))
-                .scroll(ScrollSpec { stick_bottom: false });
-            (page, None)
+            let key = format!("page-scroll-{}", s.channel_setup.as_ref().map(|p| p.generation).unwrap_or(0));
+            (kit::canvas(t, &key, col().w_full().px(28.0).pt(28.0).pb(40.0).child(pages::view(s, t))), None)
         }
     };
     // The right panel's button sits at the header's right end while it is folded;
