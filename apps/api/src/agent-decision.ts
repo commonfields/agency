@@ -131,6 +131,8 @@ export interface TurnDecision {
   readonly prefetch: ReadonlyArray<Prefetch>
   /** Declared whole from the first step, so using them never costs a tool_details step. */
   readonly expand: ReadonlyArray<string>
+  /** The matched intents' own tools and the router's matches, without the core and light reads. */
+  readonly intentTools?: ReadonlyArray<string>
 }
 
 const route = makeRouter(CAPABILITY_MANIFESTS)
@@ -146,6 +148,13 @@ const ownWords = (message: string) => message.split("\n\n[App context, not writt
 
 /** A read with no inputs: its card is a line, so it is always declared. */
 const lightRead = (t: ToolDeclaration) => toolEffect(t.name) === "read" && !((t.parametersJsonSchema as { required?: ReadonlyArray<string> } | null)?.required?.length)
+export const lightReadNames = (declarations: ReadonlyArray<ToolDeclaration>) => declarations.filter(lightRead).map(d => d.name)
+
+/** Declared on every turn the learned decision makes: orientation, research, memory and asking the person. Everything else comes from what similar turns used. */
+export const LEARNED_CORE = [
+  "read_business_truth", "read_growth_goal", "find_research_capabilities", "run_research", "read_research_evidence",
+  "search_web", "read_web_page", "remember", "recall_memory", "leave_blank", "update_plan", "search_insider_knowledge",
+] as const
 
 /**
  * Decides a business turn. `declarations` is every tool the turn may use; the
@@ -181,7 +190,7 @@ export const decideTurn = (message: string, declarations: ReadonlyArray<ToolDecl
   const wanted = new Set<string>([...CORE_TOOLS, ...declarations.filter(lightRead).map(d => d.name), ...intents.flatMap(i => RULES[i].tools), ...routed, ...prefetch.map(p => p.name)])
   // Registry order, so a routed turn reads like a full one.
   const expand = intents.flatMap(i => RULES[i].expand ?? []).filter(n => has.has(n))
-  return { version: DECISION_VERSION, intents, tools: available.filter(n => wanted.has(n)), prefetch, expand }
+  return { version: DECISION_VERSION, intents, tools: available.filter(n => wanted.has(n)), prefetch, expand, intentTools: [...new Set([...intents.flatMap(i => RULES[i].tools), ...routed])].filter(n => has.has(n)) }
 }
 
 /**
