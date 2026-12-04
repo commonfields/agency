@@ -84,6 +84,10 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   about: /\b(linkedin|distribut\w*|social posts?|post (it|this|the campaign)|share (it|the campaign))\b/i,
   guidance: DISTRIBUTION_GUIDANCE,
 }, {
+  tools: new Set(["crawl_website"]),
+  about: /\b(crawl\w*|websites?|sites?|web ?pages?|every page|all (the )?pages|sitemaps?|competitors?|faqs?|pric(es|ing)|products?|contacts?|socials?)\b/i,
+  guidance: "",
+}, {
   tools: new Set(["list_connected_tools", "call_connected_tool"]),
   about: /\b(connected (tools?|servers?|apps?)|mcp|tool servers?)\b/i,
   guidance: "",

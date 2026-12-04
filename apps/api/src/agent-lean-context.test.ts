@@ -30,6 +30,12 @@ describe("what a general business turn costs before any conversation", () => {
     expect(modelRequestBytes({ contents: [], tools, system })).toBeLessThanOrEqual(EXECUTION_LIMITS.requestBytes / 2)
   })
 
+  it("offers the crawler only on turns about websites, competitors or what pages say", () => {
+    const names = (m: string) => turnPlan(null, m).tools.map(t => t.name)
+    expect(names("Crawl our competitor's website and list their prices")).toContain("crawl_website")
+    expect(names("What should we focus on this week?")).not.toContain("crawl_website")
+  })
+
   it("keeps small input schemas on the card and defers only large ones", () => {
     const cards = declareTools(agentDeclarations, new Set())
     const lazy = agentDeclarations.filter(hasLazySchema).map(t => t.name)
