@@ -177,7 +177,7 @@ pub fn agent_connect(s: &mut App) {
     s.decisions.extend([
         json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr1", "channel": "google", "name": "Google Analytics and Search Console", "purpose": "To pull last month's visitors and the searches that brought them", "key": null } }),
         json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr2", "channel": "revenue", "name": "Stripe", "purpose": "To pull last month's revenue and paying customers", "key": null } }),
-        json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr3", "channel": "apollo", "name": "Apollo", "purpose": "To find decision makers at the accounts showing buying signals", "key": { "how": "Create an API key", "url": "https://app.apollo.io/#/settings/integrations/api", "example": "Your Apollo API key" } } }),
+        json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr3", "channel": "apollo", "name": "Apollo", "purpose": "To find decision makers at the accounts showing buying signals", "key": { "how": "Create an API key", "url": "https://developer.apollo.io/keys", "example": "Your Apollo API key" } } }),
     ].iter().filter_map(crate::decisions::parse));
     s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Our metrics".into()), revision: 3, session: None, messages: vec![
         serde_json::from_value(json!({ "role": "user", "text": "What's our metrics?" })).unwrap(),

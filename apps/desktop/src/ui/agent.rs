@@ -3143,60 +3143,51 @@ fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, ch
     let connect = button(t, &format!("connect-{i}-{key}-go"), if signing_in { "Waiting for sign-in…" } else if busy { "Connecting…" } else { "Connect" }, Variant::Primary);
     let go = open.clone();
     let connect = if busy { connect.opacity(0.5) } else { connect.on_press(move |s: &mut App| s.connect_from_card(&go.0, &go.1)) };
-    let text = col()
-        .grow(1.0)
-        .min_w(160.0)
-        .gap(2.0)
-        .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap())
-        .children((!d.summary.is_empty()).then(|| label(d.summary.clone(), type_::SM_13, t.muted_foreground).wrap().max_lines(2)));
-    // A sign-in is one row, like a notification; a key adds its field beside Connect.
-    let mut head = row().w_full().gap(14.0).center_y().flex_wrap().child(logo).child(text).child(later);
-    if !keyed {
-        head = head.child(connect);
-        let mut c = col()
-            .key(format!("connect-{i}-{key}"))
-            .w_full()
-            .padding(14.0)
-            .gap(10.0)
-            .radius(12.0)
-            .border(1.0, t.border)
-            .fill(t.card)
-            .role("group")
-            .label("Connection needed")
-            .transition(chip_in_t())
-            .child(head);
-        if let Some((k, e)) = &s.connect_error {
-            if k == &key {
-                c = c.child(label(e.clone(), type_::SM_13, t.wrong).wrap().live_region(LiveRegion::Polite));
-            }
-        }
-        return shadows(c, &t.card_shadow);
-    }
+    let head = row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .child(logo)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap())
+                .children((!d.summary.is_empty()).then(|| label(d.summary.clone(), type_::SM_13, t.muted_foreground).wrap().max_lines(2))),
+        );
     // What the card asks for, and where to get it.
     let help = match &d.act {
         crate::decisions::Act::Connect { help: Some((url, example)), .. } => Some((url.clone(), example.clone())),
         _ => None,
     };
     let fields: Vec<(usize, String)> = match kind {
+        _ if !keyed => Vec::new(),
         Some(Kind::WordPress) => vec![(1, "Site address, https://…".into()), (2, "WordPress username".into()), (0, "Application password".into())],
         Some(Kind::Stripe) => vec![(0, "Restricted key, rk_live_…".into())],
         Some(Kind::Webflow) => vec![(0, "Site API token".into())],
         _ => vec![(0, help.as_ref().map(|(_, e)| e.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "API key".into()))],
     };
-    let get_key = match kind {
-        Some(Kind::Stripe) => Some("https://dashboard.stripe.com/apikeys".to_string()),
-        Some(Kind::Webflow) => Some("https://webflow.com/dashboard".to_string()),
-        Some(Kind::WordPress) => None,
-        _ => help.map(|(u, _)| u).filter(|u| !u.is_empty()),
-    };
     let blank = [rune::TextEdit::new("").secure(), rune::TextEdit::new(""), rune::TextEdit::new("")];
     let edits = s.connect_fields.get(&key).unwrap_or(&blank);
-    let count = fields.len();
+    // Each service's own key page; WordPress's lives on the person's own site.
+    let get_key: Option<(&str, String)> = match kind {
+        Some(Kind::Stripe) => Some(("Get a key", "https://dashboard.stripe.com/apikeys".into())),
+        Some(Kind::Webflow) => Some(("Where to find it", "https://developers.webflow.com/data/reference/site-token".into())),
+        Some(Kind::WordPress) => {
+            let site = edits[1].text.trim().trim_end_matches('/').to_string();
+            let site = if site.is_empty() || site.starts_with("http") { site } else { format!("https://{site}") };
+            Some(("Get a password", if site.is_empty() { "https://wordpress.org/documentation/article/application-passwords/".into() } else { format!("{site}/wp-admin/profile.php#application-passwords-section") }))
+        }
+        _ if keyed => help.map(|(u, _)| ("Get a key", u)).filter(|(_, u)| !u.is_empty()),
+        _ => None,
+    };
     let mut c = col()
         .key(format!("connect-{i}-{key}"))
         .w_full()
+        .max_w(560.0)
         .padding(14.0)
-        .gap(10.0)
+        .gap(12.0)
         .radius(12.0)
         .border(1.0, t.border)
         .fill(t.card)
@@ -3204,8 +3195,7 @@ fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, ch
         .label("Connection needed")
         .transition(chip_in_t())
         .child(head);
-    let mut connect = Some(connect);
-    for (n, (slot, placeholder)) in fields.into_iter().enumerate() {
+    for (slot, placeholder) in fields {
         let (k, submit) = (key.clone(), open.clone());
         let input = text_input(&edits[slot], type_::SM)
             .key(format!("connect-field-{i}-{slot}-{key}"))
@@ -3215,23 +3205,26 @@ fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, ch
             .color(t.foreground)
             .on_edit(move |s: &mut App| &mut s.card_fields(&k)[slot])
             .on_submit(move |s: &mut App, _| s.connect_from_card(&submit.0, &submit.1));
-        let field = shadows(row().grow(1.0).h(36.0).px(12.0).radius(8.0).center_y().fill(t.control).child(input), &t.control_shadow);
-        let line = row().w_full().gap(8.0).center_y().child(field);
-        // Connect sits beside the last field.
-        c = c.child(if n + 1 == count { line.children(connect.take()) } else { line });
+        c = c.child(shadows(row().w_full().h(36.0).px(12.0).radius(8.0).center_y().fill(t.control).child(input), &t.control_shadow));
+    }
+    if keyed {
+        c = c.child(label("Saved privately to Channels. It never appears in the chat.", type_::XS, t.muted_foreground.alpha(0.8)).wrap());
     }
     if let Some((k, e)) = &s.connect_error {
         if k == &key {
             c = c.child(label(e.clone(), type_::SM_13, t.wrong).wrap().live_region(LiveRegion::Polite));
         }
     }
-    let mut foot = row().w_full().gap(6.0).center_y().child(label("Saved privately to Channels, never shown in the chat.", type_::XS, t.muted_foreground.alpha(0.8)).wrap().grow(1.0));
-    if let Some(url) = get_key {
-        foot = foot.child(button(t, &format!("connect-help-{i}-{key}"), "Get a key", Variant::Ghost).on_press_tx(move |_s: &mut App, tx| {
+    // One action row on every card: the key's page on the left, the answer on the right.
+    let mut bar = row().w_full().gap(8.0).center_y();
+    bar = match get_key {
+        Some((text, url)) => bar.child(button(t, &format!("connect-help-{i}-{key}"), text, Variant::Ghost).on_press_tx(move |_s: &mut App, tx| {
             let _ = tx.open_url(&url);
-        }));
-    }
-    shadows(c.child(foot), &t.card_shadow)
+        })),
+        None => bar,
+    };
+    c = c.child(bar.child(el().grow(1.0)).child(later).child(connect));
+    shadows(c, &t.card_shadow)
 }
 
 fn chip_in_t() -> Transition {
