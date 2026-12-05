@@ -66,8 +66,8 @@ pub fn shell(s: &App, t: &Theme) -> El {
         Page::AiDiscovery => scroll("ai-discovery-scroll", discovery(s, t)),
         _ => scroll("ai-visibility-scroll", view(s, t)),
     };
-    // On Home's canvas, as Analytics is: one inset sheet under the tabs.
-    let sheet = col().key("ai-sheet").w_full().grow(1.0).min_h(0.0).mb(12.0).radius(16.0).fill(kit::paper(t)).clip_rounded(16.0).child(inner);
+    // Straight on the content panel under the tabs, as Analytics is: no sheet behind it.
+    let sheet = col().key("ai-sheet").w_full().grow(1.0).min_h(0.0).child(inner);
     col().key("ai-shell").w_full().h_full().min_h(0.0).px(20.0).child(tabs(s, t)).child(sheet)
 }
 

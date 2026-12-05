@@ -43,8 +43,8 @@ pub fn view(s: &App, t: &Theme, in_side: bool) -> El {
         .min_h(0.0)
         .child(col().w_full().pt(20.0).px(28.0).pb(28.0).child(inner))
         .scroll(rune::ScrollSpec { stick_bottom: false });
-    // On Home's canvas: one inset sheet under the section chips, the sections straight on it.
-    let sheet = col().key("analytics-sheet").w_full().grow(1.0).min_h(0.0).mb(12.0).radius(16.0).fill(crate::ui::kit::paper(t)).clip_rounded(16.0).child(content);
+    // Straight on the content panel under the section chips: no sheet behind it.
+    let sheet = col().key("analytics-sheet").w_full().grow(1.0).min_h(0.0).child(content);
     let slot = in_side as usize;
     col()
         .key("overview-shell")
