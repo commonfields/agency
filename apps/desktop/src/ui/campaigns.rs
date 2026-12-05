@@ -123,7 +123,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         .flat_map(|c| c.tasks.iter())
         .filter(|x| x.status != "DONE" && x.status != "BLOCKED" && !x.due.is_empty() && x.due.as_str() < today.as_str())
         .count();
-    let strip = kit::responsive_cols(s, vec![
+    let strip = kit::tiles(vec![
         kit::tile(t, "cp-live", "Active", count("ACTIVE").to_string(), None, Some(format!("{} in review, {} {}", count("REVIEW"), count("DRAFT"), if count("DRAFT") == 1 { "draft" } else { "drafts" }))),
         kit::tile(t, "cp-deliverables", "Deliverables done", if total > 0 { format!("{:.0}%", done as f64 / total as f64 * 100.0) } else { "—".into() }, None, Some(format!("{done} of {total} across open campaigns"))),
         kit::tile(t, "cp-reviews", "Reviews due", due.to_string(), None, Some(if due > 0 { "Results and a decision to record".into() } else { "Nothing waiting on a review".into() })),

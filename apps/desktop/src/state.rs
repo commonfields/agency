@@ -3493,6 +3493,31 @@ impl App {
     }
 
     /// Sends the message of a failed turn again.
+    /// When a turn failed because of its model (it did not answer, limited
+    /// requests, took too long, sent something unreadable, ran out of credit or
+    /// of room), a ready model to try it on instead: another provider's first,
+    /// else another model of the same one.
+    pub fn retry_model(&self) -> Option<&crate::chat::ModelOption> {
+        let Turn::Failed { error, message } = &self.turn else { return None };
+        if message.is_empty() {
+            return None;
+        }
+        let model_fault = ["UNAVAILABLE", "RATE_LIMITED", "TIMEOUT", "MALFORMED", "PAYMENT_REQUIRED", "CONTEXT_LIMIT"].iter()
+            .any(|r| crate::api::turn_failure(r) == Some(error.as_str()));
+        if !model_fault {
+            return None;
+        }
+        let list = self.catalog.ready()?;
+        let now = self.chosen_model()?;
+        list.iter().find(|o| o.value != now.value && o.brand != now.brand).or_else(|| list.iter().find(|o| o.value != now.value))
+    }
+
+    /// Sends the failed message again on another model, which stays picked for the chat.
+    pub fn retry_with(&mut self, value: String, tx: &mut Tx) {
+        self.choose_agent_model(value);
+        self.retry(tx);
+    }
+
     pub fn retry(&mut self, tx: &mut Tx) {
         if let Turn::Failed { message, .. } = &self.turn {
             let m = message.clone();
@@ -4627,6 +4652,17 @@ mod model_fallback_tests {
         assert_eq!(s.chosen_model().map(|m| m.value.as_str()), Some("cl:default"));
         assert_eq!(s.model_stand_in().map(|m| m.value.as_str()), Some("cl:default"));
         assert_eq!(s.agent_model.as_deref(), Some("cx:gpt-6.1-terra"), "the pick is kept for when it returns");
+    }
+
+    #[test]
+    fn a_turn_the_model_failed_offers_another_model_and_others_do_not() {
+        let mut s = with("cx:gpt-6.1-terra", serde_json::json!({ "instances": [instance("cx", "codex", "ready", &["gpt-6.1-terra"]), instance("cl", "claude", "ready", &["default", "opus"])] }));
+        s.turn = Turn::Failed { message: "Draft the FAQ".into(), error: crate::api::turn_failure("RATE_LIMITED").unwrap().into() };
+        assert_eq!(s.retry_model().map(|m| m.value.as_str()), Some("cl:default"), "another provider first");
+        s.turn = Turn::Failed { message: "Draft the FAQ".into(), error: crate::api::turn_failure("TOOL_LIMIT").unwrap().into() };
+        assert!(s.retry_model().is_none(), "running out of steps is not the model's fault");
+        s.turn = Turn::Failed { message: String::new(), error: crate::api::turn_failure("RATE_LIMITED").unwrap().into() };
+        assert!(s.retry_model().is_none(), "nothing to send again");
     }
 
     #[test]

@@ -89,15 +89,17 @@ fn job(t: &Theme, key: &str, title: &str, can: &str, cannot: &str, rows: &[Row])
     } else {
         None
     };
-    shadows(
+    // A figure on the canvas, as Home's strip: no card, a hairline on its left.
+    (
         col()
             .key(format!("channel-job-{key}"))
-            .w_full()
+            .w(0.0)
+            .grow(1.0)
+            .min_w(200.0)
             .px(18.0)
-            .py(16.0)
+            .py(14.0)
             .gap(8.0)
-            .radius(12.0)
-            .fill(t.card)
+            .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
             .child(
                 row()
                     .w_full()
@@ -120,8 +122,7 @@ fn job(t: &Theme, key: &str, title: &str, can: &str, cannot: &str, rows: &[Row])
                     .wrap()
                     .max_lines(3),
             )
-            .children(more.map(|m| label(m, type_::XS, t.muted_foreground).wrap().max_lines(2))),
-        &t.card_shadow,
+            .children(more.map(|m| label(m, type_::XS, t.muted_foreground).wrap().max_lines(2)))
     )
 }
 
@@ -169,7 +170,7 @@ pub fn view(s: &App, t: &Theme) -> El {
     };
 
     // 1. What the agent can do right now.
-    let jobs = kit::cols(vec![
+    let jobs = kit::tiles(vec![
         job(
             t,
             "measure",
@@ -358,12 +359,9 @@ pub fn view(s: &App, t: &Theme) -> El {
             row()
                 .key("channel-off")
                 .w_full()
-                .px(18.0)
                 .py(14.0)
                 .gap(14.0)
-                .radius(12.0)
                 .center_y()
-                .border(1.0, t.border)
                 .child(marks)
                 .child(
                     col()
