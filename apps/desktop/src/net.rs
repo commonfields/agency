@@ -117,7 +117,7 @@ pub enum Reply {
     Shares { conversation: String, created: Option<ApiResult<String>>, list: ApiResult<Vec<crate::api::Share>> },
     /// An artifact's preview could not be opened; what to tell the person.
     ChannelDetail { generation: u64, result: ApiResult<crate::channel_setup::Detail> },
-    ChannelAction { generation: u64, result: ApiResult<Option<String>> },
+    ChannelAction { generation: u64, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
     /// A business's follow-up policy (read, or as a change left it).

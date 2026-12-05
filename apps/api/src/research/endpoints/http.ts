@@ -65,7 +65,7 @@ export const prepare = (provider: Provider, req: Request, creds: Credentials, en
   return { url: url.toString(), method: req.method, headers, ...(body !== undefined ? { body } : {}) }
 }
 
-export async function send(provider: Provider, prepared: { url: string; method: "GET" | "POST"; headers: Record<string, string>; body?: string },
+export async function send(provider: Provider, prepared: { url: string; method: Request["method"]; headers: Record<string, string>; body?: string },
   transport: HttpTransport = defaultTransport(25_000)): Promise<CallResult> {
   if (!hostAllowed(provider, prepared.url)) return fail("NOT_ALLOWED")
   const u = new URL(prepared.url)
@@ -90,6 +90,7 @@ export async function send(provider: Provider, prepared: { url: string; method: 
   if (res.status === 400 || res.status === 422) return fail("INVALID_REQUEST")
   if (res.status < 200 || res.status >= 300) return fail("UNAVAILABLE")
   if (read.truncated) return fail("MALFORMED")
+  if (res.status === 204 || res.status === 205) return { ok: true, json: null }
   try { return { ok: true, json: JSON.parse(Buffer.from(read.bytes).toString("utf8")) } } catch { return fail("MALFORMED") }
 }
 

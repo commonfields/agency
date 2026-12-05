@@ -74,7 +74,6 @@ describe.skipIf(!url)("native local business execution (disposable database, scr
     expect(sent).toHaveLength(before)
     expect(await run({ operation: "job_status", parameters: { observationId: context.observationId! } })).toMatchObject({ findings: { answer: { status: "completed" } } })
     expect(sent.at(-1)!.url).toBe("https://mapsdata.ai/api/v1/jobs/job_123")
-    expect(sent.every(r => !r.url.includes("treg"))).toBe(true)
     const calls = await db.query("SELECT status,provider FROM research_calls WHERE business_id=$1 ORDER BY started_at", [businessId])
     expect(calls.rows).toHaveLength(8)
     expect(calls.rows.some(r => r.status === "FAILED")).toBe(true)

@@ -19,6 +19,7 @@ import type { FetchInit, HttpTransport } from "@openrecord/representation"
 import pg from "pg"
 import { dispatchToolSpec } from "../../agent-registry.js"
 import { makeRouter, RepoLayers } from "../../router.js"
+import { AnswerEngines } from "../answers.js"
 import { ResearchHttp } from "../net.js"
 
 const url = process.env["TEST_DATABASE_URL"] ?? ""
@@ -64,10 +65,12 @@ suite("research call metering (disposable PostgreSQL)", () => {
   )
   const seen: Array<{ url: URL; init: FetchInit }> = []
   let upstream = 200
+  let customFailure = false
   const serp = { status_code: 20000, tasks: [{ status_code: 20000, result: [{ items: [{ type: "organic", rank_group: 1, domain: "rival.com", url: "https://rival.com/", title: "Rival" }] }] }] }
   const apple = { results: [{ trackId: 1, trackName: "Rival", userRatingCount: 10 }] }
   const transport: HttpTransport = { lookup: async () => ["93.184.216.34"], fetch: async (raw, init) => {
     const u = new URL(raw); seen.push({ url: u, init })
+    if (u.hostname === "api.example.com" && customFailure) throw new Error("TEST network acknowledgement lost")
     const body = u.hostname === "api.ramp.com" ? u.pathname.endsWith("/token") ? { access_token: `test-bearer-${seen.length}` } : { data: [{ id: "test-transaction" }] } : u.hostname === "api.dataforseo.com" ? serp : apple
     return { status: u.hostname === "api.dataforseo.com" ? upstream : 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)), peerIp: "93.184.216.34" } } }
   const ads = adsConfigFromEnv({ GA4_TOKEN_ENCRYPTION_KEYS: `k1:${Buffer.alloc(32, 5).toString("base64")}` })
@@ -88,6 +91,7 @@ suite("research call metering (disposable PostgreSQL)", () => {
   const env = { key: process.env["OPENRECORD_SEO_DATA_CREDENTIAL"], prices: process.env["RESEARCH_PRICES_MICRO"] }
   afterEach(() => {
     upstream = 200
+    customFailure = false
     if (env.key === undefined) delete process.env["OPENRECORD_SEO_DATA_CREDENTIAL"]; else process.env["OPENRECORD_SEO_DATA_CREDENTIAL"] = env.key
     if (env.prices === undefined) delete process.env["RESEARCH_PRICES_MICRO"]; else process.env["RESEARCH_PRICES_MICRO"] = env.prices
   })
@@ -152,7 +156,7 @@ suite("research call metering (disposable PostgreSQL)", () => {
       const workflow = Schema.decodeUnknownSync(Registered)(await (await call(`/api/businesses/${f.businessId}/registered-tools`,{ name: "Our app research",description: "Read app listings before writing a comparison",manifest: { kind: "WORKFLOW",instructions: "Read the app listing and state what is unknown.",endpoints: ["apps.apple.search"] } })).json())
       const result = await tool(f.ctx,"call_registered_tool",{ toolId: workflow.id,revision: workflow.revision,question: "Read the registered research workflow" })
       expect(result.right.data.note).toMatch(/grants no credentials/)
-      expect((await tool(f.ctx,"read_native_workflow",{ workflow: "growth-teardown" })).right.data.steps.length).toBeGreaterThan(3)
+      expect((await tool(f.ctx,"read_native_workflow",{ workflow: "growth-analysis" })).right.data.steps.length).toBeGreaterThan(3)
       expect((await tool(f.ctx,"plan_gtm_research",{ objective: "Find relevant companies and confirm who makes the buying decision" })).right.data.steps).toHaveLength(8)
     } finally { await web.dispose() }
   })
@@ -171,6 +175,114 @@ suite("research call metering (disposable PostgreSQL)", () => {
     expect((await run("2026-11-02")).right.data.status).toBe("OBSERVED")
     expect(authOf(seen.length-1)).not.toBe(first)
     expect(seen.slice(before).filter(r => r.url.pathname.endsWith("/token"))).toHaveLength(2)
+  })
+
+  it("imports direct APIs and dispatches only one exact approved write, rejecting replay, stale keys and foreign scope", async () => {
+    const f = await fixture(),foreign = await fixture()
+    const web = HttpApp.toWebHandlerLayer(makeRouter(),layer as never)
+    const call = (method: string,path: string,body?: unknown,session=f.session) => web.handler(new Request(`http://localhost${path}`,{ method,headers: { cookie: `or_session=${session}`,"content-type": "application/json" },...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
+    const base = `/api/businesses/${f.businessId}`
+    const schema = { openapi: "3.0.3",servers: [{ url: "https://api.example.com/v1" }],paths: { "/items/{id}": { get: { operationId: "getItem",parameters: [{ name: "id",in: "path",required: true,schema: { type: "string" } }] } },"/items": { post: { operationId: "createItem",requestBody: { content: { "application/json": { schema: { type: "object",properties: { title: { type: "string" } },required: ["title"] } } } } } } } }
+    try {
+      expect((await call("POST",`${base}/custom-providers`,{ provider: "custom_example",name: "Example",authentication: { kind: "bearer" },spec: schema })).status).toBe(201)
+      expect((await call("POST",`${base}/custom-providers`,{ provider: "custom_example",name: "Example",authentication: { kind: "bearer" },spec: { ...schema,servers: [{ url: "https://api.otherexample.com" }] } })).status).toBe(409)
+      const saved = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.UUID }))(await (await call("PUT","/api/shared-research-credentials",{ provider: "custom_example",label: "Example direct API",credential: "TEST-CUSTOM-PROVIDER-KEY" })).json())
+      expect((await call("PUT",`${base}/research-credential-grants/${saved.id}`,{})).status).toBe(200)
+      const registered = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.UUID,revision: Schema.Int }))(await (await call("POST",`${base}/registered-tools`,{ name: "Example item",description: "Read one item from our direct API",manifest: { kind: "CUSTOM_API_READ",provider: "custom_example",providerRevision: 1,operationId: "getItem" } })).json())
+      const read = await tool(f.ctx,"call_registered_tool",{ toolId: registered.id,revision: registered.revision,question: "Read the requested item through our direct API",arguments: { path_id: "one" } })
+      expect(read).toMatchObject({ _tag: "Right" })
+      expect(read.right.data.status).toBe("OBSERVED")
+      const before = seen.length
+      const input = { provider: "custom_example",revision: 1,operationId: "createItem",input: { body: { title: "Approved item" } },question: "Create the exact requested item after human approval" }
+      const prepared = await tool(f.ctx,"prepare_custom_api_action",input)
+      const action = Schema.decodeUnknownSync(Schema.Struct({ actionId: Schema.UUID,requestHash: Schema.String }))(prepared.right.data)
+      expect((await tool(f.ctx,"prepare_custom_api_action",input)).right.data.actionId).toBe(action.actionId)
+      expect(seen.length).toBe(before)
+      expect((await call("POST",`${base}/custom-api-actions/${action.actionId}/approve`,{ requestHash: "0".repeat(64) })).status).toBe(409)
+      expect((await call("POST",`${base}/custom-api-actions/${action.actionId}/approve`,{ requestHash: action.requestHash },foreign.session)).status).toBe(404)
+      const responses = await Promise.all([call("POST",`${base}/custom-api-actions/${action.actionId}/approve`,{ requestHash: action.requestHash }),call("POST",`${base}/custom-api-actions/${action.actionId}/approve`,{ requestHash: action.requestHash })])
+      expect(responses.map(r => r.status).sort()).toEqual([200,409])
+      expect(seen.length).toBe(before+1)
+      expect(seen.at(-1)!.init.method).toBe("POST")
+      expect((await call("POST",`${base}/custom-api-actions/${action.actionId}/approve`,{ requestHash: action.requestHash })).status).toBe(409)
+      const second = await tool(f.ctx,"prepare_custom_api_action",{ ...input,input: { body: { title: "Second item" } } })
+      const stale = Schema.decodeUnknownSync(Schema.Struct({ actionId: Schema.UUID,requestHash: Schema.String }))(second.right.data)
+      expect((await call("PUT","/api/shared-research-credentials",{ provider: "custom_example",label: "Example direct API",credential: "TEST-ROTATED-PROVIDER-KEY" })).status).toBe(200)
+      expect((await call("POST",`${base}/custom-api-actions/${stale.actionId}/approve`,{ requestHash: stale.requestHash })).status).toBe(409)
+      expect(seen.length).toBe(before+1)
+      expect(JSON.stringify(await (await call("GET",`${base}/custom-api-actions`)).json())).not.toContain("TEST-CUSTOM-PROVIDER-KEY")
+      const third = await tool(f.ctx,"prepare_custom_api_action",{ ...input,input: { body: { title: "Ambiguous item" } } })
+      const ambiguous = Schema.decodeUnknownSync(Schema.Struct({ actionId: Schema.UUID,requestHash: Schema.String }))(third.right.data)
+      customFailure = true
+      const uncertain = await call("POST",`${base}/custom-api-actions/${ambiguous.actionId}/approve`,{ requestHash: ambiguous.requestHash })
+      expect(Schema.decodeUnknownSync(Schema.Struct({ status: Schema.String }))(await uncertain.json()).status).toBe("AMBIGUOUS")
+      expect((await call("POST",`${base}/custom-api-actions/${ambiguous.actionId}/approve`,{ requestHash: ambiguous.requestHash })).status).toBe(409)
+      expect(seen.length).toBe(before+2)
+      customFailure = false
+      await pool.query("UPDATE native_api_actions SET status='RUNNING',started_at=now()-interval '3 minutes' WHERE id=$1",[stale.actionId])
+      expect((await call("GET",`${base}/custom-api-actions`)).status).toBe(200)
+      expect((await pool.query("SELECT status FROM native_api_actions WHERE id=$1",[stale.actionId])).rows[0].status).toBe("AMBIGUOUS")
+      expect(seen.length).toBe(before+2)
+    } finally { await web.dispose() }
+  })
+
+  it("imports only operator datasets and exports only this business's evidence with formula protection", async () => {
+    const f = await fixture(),foreign = await fixture()
+    const web = HttpApp.toWebHandlerLayer(makeRouter(),layer as never)
+    const call = (method: string,path: string,body?: unknown,session=f.session) => web.handler(new Request(`http://localhost${path}`,{ method,headers: { cookie: `or_session=${session}`,"content-type": "application/json" },...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
+    const base = `/api/businesses/${f.businessId}`
+    try {
+      const series = Array.from({ length: 10 },(_,i) => ({ date: `2026-11-${String(i+1).padStart(2,"0")}`,treated: 20+i+(i>=5 ? 7 : 0),control: 10+i }))
+      const uploaded = await call("POST",`${base}/research-datasets`,{ kind: "SERIES",title: "Measured aggregate series",domain: "example.com",series })
+      expect(uploaded.status).toBe(201)
+      const { observationId } = Schema.decodeUnknownSync(Schema.Struct({ observationId: Schema.UUID }))(await uploaded.json())
+      const report = await tool(f.ctx,"run_research",{ capability: "research.statistics",question: "Compare the measured groups across our intervention",input: { domain: "example.com",observationId,intervention: "2026-11-06" } })
+      expect(report.right.data.findings.controlled).toMatchObject({ effect: 7 })
+      expect((await tool(f.ctx,"run_research",{ capability: "research.statistics",question: "Refuse attaching another domain to this imported series",input: { domain: "otherexample.com",observationId,intervention: "2026-11-06" } })).right.data.status).toBe("INVALID_INPUT")
+      expect((await call("GET",`${base}/research-exports/${observationId}?section=series`,undefined,foreign.session)).status).toBe(404)
+      const exported = await call("GET",`${base}/research-exports/${observationId}?section=series`)
+      expect(exported.status).toBe(200)
+      expect(exported.headers.get("content-type")).toContain("text/csv")
+      expect(exported.headers.get("x-export-rows")).toBe("10")
+      expect(await exported.text()).toContain('"2026-11-01"')
+      expect((await call("GET",`${base}/research-exports/${observationId}?section=unknown`)).status).toBe(422)
+    } finally { await web.dispose() }
+  })
+
+  it("saves quoted model classifications and candidate fact judgments, refusing invented quotes and foreign evidence", async () => {
+    const f = await fixture(),foreign = await fixture(),observationId = randomUUID(),engineId = randomUUID()
+    await pool.query("INSERT INTO research_observations(id,account_id,business_id,request_key,source,operation,subject,question,params,status,findings,coverage,observed_at,requested_by_user_id) VALUES($1,$2,$3,$4,'PUBLIC_WEB','site.profile','example.com','TEST source evidence','{}','OBSERVED',$5,'{}',now(),$6)",[observationId,f.accountId,f.businessId,randomUUID().replaceAll('-','')+randomUUID().replaceAll('-',''),JSON.stringify({ text: "Example costs $10." }),f.userId])
+    let modelOutput: unknown = { results: [{ observationId,probabilities: [{ category: "pricing",probability: .9 },{ category: "other",probability: .1 }],quote: "Example costs $10.",rationale: "The source states a price",recommendationScore: 0 }] }
+    let asks = 0
+    const model = Layer.succeed(AnswerEngines,{ list: () => Effect.succeed([{ instanceId: engineId,driver: "fixture",model: "fixture-model",label: "Fixture" }]),ask: () => { asks++; return Effect.succeed({ text: JSON.stringify(modelOutput) }) } })
+    const run = (ctx: typeof f.ctx,capability: string,input: unknown): Promise<any> => Effect.runPromise(Effect.either(Effect.provide(dispatchToolSpec(ctx,"run_research",{ capability,question: "Analyze this selected evidence and retain its exact quotes",input }) as never,Layer.merge(layer,model)) as Effect.Effect<unknown,unknown>))
+    const input = { domain: "example.com",observationIds: [observationId],categories: ["pricing","other"] }
+    const classified = await run(f.ctx,"research.classify_batch",input)
+    expect(classified.right.data).toMatchObject({ status: "OBSERVED",findings: { model: { driver: "fixture",model: "fixture-model" },results: [{ quote: "Example costs $10." }] } })
+    expect((await run(foreign.ctx,"research.classify_batch",input)).right.data.status).toBe("INVALID_EVIDENCE")
+    expect(asks).toBe(1)
+    modelOutput = { results: [{ observationId,probabilities: [{ category: "pricing",probability: .9 },{ category: "other",probability: .1 }],quote: "invented evidence",rationale: "A model claim",recommendationScore: .9 }] }
+    expect((await run(f.ctx,"research.classify_batch",input)).right.data.status).toBe("INVALID_MODEL_RESPONSE")
+    const factId = String((await pool.query("INSERT INTO authoritative_facts(business_id,subject,predicate,value_text,value_type,valid_from) VALUES($1,'Example','price','$10','CURRENCY',now()-interval '1 day') RETURNING id",[f.businessId])).rows[0].id)
+    modelOutput = { results: [{ observationId,factId,verdict: "SUPPORTED",quote: "Example costs $10.",rationale: "Matches the approved price" }] }
+    expect((await run(f.ctx,"research.fact_judge",{ domain: "example.com",observationIds: [observationId] })).right.data).toMatchObject({ status: "OBSERVED",findings: { results: [{ verdict: "SUPPORTED" }] } })
+    expect((await pool.query("SELECT value_text FROM authoritative_facts WHERE id=$1",[factId])).rows[0].value_text).toBe("$10")
+    await pool.query("UPDATE research_observations SET findings=$1 WHERE id=$2",[JSON.stringify({ answers: [{ answeredAt: "2020-01-01T00:00:00Z",text: "Example costs $10." }] }),observationId])
+    expect((await run(f.ctx,"research.fact_judge",{ domain: "example.com",observationIds: [observationId] })).right.data.status).toBe("INVALID_MODEL_RESPONSE")
+    modelOutput = { results: [{ observationId,factId,verdict: "UNKNOWN",quote: "",rationale: "The approved price was not valid at the historical answer date" }] }
+    expect((await run(f.ctx,"research.fact_judge",{ domain: "example.com",observationIds: [observationId] })).right.data).toMatchObject({ status: "OBSERVED",findings: { results: [{ verdict: "UNKNOWN" }] } })
+  })
+
+  it("quotes configured credit costs separately from unknown direct-provider prices without sending requests", async () => {
+    process.env["OPENRECORD_SEO_DATA_CREDENTIAL"] = PLATFORM
+    process.env["RESEARCH_PRICES_MICRO"] = "seo.serp=5000"
+    const f = await fixture(),before = seen.length
+    const quote = await tool(f.ctx,"quote_research_batch",{ calls: [{ capability: "seo.serp",count: 2 },{ capability: "apps.apple.search",count: 1 }] })
+    expect(quote.right.data).toMatchObject({ knownPlatformSubtotalMicro: 10000,completeTotalMicro: 10000 })
+    const unknown = await tool(f.ctx,"quote_research_batch",{ calls: [{ capability: "not.a.capability",count: 2 }] })
+    expect(unknown.right.data.completeTotalMicro).toBeNull()
+    expect(unknown.right.data.calls[0].billing).toBe("UNKNOWN_CAPABILITY")
+    expect(seen.length).toBe(before)
   })
 
   it("serves a priced endpoint on the platform account only with credit, charges it, and refunds a failed call", async () => {

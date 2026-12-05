@@ -513,3 +513,8 @@ export { managedBridgeId, managedBridgePid, managedBridgeUsers, prepareManagedBr
 export { startManagedBridge, type ManagedBridgeProcess } from "./local-bridge-process.js"
 
 export { githubCliAvailable, withIsolatedCliHome } from "./cli-home.js"
+
+export { localVendorCliEnabled, runLocalGithubRead } from "./local-bridge-process.js"
+
+export { runLocalNpmRead, runLocalStripeRead, NpmPackagePattern } from "./local-bridge-process.js"
+export { vendorCliAvailable } from "./cli-home.js"

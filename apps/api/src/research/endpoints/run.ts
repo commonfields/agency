@@ -19,6 +19,7 @@ import { PUBLIC_ENDPOINTS } from "./defs-public.js"
 import { SEO_ENDPOINTS } from "./defs-seo.js"
 import { CRM_ENDPOINTS } from "./defs-crm.js"
 import { sharedCredentialFor, sharedCredentialInfo } from "../shared-credentials.js"
+import { SEARCH_PRODUCT_ENDPOINTS } from "./defs-search-products.js"
 import { GTM_ENDPOINTS } from "./defs-gtm.js"
 import { BUSINESS_ENDPOINTS } from "./defs-business.js"
 import { GENERATED_ENDPOINTS } from "./generated.js"
@@ -28,17 +29,17 @@ import { balanceOf, budgetOf, finishCall, platformServes, setBudget, priceOf, re
 import { CONNECTABLE, provider as providerOf } from "./providers.js"
 import type { AnyEndpoint, Provider } from "./types.js"
 
-export const ENDPOINTS: ReadonlyArray<AnyEndpoint> = [...GTM_ENDPOINTS, ...PUBLIC_ENDPOINTS, ...ACCOUNT_ENDPOINTS, ...CONNECTED_GOOGLE_ENDPOINTS, ...META_ENDPOINTS, ...BLUESKY_ENDPOINTS, ...WIKI_MORE, ...SEO_ENDPOINTS, ...CRM_ENDPOINTS, ...BUSINESS_ENDPOINTS, ...GENERATED_ENDPOINTS]
+export const ENDPOINTS: ReadonlyArray<AnyEndpoint> = [...SEARCH_PRODUCT_ENDPOINTS, ...GTM_ENDPOINTS, ...PUBLIC_ENDPOINTS, ...ACCOUNT_ENDPOINTS, ...CONNECTED_GOOGLE_ENDPOINTS, ...META_ENDPOINTS, ...BLUESKY_ENDPOINTS, ...WIKI_MORE, ...SEO_ENDPOINTS, ...CRM_ENDPOINTS, ...BUSINESS_ENDPOINTS, ...GENERATED_ENDPOINTS]
 const context = (businessId: string, providerId: string) => `research:${businessId}:${providerId}`
 const transport = Effect.map(Effect.serviceOption(ResearchHttp), Option.getOrUndefined)
 
 /** The business's decrypted credential for a provider, or null. */
-export const credentialFor = (businessId: string, providerId: string) => Effect.gen(function*() {
+export const credentialFor = (businessId: string, providerId: string, accountId?: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const r = (yield* sql`SELECT credential_ciphertext FROM research_connections WHERE business_id = ${businessId} AND provider = ${providerId} AND status = 'ACTIVE'`)[0]
+  const r = (yield* sql`SELECT credential_ciphertext FROM research_connections WHERE business_id = ${businessId} AND provider = ${providerId} AND status = 'ACTIVE' AND (${accountId ?? null}::uuid IS NULL OR account_id=${accountId ?? null}::uuid)`)[0]
   const cipher = (yield* adsConfig).cipher
   const c = r?.["credential_ciphertext"]
-  return typeof c === "string" && cipher ? cipher.decrypt(c, context(businessId, providerId)) : yield* sharedCredentialFor(businessId, providerId)
+  return typeof c === "string" && cipher ? cipher.decrypt(c, context(businessId, providerId)) : yield* sharedCredentialFor(businessId, providerId, accountId)
 })
 const needsCredential = (p: Provider) => p.auth.kind !== "none" && !("optional" in p.auth && p.auth.optional)
 
@@ -93,7 +94,7 @@ export const runEndpoint = (e: AnyEndpoint, p: Provider) => (ctx: RunContext, in
     if (!token) return refuse("NOT_CONNECTED", `${p.name}: not connected for this business. Connect Google on the Channels page; until then this is unknown, not zero.`)
     return yield* metered(e, p, ctx, "BUSINESS", 0, finish(e, p, ctx, input, { secret: null, bearer: token }))
   }
-  const own = p.auth.kind === "none" ? null : yield* credentialFor(ctx.businessId, p.id)
+  const own = p.auth.kind === "none" ? null : yield* credentialFor(ctx.businessId, p.id, ctx.accountId)
   const r = route(e, p, own, needsCredential(p))
   if (r.kind === "refuse") return r.reason === "UNPRICED"
     ? refuse("NOT_CONNECTED", `${p.name} is not connected for this business, and OpenRecord does not serve this endpoint on its own account (it has no published price). The team can add its own credential on the Channels page; until then this is unknown, not zero.`)
@@ -171,8 +172,8 @@ export const ENDPOINT_CAPABILITIES: ReadonlyArray<AnyCapability> = ENDPOINTS.fla
     ...(p.auth.kind === "meta_connection" ? { availabilityKey: p.id, availability: (ctx: { accountId: string }) => Effect.map(Effect.flatMap(SqlClient.SqlClient, sql => sql`SELECT 1 FROM ad_connections WHERE account_id = ${ctx.accountId} AND provider = 'meta' AND status = 'ACTIVE' LIMIT 1`).pipe(Effect.orElseSucceed(() => [])), r => r.length ? null : "Needs Meta connected on the Channels page") }
       : p.auth.kind === "google_connection" ? { availabilityKey: p.id, availability: (ctx: { accountId: string; businessId: string }) => Effect.map(googleConnected(ctx.accountId, ctx.businessId, (p.auth as { connection: GoogleConnection }).connection), on => on ? null : `Needs ${p.name.replace(" (connected on Channels)", "")} connected on the Channels page`) }
       // Whether OpenRecord's own account can serve it follows the server's settings at call time, so it is checked per endpoint.
-      : needsCredential(p) ? { ...(p.platformKeyEnv ? {} : { availabilityKey: p.id }), availability: (ctx: { businessId: string }) => platformServes(e, p) ? Effect.succeed(null)
-        : Effect.map(credentialFor(ctx.businessId, p.id).pipe(Effect.orElseSucceed(() => null)), c => c ? null : `Needs the business's own ${p.name} connection on the Channels page`) } : {}),
+      : needsCredential(p) ? { ...(p.platformKeyEnv ? {} : { availabilityKey: p.id }), availability: (ctx: { businessId: string; accountId: string }) => platformServes(e, p) ? Effect.succeed(null)
+        : Effect.map(credentialFor(ctx.businessId, p.id, ctx.accountId).pipe(Effect.orElseSucceed(() => null)), c => c ? null : `Needs the business's own ${p.name} connection on the Channels page`) } : {}),
     ...(p.headers && p.headers(process.env) === null ? { availability: () => Effect.succeed(`Needs the server setting RESEARCH_CONTACT (a declared contact ${p.name} requires)`) } : {}),
   } satisfies AnyCapability]
 })

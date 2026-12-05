@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process"
-import { githubCliAvailable, withIsolatedCliHome } from "@openrecord/fs-containment"
+import { githubCliAvailable, localVendorCliEnabled, runLocalGithubRead, runLocalNpmRead, runLocalStripeRead, vendorCliAvailable, NpmPackagePattern } from "@openrecord/fs-containment"
 import { Effect, Schema } from "effect"
 import { credentialFor } from "./endpoints/run.js"
 import { scrub } from "./endpoints/http.js"
@@ -13,54 +12,51 @@ export const githubReadArguments = (i: typeof GithubReadInput.Type) => {
   return ["api", "--hostname", "github.com", "--method", "GET", path]
 }
 
-/** Fixed executable and argv, no shell, no user's HOME, and no inherited keys. */
-export const githubCliRead = async (args: string[], token: string, binary = "/usr/local/bin/gh", signal?: AbortSignal): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> => {
-  if (signal?.aborted) return { ok: false, reason: "CANCELLED" }
-  return withIsolatedCliHome<Awaited<ReturnType<typeof githubCliRead>>>(async home => {
-    if (signal?.aborted) return { ok: false, reason: "CANCELLED" }
-    return await new Promise(resolve => {
-      const child = spawn(binary, args, { shell: false, cwd: home, detached: process.platform !== "win32", env: {
-        PATH: "/usr/bin:/bin", HOME: home, GH_CONFIG_DIR: home, GH_HOST: "github.com", GH_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_PAGER: "cat", NO_COLOR: "1", TERM: "dumb",
-      }, stdio: ["ignore", "pipe", "pipe"] })
-      const output: Buffer[] = []
-      let size = 0, stopped: string | null = null
-      const stop = (reason: string) => {
-        stopped = reason
-        try { if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL") } catch { child.kill("SIGKILL") }
-      }
-      const abort = () => stop("CANCELLED")
-      signal?.addEventListener("abort", abort, { once: true })
-      if (signal?.aborted) abort()
-      const timer = setTimeout(() => stop("TIMEOUT"), 25_000)
-      child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 1_000_000) stop("TOO_LARGE"); else output.push(chunk) })
-      // Error text is deliberately discarded: vendor diagnostics can contain credentials.
-      child.stderr.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 1_000_000) stop("TOO_LARGE") })
-      child.on("error", () => { clearTimeout(timer); signal?.removeEventListener("abort",abort); resolve({ ok: false, reason: "UNAVAILABLE" }) })
-      child.on("close", code => {
-        clearTimeout(timer)
-        signal?.removeEventListener("abort",abort)
-        if (stopped || code !== 0) return resolve({ ok: false, reason: stopped ?? "PROVIDER_FAILED" })
-        try { const value: unknown = JSON.parse(Buffer.concat(output).toString("utf8")); resolve({ ok: true, value: scrub(value, [token, Buffer.from(token).toString("base64")]) }) }
-        catch { resolve({ ok: false, reason: "MALFORMED" }) }
-      })
-    })
-  })
+/** The local-mode process owner validates the fixed read contract again. */
+export const githubCliRead = async (args: string[], token: string, binary = "/usr/local/bin/gh", signal?: AbortSignal) => {
+  const result = await runLocalGithubRead(args,token,binary,signal)
+  return result.ok ? { ...result,value: scrub(result.value,[token]) } : result
 }
 
+export const NpmReadInput = Schema.Struct({ package: Schema.String.pipe(Schema.pattern(NpmPackagePattern)) })
+export const StripeReadInput = Schema.Struct({ resource: Schema.Literal("customers","charges","subscriptions"),limit: Schema.optional(Schema.Int.pipe(Schema.between(1,100))) })
+const installed = (driver: "npm" | "stripe") => Effect.gen(function*() {
+  if (!localVendorCliEnabled()) return "Vendor CLIs run only on this computer in local mode. Hosted deployments use direct provider APIs."
+  return yield* Effect.tryPromise(() => vendorCliAvailable(driver)).pipe(Effect.as(null),Effect.orElseSucceed(() => `Install the reviewed ${driver} CLI on this computer first.`))
+})
 export const CLI_CAPABILITIES: ReadonlyArray<AnyCapability> = [{
   id: "tools.github_read", platform: "developer-tools", title: "Read GitHub through its credential-injected vendor CLI", source: "CONNECTED_ACCOUNT", label: "SEEN", cache: "day", input: GithubReadInput,
   description: "Read a repository, its issues or releases through the server's installed GitHub CLI using only the business's connected GitHub token. Fixed read-only commands; no shell, arbitrary flags, local files, inherited logins or write actions. Results are saved as scoped research evidence.",
   subject: (i: typeof GithubReadInput.Type) => `${i.owner}/${i.repository}/${i.resource}`,
   availability: ctx => Effect.gen(function*() {
-    if (!(yield* credentialFor(ctx.businessId,"github"))) return "Connect a GitHub token for this business; ambient server logins are never used"
+    if (!localVendorCliEnabled()) return "Vendor CLIs run only on this computer in local mode. Hosted deployments use direct provider APIs."
+    if (!(yield* credentialFor(ctx.businessId,"github",ctx.accountId))) return "Connect a GitHub token for this business; ambient server logins are never used"
     const installed = yield* Effect.tryPromise(() => githubCliAvailable()).pipe(Effect.as(true),Effect.orElseSucceed(() => false))
     return installed ? null : "The server needs the GitHub CLI installed at /usr/local/bin/gh"
   }),
   run: (ctx, i: typeof GithubReadInput.Type) => Effect.gen(function*() {
-    const token = yield* credentialFor(ctx.businessId,"github")
+    const token = yield* credentialFor(ctx.businessId,"github",ctx.accountId)
     if (!token) return refuse("NOT_CONNECTED", "Connect the business's GitHub token first.")
     const result = yield* Effect.tryPromise(signal => githubCliRead(githubReadArguments(i),token,undefined,signal))
     return result.ok ? { status: "OBSERVED", findings: { result: result.value }, coverage: { note: "Fixed read-only GitHub CLI command, isolated temporary home, no inherited provider credentials. GitHub access follows the connected token's permissions." } } satisfies Observed
       : refuse(result.reason, "The installed GitHub CLI could not complete the read. No raw diagnostics or credentials are returned.")
   }),
+}, {
+  id: "tools.npm_read",platform: "developer-tools",title: "Read public npm package metadata through npm",source: "PUBLIC_REGISTRY",label: "SEEN",cache: "day",input: NpmReadInput,
+  description: "Run only npm view for one validated public package, using the npm installed beside this Node runtime. Fixed public registry, no lifecycle scripts, private home/config/cache and no ambient npm tokens. Local mode only.",subject: (i: typeof NpmReadInput.Type) => i.package,availability: () => installed("npm"),
+  run: (_,i: typeof NpmReadInput.Type) => Effect.gen(function*() {
+    const result = yield* Effect.tryPromise(signal => runLocalNpmRead(i.package,signal))
+    return result.ok ? { status: "OBSERVED" as const,findings: { result: result.value },coverage: { note: "Public npm view metadata; no package installed and no lifecycle script executed." } } : refuse(result.reason,"The local npm metadata read could not complete.")
+  }),
+}, {
+  id: "tools.stripe_read",platform: "finance",title: "Read Stripe through its restricted vendor CLI",source: "CONNECTED_ACCOUNT",label: "SEEN",cache: "day",input: StripeReadInput,
+  description: "List a bounded page of customers, charges or subscriptions using a read-only restricted Stripe key and the installed Stripe CLI. No create/update/delete commands, login, inherited profiles or raw diagnostics. Local mode only.",subject: (i: typeof StripeReadInput.Type) => `stripe ${i.resource}`,
+  availability: ctx => Effect.gen(function*() { const reason = yield* installed("stripe"); if (reason) return reason; return (yield* credentialFor(ctx.businessId,"stripe",ctx.accountId)) ? null : "Connect the business's read-only restricted Stripe key." }),
+  run: (ctx,i: typeof StripeReadInput.Type) => Effect.gen(function*() {
+    const token = yield* credentialFor(ctx.businessId,"stripe",ctx.accountId)
+    if (!token) return refuse("NOT_CONNECTED","Connect the business's restricted Stripe key first.")
+    const result = yield* Effect.tryPromise(signal => runLocalStripeRead(i.resource,i.limit ?? 20,token,signal))
+    return result.ok ? { status: "OBSERVED" as const,findings: { result: scrub(result.value,[token]) },coverage: { note: "Fixed Stripe list command with a restricted key in an isolated home. Provider permissions and terms apply. Records do not establish marketing attribution." } } : refuse(result.reason,"The local Stripe read could not complete. No raw diagnostics are returned.")
+  }),
 }]
+

@@ -8,7 +8,7 @@ import { ARTIFACT_MAX_CHARS, createArtifact } from "../artifacts.js"
 import { CAPABILITIES, describe } from "./catalog.js"
 import { MARKETS } from "./endpoints/defs-seo.js"
 import { Domain, normalizeDomain } from "./inputs.js"
-import { analyseSeo, renderSeoPlaybook, SeoFinding, SeoMove, type SeoEvidence } from "./seo-playbook.js"
+import { analyseSeo, renderSeoPlaybook, ReportBranding, SeoFinding, SeoMove, type SeoEvidence } from "./seo-playbook.js"
 
 const common = {
   domain: Domain,
@@ -19,6 +19,7 @@ const common = {
 }
 export const SeoInvestigationInput = Schema.Struct(common)
 export const SeoPlaybookInput = Schema.Struct({ ...common,
+  branding: Schema.optional(ReportBranding),
   observationIds: Schema.Array(Schema.UUID).pipe(Schema.minItems(1), Schema.maxItems(60)),
   moves: Schema.Array(SeoMove).pipe(Schema.maxItems(10)),
   findings: Schema.optional(Schema.Array(SeoFinding).pipe(Schema.maxItems(40))),
@@ -27,8 +28,8 @@ const scope = (ctx: ToolContext) => Effect.gen(function*() {
   if (!(yield* (yield* BusinessRepository).getScoped(ctx.accountId, ctx.businessId))) return yield* Effect.fail(new AgentNotInScope())
 })
 const checkGap = (i: typeof SeoInvestigationInput.Type) => i.mode === "gap" && !i.ownDomain
-const required = (mode: string) => mode === "aeo" ? ["site.profile", "site.technologies", "site.content", "seo.page_anatomy", "seo.ai_access", "ai.answers"]
-  : [...["site.profile", "site.content", "site.history", "seo.traffic_history", "seo.ranked_keywords", "seo.top_pages", "seo.backlinks", "seo.backlink_details", "seo.anchors", "seo.referring_domains", "seo.competitors", "seo.page_anatomy", "seo.ai_access"], ...(mode === "seo" ? [] : ["ai.answers"])]
+const required = (mode: string) => mode === "aeo" ? ["site.profile", "site.technologies", "site.content", "seo.page_anatomy", "seo.ai_access", "ai.answers", "ai.chatgpt_search", "ai.gemini_search", "ai.google_ai_mode", "ai.google_overview"]
+  : [...["site.profile", "site.content", "site.history", "seo.traffic_history", "seo.keyword_history", "seo.ranked_keywords", "seo.top_pages", "seo.backlinks", "seo.backlink_details", "seo.anchors", "seo.referring_domains", "seo.competitors", "seo.page_anatomy", "seo.ai_access"], ...(mode === "seo" ? [] : ["ai.answers", "ai.chatgpt_search", "ai.gemini_search", "ai.google_ai_mode", "ai.google_overview"])]
 
 export const startSeoInvestigation = (ctx: ToolContext, i: typeof SeoInvestigationInput.Type) => Effect.gen(function*() {
   yield* scope(ctx)
@@ -43,7 +44,7 @@ export const startSeoInvestigation = (ctx: ToolContext, i: typeof SeoInvestigati
     const unavailable = c.availability ? yield* c.availability(ctx).pipe(Effect.orElseSucceed(() => "Availability could not be checked")) : null
     return { ...describe(c), unavailable }
   }))
-  return { summary: `Reverse-engineer ${domain}: ${mode}, ${market}; collect evidence then build the saved HTML playbook`, citations: [], data: {
+  return { summary: `SEO investigation of ${domain}: ${mode}, ${market}; collect evidence then build the saved HTML playbook`, citations: [], data: {
     target: { domain, brand: i.brand, mode, market, ownDomain: i.ownDomain ? normalizeDomain(i.ownDomain) : null }, saved, capabilities,
     workflow: [
       "Reuse recent saved evidence with matching target and market. Keep each observation ID. Read research credit and quote provider prices before paid pulls; get approval for the proposed spend. This tool spends nothing.",
@@ -77,13 +78,13 @@ export const buildSeoPlaybook = (ctx: ToolContext, i: typeof SeoPlaybookInput.Ty
   const domain = normalizeDomain(i.domain)!, ownDomain = i.ownDomain ? normalizeDomain(i.ownDomain)! : undefined
   const market = i.market ?? "US", mode = i.mode ?? "full"
   const Params = Schema.Struct({ input: Schema.Struct({ market: Schema.optional(Schema.String) }) })
-  const domainData = new Set(["seo.ranked_keywords", "seo.top_pages", "seo.traffic_history", "seo.competitors", "seo.backlinks", "seo.backlink_details", "seo.referring_domains", "seo.anchors"])
-  const marketData = new Set(["seo.ranked_keywords", "seo.top_pages", "seo.traffic_history", "seo.competitors"])
+  const domainData = new Set(["seo.ranked_keywords", "seo.top_pages", "seo.traffic_history", "seo.competitors", "seo.keyword_history", "ai.chatgpt_search", "ai.gemini_search", "ai.google_ai_mode", "ai.google_overview", "ai.google_ai_mode_serpapi", "seo.backlinks", "seo.backlink_details", "seo.referring_domains", "seo.anchors"])
+  const marketData = new Set(["seo.ranked_keywords", "seo.top_pages", "seo.traffic_history", "seo.competitors", "seo.keyword_history", "ai.chatgpt_search", "ai.gemini_search", "ai.google_ai_mode", "ai.google_overview", "ai.google_ai_mode_serpapi"])
   const invalid = rows.some(r => {
     const operation = String(r["operation"])
     // Public page traits can describe cited third-party pages. Links and
     // crawler policies have no search market; only ranked data has one.
-    if (!domainData.has(operation)) return false
+    if (!domainData.has(operation) && !operation.startsWith("research.")) return false
     if (![domain, ownDomain].includes(String(r["subject"]))) return true
     if (!marketData.has(operation)) return false
     const params = Schema.decodeUnknownEither(Params)(r["params"])
@@ -93,7 +94,7 @@ export const buildSeoPlaybook = (ctx: ToolContext, i: typeof SeoPlaybookInput.Ty
   const evidence: SeoEvidence[] = rows.map(r => ({ id: String(r["id"]), operation: String(r["operation"]), subject: String(r["subject"]), observedAt: new Date(String(r["observed_at"])).toISOString(), findings: r["findings"] }))
   const analysis = analyseSeo(domain, i.brand, evidence, ownDomain)
   const dates = evidence.map(r => r.observedAt).sort()
-  const content = renderSeoPlaybook(analysis, i.moves, dates.at(-1)!.slice(0, 10), mode, market, i.findings ?? [])
+  const content = renderSeoPlaybook(analysis, i.moves, dates.at(-1)!.slice(0, 10), mode, market, i.findings ?? [], i.branding)
   if (content.length > ARTIFACT_MAX_CHARS) return { summary: "Report exceeds artifact size limit; select fewer rows of evidence", citations: [], data: { status: "TOO_LARGE", maxChars: ARTIFACT_MAX_CHARS } } satisfies AgentToolResult
   const saved = yield* createArtifact(ctx, { kind: "REPORT", format: "HTML", title: `${i.brand}: search playbook`, content }, "ASSISTANT")
   return { summary: `Saved ${i.brand}'s SEO/AEO playbook with ${evidence.length} evidence records`, citations: [], artifacts: [saved.artifact],
@@ -102,6 +103,6 @@ export const buildSeoPlaybook = (ctx: ToolContext, i: typeof SeoPlaybookInput.Ty
 })
 
 export const seoDeclarations: ReadonlyArray<ToolDeclaration> = [
-  { name: "reverse_engineer_seo", description: "Start a domain's SEO and AEO reverse engineering: historical traffic, keywords, winning landing pages, backlink network, AI answers and cited sources, page design, changes, own-domain gaps and what to copy. Returns a complete collection workflow, available sources and saved evidence. Modes full, seo, aeo, gap. Read-only; spends nothing. Finish with build_seo_playbook after collecting evidence.", parametersJsonSchema: JSONSchema.make(SeoInvestigationInput) },
+  { name: "investigate_seo", description: "Start an investigation of a domain's SEO and AI-search visibility: historical traffic, keywords, winning landing pages, backlink network, AI answers and cited sources, page design, changes, own-domain gaps and what to adopt. Returns a complete collection workflow, available sources and saved evidence. Modes full, seo, aeo, gap. Read-only; spends nothing. Finish with build_seo_playbook after collecting evidence.", parametersJsonSchema: JSONSchema.make(SeoInvestigationInput) },
   { name: "build_seo_playbook", description: "Compute a domain's SEO/AEO evidence and save a finished HTML REPORT artifact in the desktop chat: traffic history, keyword groups and landing pages, sampled concentration, expandable backlinks, AI mentions and sources, gaps, and proposed moves. Requires explicit saved observation IDs from this business and matching SEO market. No provider calls, publication or outreach. Moves are hypotheses linked to selected evidence; empty moves make missing work visible.", parametersJsonSchema: JSONSchema.make(SeoPlaybookInput) },
 ]

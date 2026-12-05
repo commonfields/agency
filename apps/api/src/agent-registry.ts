@@ -125,8 +125,8 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   // Research saves what it observed for the business; a repeat on the same day
   // returns the saved observation instead of reading the sources again.
   ...nativeToolsDeclarations.map((declaration): AgentToolSpec => ({ declaration,
-    effect: declaration.name === "call_registered_tool" ? "record" : "read",
-    replay: declaration.name === "call_registered_tool" ? "deduplicated" : "safe", scope: "general",
+    effect: ["call_registered_tool","run_research_fallback","prepare_custom_api_action","call_custom_api_read"].includes(declaration.name) ? "record" : "read",
+    replay: ["call_registered_tool","run_research_fallback","prepare_custom_api_action","call_custom_api_read"].includes(declaration.name) ? "deduplicated" : "safe", scope: "general",
     run: (ctx,args) => dispatchNativeTools(ctx,declaration.name,args) })),
   ...researchDeclarations.map((declaration): AgentToolSpec => {
     const saves = RESEARCH_SAVES.has(declaration.name)

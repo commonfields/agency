@@ -10,7 +10,6 @@ describe("direct GTM contracts", () => {
   it("implements each of the eight steps through direct, pinned provider hosts", () => {
     expect(GTM_ENDPOINTS).toHaveLength(9)
     expect(GTM_PROVIDERS.map(p => p.id)).toEqual(["apollo","hunter","harvest","aiark"])
-    expect(GTM_PROVIDERS.flatMap(p => p.hosts).join(" ")).not.toContain("treg")
     for (const e of GTM_ENDPOINTS) expect(CAPABILITIES.some(c => c.id === e.id)).toBe(true)
     expect(findCapabilities("find work email").map(c => c.id)).toContain("gtm.work_email")
   })

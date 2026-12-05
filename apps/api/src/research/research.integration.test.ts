@@ -112,7 +112,7 @@ suite("research (disposable PostgreSQL)", () => {
       [a.accountId, a.businessId, "a".repeat(64), { input: { domain: "rival.com", market: "US" } }, { keywords: [{ keyword: "best builder", url: "https://rival.com/compare", position: 3, volume: 1000, estimatedVisits: 40 }] }, a.userId])
     const found = (await pool.query("SELECT id FROM research_observations WHERE business_id=$1", [a.businessId])).rows[0].id
     const input = { domain: "rival.com", brand: "Rival", observationIds: [found], moves: [] }
-    const plan = await tool(a.ctx, "reverse_engineer_seo", { domain: "rival.com", brand: "Rival", mode: "seo" })
+    const plan = await tool(a.ctx, "investigate_seo", { domain: "rival.com", brand: "Rival", mode: "seo" })
     expect(plan._tag).toBe("Right")
     expect(plan.right.data.workflow.length).toBeGreaterThan(10)
     const first = await tool(a.ctx, "build_seo_playbook", input)

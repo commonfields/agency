@@ -117,9 +117,9 @@ const RunInput = Schema.Struct({
 })
 const answer = (status: string, summary: string, recovery: string, extra: Record<string, unknown> = {}): AgentToolResult => ({ summary, citations: [], data: { status, recovery, ...extra } })
 
-export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, scheduledRunAt?: string) => Effect.gen(function*() {
+export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, scheduledRunAt?: string, registeredCapability?: AnyCapability) => Effect.gen(function*() {
   yield* scoped(ctx.accountId, ctx.businessId)
-  const c = capability(args.capability)
+  const c = registeredCapability ?? capability(args.capability)
   if (!c) return answer("UNKNOWN_CAPABILITY", `No research capability ${args.capability}`, "Use one of the listed capabilities, or call find_research_capabilities.",
     { suggestions: findCapabilities(args.capability.replace(/[._]/g, " "), undefined, 4).map(x => x.id) })
   // Input that does not fit the capability's own schema is refused before anything runs.
@@ -394,7 +394,7 @@ export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_
 
 export const dispatchResearch = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {
   const decode = <A, I>(schema: Schema.Schema<A, I>) => Schema.decodeUnknown(schema, { onExcessProperty: "error" })(raw)
-  if (name === "reverse_engineer_seo") return yield* startSeoInvestigation(ctx, yield* decode(SeoInvestigationInput))
+  if (name === "investigate_seo") return yield* startSeoInvestigation(ctx, yield* decode(SeoInvestigationInput))
   if (name === "build_seo_playbook") return yield* buildSeoPlaybook(ctx, yield* decode(SeoPlaybookInput))
   if (name === "run_research") return yield* runResearch(ctx, yield* decode(RunInput))
   if (name === "research_company") return yield* researchCompany(ctx, yield* decode(CompanyInput))

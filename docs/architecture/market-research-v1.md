@@ -98,10 +98,8 @@ Other limits:
 
 OpenRecord owns the workflow, saved observations and agent tools. It calls Serper,
 ScrapeCreators, Crawl4AI, Local Falcon, MapsData and OpenRouter directly using the
-business's encrypted credentials. No treg token, relay or runtime catalog is used.
-The provider request contracts were checked against the Apache-2.0 reference
-snapshot at `vendor/treg` commit `8e402a0` and provider documentation linked in code.
-No upstream service code is required at runtime.
+business's encrypted credentials. Request contracts follow the provider
+documentation linked in code.
 
 `local_business.plan` reports provider connection availability, typed schemas and
 the research sequence. `local_business.read` supports only its closed list of
@@ -121,9 +119,9 @@ Maps rank validates coordinates, keyword and place id. `ai.answers` supplies AI
 visibility. The judge classifies evidence as inference. The agent saves a cited
 business research table with `create_artifact`; outreach retains existing approvals.
 
-## SEO and AEO reverse engineering
+## SEO and AI-search investigation
 
-`reverse_engineer_seo` starts a domain investigation. Its inputs are `domain`,
+`investigate_seo` starts a domain investigation. Its inputs are `domain`,
 `brand`, optional `market` (default `US`), and `mode`: `full` (default), `seo`,
 `aeo`, or `gap`. Gap mode also requires `ownDomain`. The tool reads scoped saved
 research and provider availability, and returns the collection method. It makes
@@ -177,37 +175,51 @@ sandbox and offline. Shares describe the selected sample, not domain totals.
 Missing visit estimates are not replaced with search volume. Branded questions
 are excluded from AI visibility denominators; mentions are not recommendations.
 
-### Upstream scope and remaining parity
+## Collection, analysis and report coverage
 
-The reference was treg's `skills/rea-seo/SKILL.md` at upstream commit
-`b80e3bb9dba371f7495be2982c916e9da3db9c79`, inspected on 2026-12-04.
-This is an independent implementation using OpenRecord's infrastructure; no treg
-source or skill text is embedded. Treg's current `LICENSE` includes a restriction
-on hosted or embedded services for third parties without prior written permission.
+Consumer-product capabilities call direct collector APIs: `ai.chatgpt_search`,
+`ai.gemini_search`, `ai.google_ai_mode`, `ai.google_overview` and the independent
+`ai.google_ai_mode_serpapi` route. These remain separate from model-subscription
+answers. Every sample retains the collector and capture date. An absent AI
+Overview is not inferred from ordinary organic snippets. `seo.keyword_history`
+reads dated historical Google SERP snapshots for selected keywords; these dates
+never establish when a company began investing in SEO.
 
-This implementation is not full treg parity. Remaining differences include:
+`run_research_fallback` tries at most four explicitly planned reviewed reads.
+Each goes through normal credentials, quotas, metering and saved observations.
+Success, in-flight work, quota, budget or cancellation stops the chain. Empty
+results stop by default. Another collector can charge independently; no hidden
+fallback or universal per-lead price is promised.
 
-- Consumer ChatGPT, Gemini, Google AI Mode and AI Overview scraping, and treg's
-  provider fallback routes. Existing AI checks use connected model subscriptions.
-- Historical keyword snapshots for dating the start of an SEO push; today's
-  ranked keywords and archive capture dates cannot establish that date.
-- Bulk probabilistic classification, recommendation scoring, fact-judging quality
-  audits and automatic correlation/control analyses. Reviewed findings can record
-  evidence and limitations, but do not implement these statistical operations.
-- Treg's exact dashboard, ECharts Sankeys and network charts, CSV exports and
-  reader-brand generator. The current report uses script-free tables, a traffic
-  chart and expandable backlink rows under the existing artifact policy.
-- Live paid-provider and installed-desktop verification. Fixture tests do not
-  establish provider credentials, consumer-product coverage or customer outcomes.
+`research.classify_batch` estimates category probabilities and recommendation
+strength from up to 20 selected business observations, in batches of eight.
+It validates complete normalized category distributions and exact source quotes.
+`research.fact_judge` compares against approved, currently valid owner facts,
+retains their snapshot, and refuses a definitive judgment outside the fact's
+validity window. Missing support remains UNKNOWN. Both use an explicitly
+selected connected subscription and retain model provenance. Neither changes
+business truth, confirms a customer outcome, or makes confidence calibrated.
 
-The broader treg registry, CLI execution, team credential sharing and non-SEO
-provider catalog are separate products and are not imported by this change.
+An operator can import matched aggregate series or human reference labels in
+Channels. `research.statistics` computes Pearson correlation only with sufficient
+nonconstant samples, and descriptive matched-period difference-in-differences
+with at least four pre- and four post-intervention periods.
+`research.classifier_audit` computes accuracy, a Wilson interval, per-class
+precision/recall/F1 and true-class log loss against the supplied labels.
+Unverified imports remain operator-reported; these analyses establish no causal
+attribution or independently verified ground truth.
+
+Reports accept optional `branding: { readerName, accent }`, include selected
+analysis, and render offline SVG keyword flows and backlink networks with source
+links, hover descriptions and expandable sections. No remote chart library or
+script is required. Native CSV export downloads one selected evidence section
+through the authenticated API, neutralizes spreadsheet formulas, preserves
+existing files, and reports row truncation explicitly.
 
 ## Native tools, shared credentials and GTM research
 
-These capabilities are OpenRecord implementations. They do not connect to treg,
-embed its source, require its CLI, or use its account or billing. Existing
-research providers continue to call their own documented APIs directly.
+Every research provider is called through its own documented API, with the
+business's own or an explicitly granted shared credential.
 
 The eight GTM steps use `gtm.accounts`, `gtm.hiring`, `gtm.company`,
 `gtm.decision_makers`, `gtm.linkedin_posts`, `gtm.work_email`,
@@ -257,30 +269,84 @@ Operator-only APIs, protected by the normal session and origin checks:
 | `POST /api/businesses/:id/registered-tools` | Register or revise a named tool |
 | `DELETE /api/businesses/:id/registered-tools/:tool` | Revoke the tool and advance its revision |
 
-Registration accepts one closed manifest: `API_READ` references an existing
-reviewed endpoint; `CLI_READ` selects the restricted GitHub driver; `WORKFLOW`
-stores advisory instructions and reviewed endpoint IDs. Arbitrary hosts, HTTP
-write actions, command strings and executable paths cannot be registered.
+Registration accepts a closed manifest: `API_READ` references an existing
+reviewed endpoint; `CUSTOM_API_READ` binds an imported provider operation and
+revision; `CLI_READ` selects GitHub, npm or Stripe; `WORKFLOW`
+stores advisory instructions and reviewed endpoint IDs. API aliases grant no write authority. Arbitrary command strings and executable
+paths cannot be registered. Custom API origins require a separate operator import.
 Identical registrations keep the same revision. A change or revocation advances
 it, and `call_registered_tool` refuses a stale revision. The agent can list and
 call tools, but cannot register one, share a key or grant itself permissions.
 Desktop Channels → Research sources → Registered tools creates API-read aliases
-and the constrained GitHub CLI entry, and revokes existing entries. Custom
-workflow manifests use the operator API; normal playbooks remain in the existing
-composer and playbook editor.
+and constrained CLI entries, accepts JSON workflow/custom-read manifests, and
+revokes entries. It also opens direct API import, the reviewed provider connection
+catalog, exact-request approvals, aggregate-data import, CSV export and credit
+budget controls. Normal playbooks remain in the existing composer/playbook editor.
 
-`tools.github_read` runs only fixed `gh api --method GET` commands for repository,
-issue or release data. It uses the business's resolved GitHub credential, a
-fresh temporary home and a minimal environment; ambient server logins and
-unrelated keys are not inherited. No shell or caller-supplied flags are used.
-Output is capped, timeouts and cancellation stop the child, diagnostics are
-withheld, returned credentials are scrubbed, and the temporary home is removed.
-The default executable is `/usr/local/bin/gh`. This is a constrained vendor CLI
-adapter, not a general command runner. Other CLI drivers require their own
-reviewed argument and credential contracts.
+Vendor CLIs run only when `OPENRECORD_LOCAL_BRIDGE=1`, through the existing
+local-mode process owner in `@openrecord/fs-containment`. Hosted mode refuses
+execution. `tools.github_read` permits fixed repository, issue or release GETs;
+`tools.npm_read` permits public-registry `npm view` without installing packages
+or running scripts; `tools.stripe_read` permits bounded customer, charge or
+subscription lists with a restricted read key. Each child has a fresh private
+home/config, a minimal environment, bounded output and timeout/cancellation.
+No shell, arbitrary flags, inherited profiles or raw diagnostics are exposed.
+The public npm path has also been exercised against the installed CLI. Other
+installed vendors need their own reviewed command/credential contract.
 
-This adds native platform building blocks, not every endpoint or provider in
-another product's catalog. Generic write adapters, arbitrary vendor CLIs,
-reseller account agreements, universal pricing, and a custom-workflow manifest editor
-are not implemented. Live paid-provider results require real connected accounts;
-fixture tests establish contracts and isolation, not data coverage or lead quality.
+### Operator-imported direct APIs
+
+Migration `0131_native_provider_operations.sql` stores account-private provider
+contracts and one-shot action receipts. Channels imports an OpenAPI 3 JSON
+object with explicit authentication (none, bearer, Basic, API key, or two query
+key fields). A `custom_` provider ID and public HTTPS origin are immutable as a
+pair. Built-in provider keys cannot be rebound to an imported host. Remote
+references, server overrides, credential-management operations, dangerous path
+parameters and unsupported schema semantics are refused or reported as skipped.
+Import is bounded to 300 operations and a 1 MB document. Review skipped operations
+before treating a provider's whole API as supported.
+
+`list_custom_api_contracts` exposes bounded operation/input schemas.
+`call_custom_api_read` runs a GET at the exact provider revision, within normal
+business scope and durable observation/quota handling. An authenticated
+operation needs a key explicitly granted to this business. Long custom bearer
+credentials can be stored encrypted without being returned to the model.
+
+`prepare_custom_api_action` stores a validated write request but sends nothing.
+Only an operator can approve it in Channels. Approval binds the canonical request
+hash, provider revision, credential hash, business and one-hour expiry under a
+row lock. The request is marked RUNNING before dispatch, so concurrent approvals
+and replay cannot dispatch again. A lost acknowledgement or abandoned dispatcher
+becomes AMBIGUOUS without retry. HTTP acknowledgement is not proof of an external
+business outcome. Secret-bearing payloads are refused, known credential fields
+are redacted from responses, and all network requests still use pinned public
+addresses with redirects refused.
+
+| Native API | Operation |
+| --- | --- |
+| `GET /api/businesses/:id/research-provider-catalog` | Reviewed and account-imported providers |
+| `GET/POST /api/businesses/:id/custom-providers` | Inspect or import direct contracts |
+| `GET /api/businesses/:id/custom-api-actions` | Review exact requests and receipts |
+| `POST /api/businesses/:id/custom-api-actions/:action/approve` | Approve and dispatch once |
+| `DELETE /api/businesses/:id/custom-api-actions/:action` | Cancel a prepared request |
+| `POST /api/businesses/:id/research-datasets` | Import operator aggregates/reference labels |
+| `GET /api/businesses/:id/research-exports/:observation?section=keywords` | Download scoped CSV |
+
+### Pricing and verification
+
+`quote_research_batch` separates configured OpenRecord credit prices, public
+routes, unavailable capabilities and direct-provider costs that remain unknown.
+It performs no calls or payments. Existing credit debit/refund and monthly-limit
+transactions remain the source of truth; Channels exposes the current balance,
+rates and a distinct remove-limit action. Direct subscriptions and supplier
+agreements are not created by software. No universal pricing, zero markup,
+reseller entitlement, or automated payment checkout is claimed.
+
+Run `node scripts/verify-native-research.mjs --desktop` on Node 24 for the
+repeatable contracts, architecture checks, disposable-database integration
+proof and desktop channel test. The suite never calls paid providers. Native
+fixtures exercise each form separately and keep synthetic values out of
+production paths. Live provider credentials, commercial eligibility and paid
+collection results remain separate verification requirements. The reviewed
+catalog and operator import cover the providers listed in code, not every
+provider's whole API.

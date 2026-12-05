@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { Schema } from "effect"
 import { analyseSeo, renderSeoPlaybook, type SeoEvidence } from "./seo-playbook.js"
-import { SeoInvestigationInput } from "./seo-investigation.js"
+import { SeoInvestigationInput, SeoPlaybookInput } from "./seo-investigation.js"
 import { SEO_ENDPOINTS } from "./endpoints/defs-seo.js"
 import { findToolSpec } from "../agent-registry.js"
 
@@ -13,7 +13,7 @@ const evidence = [
   row("seo.traffic_history", { months: [{ year: 2025, month: 12, organicTraffic: 100, organicKeywords: 20 }, { year: 2026, month: 12, organicTraffic: 2100, organicKeywords: 200 }] }),
 ]
 
-describe("SEO reverse engineering", () => {
+describe("SEO investigation", () => {
   it("keeps estimated visits separate from volume and sampled shares separate from domain traffic", () => {
     const a = analyseSeo("rival.com", "Rival", evidence)
     expect(a.sampledKeywordVisits).toBe(100)
@@ -54,10 +54,19 @@ describe("SEO reverse engineering", () => {
     expect(html).toContain("not the whole domain")
     expect(html).toContain('id="playbook"')
   })
+  it("renders branded source-linked charts and selected analysis without external scripts", () => {
+    const a = analyseSeo("rival.com","Rival",[...evidence,row("research.statistics",{ n: 10,correlation: .6 })])
+    const html = renderSeoPlaybook(a,[],"2026-12-04","full","US",[],{ readerName: "Our business",accent: "#123456" })
+    expect(html).toContain("Prepared for Our business")
+    expect(html).toContain('aria-label="Sampled keyword to landing page flow"')
+    expect(html).toContain("research.statistics")
+    expect(html).not.toMatch(/<script|onload=|<iframe/)
+    expect(Schema.decodeUnknownEither(SeoPlaybookInput)({ domain: "rival.com",brand: "Rival",observationIds: [],moves: [],branding: { readerName: "Reader",accent: "red; background:url(https://bad.test)" } })._tag).toBe("Left")
+  })
   it("validates public domains and exposes read vs draft effects", () => {
     expect(Schema.decodeUnknownEither(SeoInvestigationInput)({ domain: "127.0.0.1", brand: "Rival" })._tag).toBe("Left")
     expect(Schema.decodeUnknownEither(SeoInvestigationInput)({ domain: "rival.com", brand: "Rival", market: "XX" })._tag).toBe("Left")
-    expect(findToolSpec("reverse_engineer_seo")).toMatchObject({ effect: "read" })
+    expect(findToolSpec("investigate_seo")).toMatchObject({ effect: "read" })
     expect(findToolSpec("build_seo_playbook")).toMatchObject({ effect: "record", replay: "deduplicated" })
   })
   it("preserves provider task failures and passes bounded pagination to pinned endpoints", () => {

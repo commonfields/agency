@@ -6,7 +6,7 @@ use crate::{
     theme::{Theme, type_},
 };
 use rune::{El, col, row};
-use rune_kit::TextInput;
+use rune_kit::{TextInput, TextArea};
 
 pub fn view(s: &App, t: &Theme) -> El {
     let p = s.channel_setup.as_ref().expect("channel setup");
@@ -24,10 +24,18 @@ pub fn view(s: &App, t: &Theme) -> El {
             label(
                 match p.kind {
                     Kind::NativeTools => "Registered tools",
+                    Kind::NativeApi => "Import a direct API",
+                    Kind::NativeCredentials => "Connect a provider",
+                    Kind::NativeActions => "Review exact API requests",
+                    Kind::ResearchDataset => "Import research data",
+                    Kind::ResearchExport => "Export research CSV",
+                    Kind::ResearchBilling => "Research credits and budget",
                     Kind::WordPress => "WordPress",
                     Kind::Webflow => "Webflow",
                     Kind::Research(id) => match id {
                         "github" => "GitHub research",
+                        "serpapi" => "SerpApi",
+                        "seo_data" => "DataForSEO",
                         "apollo" => "Apollo",
                         "hunter" => "Hunter",
                         "harvest" => "HarvestAPI",
@@ -96,13 +104,74 @@ pub fn view(s: &App, t: &Theme) -> El {
     if let Some(w) = &detail.warning {
         body = body.child(label(w.clone(), type_::XS, t.partial).wrap());
     }
+    if p.kind == Kind::ResearchBilling {
+        let k = super::kit(t);
+        body = body.child(label("Monthly OpenRecord research-credit limit in USD. Blank removes the limit. This does not limit direct-provider accounts. Configured rates below are OpenRecord credit prices, not a promise of vendor cost or zero markup.",type_::XS,t.muted_foreground).wrap())
+            .child(TextInput::new(&p.site).label("Monthly limit in USD").placeholder("For example: 25.00").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
+            .child(row().gap(8.0)
+                .child(button(t,"save-research-credit-budget","Save monthly limit",Variant::Primary).disabled(p.site.text.trim().is_empty()).on_press(|s: &mut App| s.save_channel()))
+                .child(button(t,"remove-research-credit-budget","Remove limit",Variant::Outline).on_press(|s: &mut App| s.channel_action(Action::Disconnect))));
+        for price in &detail.choices { body = body.child(label(price.title.clone(),type_::XS,t.foreground).wrap()); }
+        return body;
+    }
+    if p.kind == Kind::NativeActions {
+        for (i, action) in detail.choices.iter().enumerate() {
+            let approve = action.clone();
+            let cancel = action.clone();
+            body = body.child(col().w_full().gap(8.0)
+                .child(label(action.title.clone(),type_::XS,t.foreground).wrap().max_lines(2000))
+                .child(row().gap(8.0)
+                    .child(button(t,&format!("approve-native-request-{i}"),"Approve and send once",Variant::Primary).disabled(!action.bound).on_press(move |s: &mut App| s.channel_action(Action::Bind(approve.clone()))))
+                    .child(button(t,&format!("cancel-native-request-{i}"),"Cancel request",Variant::Outline).disabled(!action.bound).on_press(move |s: &mut App| s.channel_action(Action::Unbind(cancel.clone()))))));
+        }
+        if detail.choices.is_empty() { body = body.child(label("No API requests have been prepared for this business.",type_::SM,t.muted_foreground)); }
+        return body;
+    }
+    if matches!(p.kind, Kind::NativeApi | Kind::NativeCredentials | Kind::ResearchDataset | Kind::ResearchExport) {
+        let k = super::kit(t);
+        let (first, second, explanation, action) = match p.kind {
+            Kind::NativeApi => ("Provider ID (custom_name)","Provider name","Paste a JSON object with authentication and spec. spec is an OpenAPI 3 document with one public HTTPS server. The importer reports unsupported operations; no requests run during import. Provider origins cannot change after registration.","Import API contract"),
+            Kind::NativeCredentials => ("Find a provider by name or ID","Shared connection name","Choose a provider below. This key will be encrypted for your account and explicitly granted to this business. Its destination is the reviewed or imported provider origin listed below. Replacing an existing named key affects every business already granted it.","Save and grant key"),
+            Kind::ResearchDataset => ("Dataset title","SERIES or CLASSIFICATIONS","Paste {domain, rows}: rows are dated {date,treated,control} aggregates, or {expected,predicted,probabilityOfExpected} reference labels. The domain is bound by you and cannot be changed by the agent during analysis. These are operator-reported inputs, not verified outcomes. Keep customer and contact data out.","Import dataset"),
+            _ => ("Observation ID","Section to export","Choose keywords, pages, links, answers, months, snapshots, results, series or classifications. Exports include at most 1,000 rows; download metadata reports truncation. The selected observation must belong to this business.","Save CSV to Downloads"),
+        };
+        body = body.child(label(explanation,type_::XS,t.muted_foreground).wrap())
+            .child(TextInput::new(&p.site).label(first).on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
+            .child(TextInput::new(&p.username).label(second).on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().username).build(&k).w_full());
+        if p.kind == Kind::NativeCredentials {
+            body = body.child(TextInput::new(&p.secret).label("Provider credential").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full());
+        } else if p.kind != Kind::ResearchExport {
+            body = body.child(TextArea::new(&p.secret).label("JSON document").rows(10).on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full());
+        }
+        body = body.child(button(t,"save-native-configuration",action,Variant::Primary)
+            .disabled(p.site.text.trim().is_empty() || p.username.text.trim().is_empty() || (p.kind != Kind::ResearchExport && p.secret.text.trim().is_empty()))
+            .on_press(|s: &mut App| s.save_channel()));
+        let filter = p.site.text.trim().to_lowercase();
+        for (i, choice) in detail.choices.iter().filter(|c| p.kind != Kind::NativeCredentials || filter.is_empty() || c.title.to_lowercase().contains(&filter)).take(20).enumerate() {
+            if p.kind == Kind::NativeCredentials {
+                let id = choice.id.clone();
+                body = body.child(row().w_full().gap(8.0)
+                    .child(label(choice.title.clone(),type_::XS,t.muted_foreground).grow(1.0).min_w(0.0).wrap().max_lines(8))
+                    .child(button(t,&format!("choose-research-provider-{i}"),"Use provider",Variant::Outline).on_press(move |s: &mut App| { if let Some(setup) = s.channel_setup.as_mut() { setup.site.replace_text(&id); } })));
+            } else { body = body.child(label(choice.title.clone(),type_::XS,t.muted_foreground).wrap().max_lines(100)); }
+        }
+        return body;
+    }
     if p.kind == Kind::NativeTools {
         let k = super::kit(t);
+        body = body.child(row().gap(8.0)
+            .child(button(t,"import-api-contract","Import API",Variant::Outline).on_press(|s: &mut App| s.open_channel("native_api")))
+            .child(button(t,"connect-imported-api","Connect provider",Variant::Outline).on_press(|s: &mut App| s.open_channel("native_credentials")))
+            .child(button(t,"review-api-requests","Review API requests",Variant::Outline).on_press(|s: &mut App| s.open_channel("native_actions"))))
+            .child(row().gap(8.0)
+                .child(button(t,"import-research-dataset","Import dataset",Variant::Outline).on_press(|s: &mut App| s.open_channel("research_dataset")))
+                .child(button(t,"export-research-csv","Export CSV",Variant::Outline).on_press(|s: &mut App| s.open_channel("research_export")))
+                .child(button(t,"research-credit-settings","Credits and budget",Variant::Outline).on_press(|s: &mut App| s.open_channel("research_billing"))));
         body = body.child(label("Give a reviewed research capability a name for this business. This grants no provider credentials or write permissions. Ask the agent for the capability ID if you are unsure.", type_::XS, t.muted_foreground).wrap())
             .child(label("Tool name", type_::XS_MEDIUM, t.foreground))
             .child(TextInput::new(&p.username).label("Tool name").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().username).build(&k).w_full())
-            .child(label("Capability ID", type_::XS_MEDIUM, t.foreground))
-            .child(TextInput::new(&p.site).label("Capability ID").placeholder("For example: gtm.accounts or tools.github_read").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
+            .child(label("Capability ID or JSON manifest", type_::XS_MEDIUM, t.foreground))
+            .child(TextArea::new(&p.site).rows(3).label("Capability ID or JSON manifest").placeholder("gtm.accounts, tools.github_read, or a WORKFLOW / CUSTOM_API_READ JSON manifest").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
             .child(label("When the agent should use it", type_::XS_MEDIUM, t.foreground))
             .child(TextInput::new(&p.secret).label("Tool description").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full())
             .child(label("Saving a changed tool under the same name advances its revision. Old revisions stop working; the agent must inspect the new one.", type_::XS, t.muted_foreground).wrap())
@@ -147,6 +216,8 @@ pub fn view(s: &App, t: &Theme) -> El {
             if let Kind::Research(id) = p.kind {
                 let url = match id {
                     "github" => "https://github.com/settings/personal-access-tokens/new",
+                    "serpapi" => "https://serpapi.com/manage-api-key",
+                    "seo_data" => "https://app.dataforseo.com/api-access",
                     "apollo" => "https://app.apollo.io/#/settings/integrations/api",
                     "hunter" => "https://hunter.io/api-keys",
                     "harvest" => "https://harvestapi.io",

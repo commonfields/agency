@@ -316,6 +316,8 @@ impl Client {
         });
         for (key, title, purpose) in [
             ("github_data", "GitHub research", "Read repository data through a connected token or the restricted GitHub CLI."),
+            ("seo_data", "DataForSEO", "Historical rankings, backlinks, traffic estimates and consumer AI search samples."),
+            ("serpapi", "SerpApi", "Independent Google AI Mode collection and explicit fallback searches."),
             ("apollo", "Apollo", "Target companies, hiring, technology and decision-maker research."),
             ("hunter", "Hunter", "Work-email finding and separate deliverability assessments."),
             ("harvest", "HarvestAPI", "Public LinkedIn posts for a confirmed profile."),
