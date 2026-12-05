@@ -1,8 +1,8 @@
 //! Shared pieces of the workspace pages: one canvas, one section, one strip of
 //! figures, one table, so every page lines up the same way.
 //!
-//! Pages draw on the canvas Home draws on ([`canvas`]): one inset sheet, with
-//! sections, figures and tables straight on it and no boxes inside. A row of
+//! Pages draw straight on the content panel ([`canvas`]): sections, figures
+//! and tables on it, with no sheet behind them and no boxes inside. A row of
 //! sections is laid out by [`cols`]: they share the row's width equally and
 //! stretch to the tallest one, so neighbours never end at different edges.
 
@@ -17,25 +17,10 @@ pub const VALUE: rune::TextStyle = rune::TextStyle::new(24.0, 600.0).lh(30.0).fe
 /// Numbers in tables.
 pub const NUM: rune::TextStyle = type_::SM_13.features("'tnum' 1");
 
-/// The faint sheet Home's brief sits on, inside the content panel.
-pub fn paper(t: &Theme) -> Color {
-    t.foreground.alpha(if t.dark { 0.035 } else { 0.025 })
-}
-
-/// A page on the canvas: the inset sheet Home draws on, 12 points in from the
-/// panel's edges, with the page scrolling inside it.
-pub fn canvas(t: &Theme, key: &str, body: El) -> El {
-    col().key(key.to_string()).w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).child(
-        col()
-            .key(format!("{key}-paper"))
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .radius(16.0)
-            .fill(paper(t))
-            .clip_rounded(16.0)
-            .child(col().key(format!("{key}-scroll")).w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: false })),
-    )
+/// A page on the canvas: straight on the content panel, with no sheet or
+/// card behind it, scrolling as one.
+pub fn canvas(_t: &Theme, key: &str, body: El) -> El {
+    col().key(key.to_string()).w_full().grow(1.0).min_h(0.0).px(12.0).child(body).scroll(ScrollSpec { stick_bottom: false })
 }
 
 /// One figure in a strip: what it counts, the number, an optional change, and a short foot.

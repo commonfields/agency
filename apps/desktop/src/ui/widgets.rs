@@ -331,13 +331,13 @@ pub fn skeleton(t: &Theme, rows: usize) -> El {
                 .w_full()
                 .gap(10.0)
                 .py(18.0)
-                .px(18.0)
                 .child(bar(120.0, 18.0))
                 .child(bar(560.0, 14.0))
                 .child(bar(280.0, 10.0)),
         );
     }
-    shadows(c.radius(12.0).fill(t.card).clip_rounded(12.0), &t.card_shadow)
+    // Loading, on the canvas as the page will be: bars with no card around them.
+    c
 }
 
 /// A failed load, in words, with a way to try again.
