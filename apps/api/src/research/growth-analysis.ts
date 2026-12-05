@@ -37,6 +37,7 @@ export const availability = (ctx: ToolContext, ids: ReadonlyArray<string>) => Ef
 }))
 export const recentEvidence = (ctx: ToolContext, subjects: ReadonlyArray<string>) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
+  if (!subjects.length) return []
   return yield* sql`SELECT id, operation, subject, status, observed_at FROM research_observations
     WHERE business_id = ${ctx.businessId} AND account_id = ${ctx.accountId} AND subject IN ${sql.in([...new Set(subjects)])} ORDER BY created_at DESC LIMIT 60`
 })

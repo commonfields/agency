@@ -164,6 +164,24 @@ suite("research (disposable PostgreSQL)", () => {
     expect((await pool.query("SELECT count(*) FROM agent_artifacts WHERE business_id=$1", [b.businessId])).rows[0].count).toBe("0")
   })
 
+  it("remembers buying signals per list so a later run marks only what is new", async () => {
+    const a = await fixture(), b = await fixture()
+    const save = async (items: unknown[], key: string) => String((await pool.query(`INSERT INTO research_observations(account_id,business_id,request_key,source,operation,subject,question,params,status,findings,requested_by_user_id,observed_at)
+      VALUES($1,$2,$3,'CONNECTED_ACCOUNT','signals.linkedin_posts','crm','TEST signals','{"input":{}}','OBSERVED',$4,$5,now()) RETURNING id`, [a.accountId, a.businessId, key.repeat(64), { source: "linkedin", query: "crm", post: null, next: null, items }, a.userId])).rows[0].id)
+    const post = (id: string, name: string) => ({ kind: "post", id, url: `https://www.linkedin.com/feed/update/${id}`, at: new Date().toISOString(), text: "Looking for an alternative to OldCRM", person: { name, headline: `Head of Sales at ${name}co`, url: `https://www.linkedin.com/in/${name}` }, engagement: 3 })
+    const first = await save([post("p1", "Ana")], "e"), second = await save([post("p1", "Ana"), post("p2", "Bo")], "f")
+    const list = { listName: "CRM switchers", buyerTitles: ["head of sales"] }
+    expect((await tool(a.ctx, "plan_buying_signals", { offer: "CRM for small teams", buyer: "sales leaders" })).right.data.workflow.length).toBeGreaterThan(5)
+    const run1 = await tool(a.ctx, "build_signal_list", { ...list, observationIds: [first] })
+    expect(run1.right.data).toMatchObject({ baseline: true, coverage: { kept: 1, accounts: 1 } })
+    const run2 = await tool(a.ctx, "build_signal_list", { ...list, observationIds: [second] })
+    expect(run2.right.data.baseline).toBe(false)
+    expect(run2.right.data.accounts.filter((x: { isNew: boolean }) => x.isNew).map((x: { name: string }) => x.name)).toEqual(["Boco"])
+    expect((await tool(b.ctx, "build_signal_list", { ...list, observationIds: [second] }))._tag).toBe("Left")
+    expect((await pool.query("SELECT count(*)::int AS n FROM research_seen_keys WHERE business_id=$1", [a.businessId])).rows[0].n).toBe(2)
+    expect((await pool.query("SELECT count(*)::int AS n FROM research_seen_keys WHERE business_id=$1", [b.businessId])).rows[0].n).toBe(0)
+  })
+
   it("declares the native research tools, with only run_research saving evidence, and no outside-service tools", () => {
     const names = agentDeclarations.map(d => d.name)
     for (const n of ["cross_source_marketing_investigation", "find_research_capabilities", "run_research", "read_research_evidence", "research_timeline"]) expect(names).toContain(n)

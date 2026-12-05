@@ -22,6 +22,7 @@ import { sharedCredentialFor, sharedCredentialInfo } from "../shared-credentials
 import { SEARCH_PRODUCT_ENDPOINTS } from "./defs-search-products.js"
 import { GTM_ENDPOINTS } from "./defs-gtm.js"
 import { SOCIAL_ENDPOINTS } from "./defs-social.js"
+import { SIGNAL_ENDPOINTS } from "./defs-signals.js"
 import { BUSINESS_ENDPOINTS } from "./defs-business.js"
 import { GENERATED_ENDPOINTS } from "./generated.js"
 import { BLUESKY_ENDPOINTS, META_ENDPOINTS, WIKI_MORE } from "./defs-more.js"
@@ -30,7 +31,7 @@ import { balanceOf, budgetOf, finishCall, platformServes, setBudget, priceOf, re
 import { CONNECTABLE, provider as providerOf } from "./providers.js"
 import type { AnyEndpoint, Provider } from "./types.js"
 
-export const ENDPOINTS: ReadonlyArray<AnyEndpoint> = [...SEARCH_PRODUCT_ENDPOINTS, ...GTM_ENDPOINTS, ...SOCIAL_ENDPOINTS, ...PUBLIC_ENDPOINTS, ...ACCOUNT_ENDPOINTS, ...CONNECTED_GOOGLE_ENDPOINTS, ...META_ENDPOINTS, ...BLUESKY_ENDPOINTS, ...WIKI_MORE, ...SEO_ENDPOINTS, ...CRM_ENDPOINTS, ...BUSINESS_ENDPOINTS, ...GENERATED_ENDPOINTS]
+export const ENDPOINTS: ReadonlyArray<AnyEndpoint> = [...SEARCH_PRODUCT_ENDPOINTS, ...GTM_ENDPOINTS, ...SOCIAL_ENDPOINTS, ...SIGNAL_ENDPOINTS, ...PUBLIC_ENDPOINTS, ...ACCOUNT_ENDPOINTS, ...CONNECTED_GOOGLE_ENDPOINTS, ...META_ENDPOINTS, ...BLUESKY_ENDPOINTS, ...WIKI_MORE, ...SEO_ENDPOINTS, ...CRM_ENDPOINTS, ...BUSINESS_ENDPOINTS, ...GENERATED_ENDPOINTS]
 const context = (businessId: string, providerId: string) => `research:${businessId}:${providerId}`
 const transport = Effect.map(Effect.serviceOption(ResearchHttp), Option.getOrUndefined)
 
