@@ -13,6 +13,7 @@ import { obj, arr, num, txt } from "./endpoints/defs-public.js"
 import { SignalItems, type SignalItem } from "./endpoints/defs-signals.js"
 import { availability, loadObservations, recentEvidence, scope, type Observation } from "./growth-analysis.js"
 import { Domain, normalizeDomain } from "./inputs.js"
+import { rememberKeys } from "./seen-keys.js"
 import { esc, link, num as fmt, page, ReportBranding, table } from "./report-kit.js"
 
 const DAY = 864e5
@@ -143,20 +144,7 @@ export const rankAccounts = (rows: ReadonlyArray<Observation>, signals: Readonly
   }).sort((a, b) => b.score - a.score || b.types - a.types)
 }
 
-/** Records every key; returns the ones never shown before, and whether this is the list's first run. */
-const remember = (ctx: ToolContext, listName: string, keys: ReadonlyArray<string>) => Effect.gen(function*() {
-  const sql = yield* SqlClient.SqlClient
-  const before = Number((yield* sql`SELECT count(*)::int AS n FROM buying_signal_keys WHERE business_id = ${ctx.businessId} AND list_name = ${listName}`)[0]?.["n"] ?? 0)
-  const fresh = new Set<string>()
-  for (let k = 0; k < keys.length; k += 200) {
-    const chunk = [...new Set(keys.slice(k, k + 200))]
-    const inserted = yield* sql`INSERT INTO buying_signal_keys ${sql.insert(chunk.map(key => ({ account_id: ctx.accountId, business_id: ctx.businessId, list_name: listName, key })))}
-      ON CONFLICT (business_id, list_name, key) DO UPDATE SET last_seen_at = now() RETURNING key, (xmax = 0) AS inserted`
-    for (const r of inserted) if (r["inserted"] === true) fresh.add(String(r["key"]))
-  }
-  return { fresh, baseline: before === 0 }
-})
-
+const scopeOf = (listName: string) => `signals:${listName}`
 export const renderSignalList = (i: SignalListInput, accounts: ReadonlyArray<Account>, extracted: ReturnType<typeof extractSignals>, baseline: boolean, engaged: number, date: string) => {
   const emails = accounts.reduce((s, a) => s + a.emails.length, 0), fresh = accounts.filter(a => a.isNew).length
   const rows = accounts.slice(0, 200).map((a, n) => [String(n + 1), `${a.domain ? link(`https://${a.domain}`, a.name) : esc(a.name)}${a.isNew && !baseline ? ' <span class="pill seen">New</span>' : ""}`, `<strong>${a.score}</strong>`, esc(a.why),
@@ -178,7 +166,8 @@ const NEEDED = ["signals.linkedin_posts", "signals.linkedin_comments", "signals.
 export const planBuyingSignals = (ctx: ToolContext, i: typeof SignalPlanInput.Type) => Effect.gen(function*() {
   yield* scope(ctx)
   const sql = yield* SqlClient.SqlClient
-  const lists = yield* sql`SELECT list_name, count(*)::int AS signals, max(first_seen_at) AS last_new FROM buying_signal_keys WHERE business_id = ${ctx.businessId} GROUP BY list_name ORDER BY max(last_seen_at) DESC LIMIT 20`
+  const lists = (yield* sql`SELECT scope, count(*)::int AS signals, max(first_seen_at) AS last_new FROM research_seen_keys WHERE business_id = ${ctx.businessId} AND scope LIKE 'signals:%' GROUP BY scope ORDER BY max(last_seen_at) DESC LIMIT 20`)
+    .map(r => ({ listName: String(r["scope"]).slice("signals:".length), signals: r["signals"], lastNew: r["last_new"] }))
   return { summary: `Buying-signal plan for "${i.offer.slice(0, 60)}" sold to ${i.buyer.slice(0, 60)}`, citations: [], data: { offer: i.offer, buyer: i.buyer, competitors: i.competitors ?? [], savedLists: lists,
     saved: yield* recentEvidence(ctx, (i.competitors ?? []).map(c => c.toLowerCase())), capabilities: yield* availability(ctx, NEEDED),
     workflow: [
@@ -200,7 +189,7 @@ export const buildSignalList = (ctx: ToolContext, i: SignalListInput) => Effect.
   const rows = yield* loadObservations(ctx, i.observationIds)
   const extracted = extractSignals(rows, i)
   const engaged = rows.reduce((s, r) => { const p = readItems(r.findings); return s + (p._tag === "Some" ? p.value.items.length : 0) }, 0)
-  const { fresh, baseline } = yield* remember(ctx, i.listName, extracted.signals.map(s => s.key))
+  const { fresh, baseline } = yield* rememberKeys(ctx, scopeOf(i.listName), extracted.signals.map(s => s.key))
   const accounts = rankAccounts(rows, extracted.signals, extracted.windows, fresh)
   const date = rows.map(r => r.observedAt).sort().at(-1)!.slice(0, 10)
   const content = renderSignalList(i, accounts, extracted, baseline, engaged, date)

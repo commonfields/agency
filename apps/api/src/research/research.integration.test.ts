@@ -178,8 +178,8 @@ suite("research (disposable PostgreSQL)", () => {
     expect(run2.right.data.baseline).toBe(false)
     expect(run2.right.data.accounts.filter((x: { isNew: boolean }) => x.isNew).map((x: { name: string }) => x.name)).toEqual(["Boco"])
     expect((await tool(b.ctx, "build_signal_list", { ...list, observationIds: [second] }))._tag).toBe("Left")
-    expect((await pool.query("SELECT count(*)::int AS n FROM buying_signal_keys WHERE business_id=$1", [a.businessId])).rows[0].n).toBe(2)
-    expect((await pool.query("SELECT count(*)::int AS n FROM buying_signal_keys WHERE business_id=$1", [b.businessId])).rows[0].n).toBe(0)
+    expect((await pool.query("SELECT count(*)::int AS n FROM research_seen_keys WHERE business_id=$1", [a.businessId])).rows[0].n).toBe(2)
+    expect((await pool.query("SELECT count(*)::int AS n FROM research_seen_keys WHERE business_id=$1", [b.businessId])).rows[0].n).toBe(0)
   })
 
   it("declares the native research tools, with only run_research saving evidence, and no outside-service tools", () => {
