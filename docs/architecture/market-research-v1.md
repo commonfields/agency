@@ -175,6 +175,74 @@ sandbox and offline. Shares describe the selected sample, not domain totals.
 Missing visit estimates are not replaced with search volume. Branded questions
 are excluded from AI visibility denominators; mentions are not recommendations.
 
+## Growth analysis
+
+`investigate_growth` (domain, brand, `full` or `content` mode, market) returns
+the collection plan and which sources are connected. It spends nothing.
+`build_growth_report` takes explicit observation IDs, dated moves, plays and
+reviewed findings, each citing those IDs, and saves a REPORT artifact.
+
+Computed in code from the selected evidence, never by the model:
+
+- monthly growth from `seo.traffic_history`, and the inflection: the month
+  where average growth over it and the next two months beats the three before
+  by the most;
+- lift around each cluster of moves (moves under 31 days apart share one
+  lift): average growth from the move's month through two months after,
+  minus the two months before;
+- per channel, Spearman correlation of monthly move counts with growth at
+  0, 1 and 2 months, only with 12 months of history and 5 moves;
+- per platform, posts ranked by that platform's engagement (views on YouTube,
+  TikTok and X; likes plus comments on Instagram; reactions on LinkedIn),
+  posts under seven days old left out, the top quarter compared with the
+  bottom half on counted text and format traits, and fastest spreaders by
+  engagement per day. Under 20 ranked posts the report says there are too few
+  to call a pattern.
+
+Patterns read from images (house style, formulas) are reviewed findings,
+labelled Seen or Inferred. A lift lines a move up with growth; it does not
+show the move caused it.
+
+## Seasonal campaign analysis
+
+`investigate_seasonal_campaign` takes one to five brands the user named and a
+holiday (`black_friday`, `christmas`, `singles_day`, `valentines`,
+`mothers_day_us`, `halloween`, or a custom name with `day0` and `peakEnd`). It
+computes day 0 and the two seasons to compare: last year and this year so far
+while the season is ahead or running, otherwise the season just over and the
+one before. Windows are baseline (days -70 to -42), ramp (-28 to -1), peak
+(day 0 to peak end) and after (14 days). The verdict is final 14 days after
+the peak ends.
+
+`build_seasonal_report` assigns evidence to each brand by its domain, official
+handles, Meta page IDs and search queries that name it, then computes per week
+(12 weeks before day 0 to 2 after) paid ads live, creator collab posts, owned
+posts and other dated moves. Spend is estimated per week as low, mid and high:
+Meta ads at $150 per live ad per day ($50 to $400), paid collab posts by the
+creator's follower tier, owned posts at $1,000 ($150 to $3,000), PR events at
+$100,000 ($30,000 to $200,000). Google ads, gifted and affiliate posts are
+listed as not estimated. Search interest is expressed against the brand's
+usual level in the baseline weeks. TikTok Shop units sold come only from the
+difference between two dated snapshots of the same listings; lookalike
+listings are counted apart.
+
+Six tests are graded from the evidence (demand rose, reach was cheap, sales
+rose, spend paid back, price held, demand was kept). A reviewed reading with
+its own evidence fills a test the evidence cannot compute; it never replaces
+a computed grade. The verdict is Worked only when sales rose and three other
+tests pass, Didn't work when sales or payback fail, Too early to call before
+the final date or without a sales result, and Mixed otherwise.
+
+### Collectors
+
+`social.instagram_posts`, `social.tiktok_account`, `social.tiktok_search`,
+`social.youtube_channel_videos`, `social.x_posts`,
+`social.linkedin_company_posts`, `ads.google_transparency`, `ads.meta_pages`,
+`ads.meta_page_ads` and `commerce.tiktok_shop` use the business's ScrapeCreators
+connection and return one shared post, ad or listing shape.
+`seo.search_trend` reads weekly relative search interest through the SEO data
+connection. Each page is stored as returned; nothing is scaled to a total.
+
 ## Collection, analysis and report coverage
 
 Consumer-product capabilities call direct collector APIs: `ai.chatgpt_search`,

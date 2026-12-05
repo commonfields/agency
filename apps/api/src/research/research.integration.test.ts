@@ -137,6 +137,33 @@ suite("research (disposable PostgreSQL)", () => {
     expect((await pool.query("SELECT count(*) FROM agent_artifacts WHERE business_id=$1", [b.businessId])).rows[0].count).toBe("0")
   })
 
+  it("builds growth and seasonal reports from scoped evidence only", async () => {
+    const a = await fixture(), b = await fixture()
+    const save = async (operation: string, subject: string, findings: unknown, key: string) => String((await pool.query(`INSERT INTO research_observations(account_id,business_id,request_key,source,operation,subject,question,params,status,findings,requested_by_user_id,observed_at)
+      VALUES($1,$2,$3,'CONNECTED_ACCOUNT',$4,$5,'TEST growth',$6,'OBSERVED',$7,$8,now()) RETURNING id`, [a.accountId, a.businessId, key.repeat(64), operation, subject, { input: {} }, findings, a.userId])).rows[0].id)
+    const history = await save("seo.traffic_history", "rival.com", { months: [1, 2, 3, 4, 5, 6, 7, 8].map(m => ({ year: 2026, month: m, organicTraffic: m < 5 ? 100 : 100 * 2 ** (m - 4), organicKeywords: null })) }, "c")
+    const posts = await save("social.tiktok_search", "rival black friday", { platform: "tiktok", account: null, query: "Rival black friday", next: null, posts: [{ id: "v1", url: "https://www.tiktok.com/@c/video/1", publishedAt: "2026-11-20T00:00:00Z", text: "Rival deal <script>x</script>", image: null, views: 900, likes: 9, comments: 1, shares: null, saves: null, paid: true, author: "creator", authorFollowers: 20000, durationS: 20 }] }, "d")
+    const plan = await tool(a.ctx, "investigate_growth", { domain: "rival.com", brand: "Rival" })
+    expect(plan.right.data.workflow.length).toBeGreaterThan(10)
+    const growth = { domain: "rival.com", brand: "Rival", observationIds: [history, posts], moves: [{ date: "2026-05-02", channel: "Ads", title: "Meta ads start", label: "SEEN", evidenceIds: [history] }], plays: [] }
+    const built = await tool(a.ctx, "build_growth_report", growth)
+    expect(built.right.artifacts[0]).toMatchObject({ kind: "REPORT", format: "HTML" })
+    expect(built.right.data.inflection).toBe("2026-05")
+    expect((await tool(a.ctx, "build_growth_report", growth)).right.data.saved).toBe(false)
+    expect((await tool(b.ctx, "build_growth_report", growth))._tag).toBe("Left")
+    expect((await tool(a.ctx, "build_growth_report", { ...growth, moves: [{ ...growth.moves[0], evidenceIds: [randomUUID()] }] })).right.data.status).toBe("INVALID_EVIDENCE")
+    const seasonal = await tool(a.ctx, "investigate_seasonal_campaign", { brands: [{ name: "Rival", domain: "rival.com" }], holiday: "black_friday" })
+    expect(seasonal.right.data.seasons).toHaveLength(2)
+    const report = { brands: [{ name: "Rival", domain: "rival.com" }], holiday: "black_friday", observationIds: [posts], moves: [], plays: [] }
+    const saved = await tool(a.ctx, "build_seasonal_report", report)
+    expect(saved.right.data.brands[0].verdict).toBe("Too early to call")
+    const html = (await pool.query("SELECT content FROM agent_artifact_versions WHERE artifact_id=$1", [saved.right.artifacts[0].id])).rows[0].content
+    expect(html).toContain("@creator")
+    expect(html).not.toContain("<script>x")
+    expect((await tool(a.ctx, "build_seasonal_report", { ...report, moves: [{ date: "2026-11-20", brand: "Somebody else", channel: "Search and PR", title: "Event", label: "SEEN", evidenceIds: [posts] }] })).right.data.status).toBe("INVALID_INPUT")
+    expect((await pool.query("SELECT count(*) FROM agent_artifacts WHERE business_id=$1", [b.businessId])).rows[0].count).toBe("0")
+  })
+
   it("declares the native research tools, with only run_research saving evidence, and no outside-service tools", () => {
     const names = agentDeclarations.map(d => d.name)
     for (const n of ["cross_source_marketing_investigation", "find_research_capabilities", "run_research", "read_research_evidence", "research_timeline"]) expect(names).toContain(n)

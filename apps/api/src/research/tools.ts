@@ -29,6 +29,8 @@ import { researchNet } from "./net.js"
 import { balanceOf, budgetOf, recentCalls, spendSince, usd } from "./endpoints/metering.js"
 import { isRefused, type AnyCapability, type Observed, type Refused, type TimelineEvent } from "./types.js"
 import { buildSeoPlaybook, seoDeclarations, SeoInvestigationInput, SeoPlaybookInput, startSeoInvestigation } from "./seo-investigation.js"
+import { buildGrowthReport, growthDeclarations, GrowthInvestigationInput, GrowthReportInput, startGrowthInvestigation } from "./growth-analysis.js"
+import { buildSeasonalReport, seasonalDeclarations, SeasonalInvestigationInput, SeasonalReportInput, startSeasonalInvestigation } from "./seasonal-campaign.js"
 
 const scoped = (accountId: string, businessId: string) => Effect.gen(function*() {
   if (!(yield* (yield* BusinessRepository).getScoped(accountId, businessId))) return yield* Effect.fail(new AgentNotInScope())
@@ -361,6 +363,8 @@ export const readResearchCredit = (ctx: ToolContext, args: typeof CreditInput.Ty
 
 export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
   ...seoDeclarations,
+  ...growthDeclarations,
+  ...seasonalDeclarations,
   { name: "cross_source_marketing_investigation",
     description: "Start or re-plan a marketing investigation around the owner's objective: which research capabilities are available now (and why any are not), research already saved for the companies involved, internal evidence to read, and the method (competing explanations, SEEN/ESTIMATED/INFERRED labels, and the choice to propose, ask, keep investigating or recommend no action). Read-only.",
     parametersJsonSchema: JSONSchema.make(FrameInput) },
@@ -390,12 +394,16 @@ export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
     parametersJsonSchema: JSONSchema.make(TimelineInput) },
 ]
 /** Tools that save research observations; the rest only read. */
-export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research", "build_seo_playbook"])
+export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research", "build_seo_playbook", "build_growth_report", "build_seasonal_report"])
 
 export const dispatchResearch = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {
   const decode = <A, I>(schema: Schema.Schema<A, I>) => Schema.decodeUnknown(schema, { onExcessProperty: "error" })(raw)
   if (name === "investigate_seo") return yield* startSeoInvestigation(ctx, yield* decode(SeoInvestigationInput))
   if (name === "build_seo_playbook") return yield* buildSeoPlaybook(ctx, yield* decode(SeoPlaybookInput))
+  if (name === "investigate_growth") return yield* startGrowthInvestigation(ctx, yield* decode(GrowthInvestigationInput))
+  if (name === "build_growth_report") return yield* buildGrowthReport(ctx, yield* decode(GrowthReportInput))
+  if (name === "investigate_seasonal_campaign") return yield* startSeasonalInvestigation(ctx, yield* decode(SeasonalInvestigationInput))
+  if (name === "build_seasonal_report") return yield* buildSeasonalReport(ctx, yield* decode(SeasonalReportInput))
   if (name === "run_research") return yield* runResearch(ctx, yield* decode(RunInput))
   if (name === "research_company") return yield* researchCompany(ctx, yield* decode(CompanyInput))
   if (name === "ask_ai_assistants") return yield* askAiAssistants(ctx, yield* decode(AskInput))
