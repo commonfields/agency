@@ -124,10 +124,7 @@ engagement are inspiration evidence, not customer acquisition or ROI.
 
 ## Direct local-business research
 
-OpenRecord implements its own orchestration over documented provider APIs; it
-neither embeds Treg code nor calls Treg's hosted service. Treg's current license
-requires prior written authorization for commercial embedded use. Reference:
-https://raw.githubusercontent.com/superdesigndev/treg/main/LICENSE.
+OpenRecord runs its own orchestration over each provider's documented API.
 
 `local_business.read` includes MapsData category search/validation, region names,
 usage and `bulk_validate`, which pins `dry_run=true` and creates no job. Inspect

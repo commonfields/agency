@@ -77,7 +77,7 @@ export const LOCAL_BUSINESS_CAPABILITIES: ReadonlyArray<AnyCapability> = [
         "Use judge to classify bounded evidence with choice criteria. Arithmetic and hard filters belong in code. Model decisions are inferences.",
         "Provider credits and subscription rates apply directly. Inspect their current billing and spending limits before research; no fixed $0.08 price or dollar ceiling is promised.",
         "Save a cited table with create_artifact, including identities, contacts, fit reasons, ad evidence, ranks, unknowns and dates. Outreach and publishing keep their approval flows.",
-      ] }, coverage: { note: "OpenRecord orchestration with direct provider connections. No treg account or service is used." } }
+      ] }, coverage: { note: "OpenRecord orchestration with direct provider connections." } }
     }),
   },
   { id: "local_business.read", platform: "local_business", title: "Research a local business with direct providers", description: "Run a typed step from local_business.plan: Maps search, reviews, contacts, social profiles, Meta/Google ads, web research, Maps rank, category/region lookup, usage and a no-job dry run, bounded bulk discovery or evidence classification. Requires the step's own provider connection. Billed by that provider.", source: "CONNECTED_ACCOUNT", label: "SEEN", cache: "day", input: LocalReadInput, subject: (i: typeof LocalReadInput.Type) => `${i.operation}: ${JSON.stringify(i.parameters)}`.slice(0,300), run: localBusinessRead },

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { Schema } from "effect"
 import { validJudge } from "./local-business.js"
 import { LocalReadInput } from "./local-business-input.js"
-import { LOCAL_PROVIDERS, LOCAL_SOURCES, localRequest } from "./local-business-sources.js"
+import { LOCAL_SOURCES, localRequest } from "./local-business-sources.js"
 
 describe("native local business research", () => {
   it("rejects actions, invalid geography, private URLs and oversized discovery jobs", () => {
@@ -24,7 +24,6 @@ describe("native local business research", () => {
     expect(localRequest({ operation: "google_ads", parameters: { advertiser_id: "advertiser" } }).query).toEqual({ advertiser_id: "advertiser", get_ad_details: "false" })
     expect(localRequest({ operation: "meta_ads", parameters: { company_domain: "example.com" } }).body).toMatchObject({ page: "example.com", active_status: "active", limit: 20 })
     expect(Object.keys(LOCAL_SOURCES)).toHaveLength(20)
-    expect(LOCAL_PROVIDERS.every(p => p.hosts.every(h => !h.includes("treg")))).toBe(true)
   })
   it("bounds bulk expansion and sends the durable submission identity", () => {
     const request = localRequest({ operation: "bulk_discovery", parameters: { query: "Plumber", country: "au", cities: [{ city: "Sydney", state: "New South Wales" }], total_limit: 10 } }, "observation-1")

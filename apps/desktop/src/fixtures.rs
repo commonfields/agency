@@ -1412,6 +1412,28 @@ pub fn channels_wordpress(s: &mut App) {
         site: rune::TextEdit::new("https://northstar.test"), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
         busy: false, authorizing: false, error: None, confirming_disconnect: false });
 }
+/// A direct research provider with an explicitly granted account key; no network.
+pub fn channels_registered_tools(s: &mut App) {
+    channels(s);
+    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::NativeTools,
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-tool".into(), id: "fixture-tool".into(), title: "Company research · revision 2".into(), bound: true },
+        ] }), site: rune::TextEdit::new("gtm.accounts"), username: rune::TextEdit::new("Buyer accounts"), secret: rune::TextEdit::new("Find matching company accounts before contact enrichment"),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
+pub fn channels_shared_research(s: &mut App) {
+    channels(s);
+    if let Load::Ready(status) = &mut s.channel_status {
+        status.research.push(crate::channel_status::Row { key: "apollo", mark: "apollo", title: "Apollo", purpose: "Target companies, hiring and decision-maker research.", identity: None, state: Some(crate::channel_status::State::Connected) });
+    }
+    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Research("apollo"),
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-shared".into(), id: "fixture-shared".into(), title: "Agency research".into(), bound: true },
+        ] }), site: rune::TextEdit::new(""), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
 pub fn channels_google(s: &mut App) {
     channels(s);
     s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,
@@ -1638,4 +1660,38 @@ pub fn agent_report_table(s: &mut App) {
         artifact.title="Denmark DJs: initial research".into();
         artifact.content=format!("# Denmark DJs: initial research\n\nPublic evidence and inferred fit remain separate.\n\n```ui\n{view}\n```\n\n## Next step\nVerify the current sources before outreach.");
     }
+}
+
+fn research_form(s: &mut App, kind: crate::channel_setup::Kind, site: &str, username: &str, content: &str, warning: &str) {
+    channels(s);
+    s.channel_setup = Some(crate::channel_setup::Setup {
+        generation: 1, business: s.active.clone().unwrap(), kind,
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: Some(warning.into()), choices: vec![] }),
+        site: rune::TextEdit::new(site), username: rune::TextEdit::new(username),
+        secret: if kind == crate::channel_setup::Kind::NativeCredentials { rune::TextEdit::new(content).secure() } else { rune::TextEdit::new(content) },
+        busy: false, authorizing: false, error: None, confirming_disconnect: false,
+    });
+}
+pub fn channels_api_import(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeApi, "custom_example", "Example direct API", r#"{"authentication":{"kind":"bearer"},"spec":{"openapi":"3.0.3","servers":[{"url":"https://api.example.com"}],"paths":{"/items":{"get":{"operationId":"listItems"}}}}}"#, "Fixture: no provider requests or keys.");
+}
+pub fn channels_custom_credentials(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeCredentials, "custom_example", "Agency API", "", "Credentials are encrypted and explicitly granted to this business.");
+    s.channel_setup.as_mut().unwrap().loaded = Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![crate::channel_setup::Choice { id: "custom_example".into(), connection: "custom_example".into(), title: "Example direct API (custom_example)\nhttps://api.example.com".into(), bound: false }] });
+}
+pub fn channels_api_actions(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeActions, "", "", "", "Review the exact request. Approval sends it once; a lost acknowledgement never triggers automatic replay.");
+    if let Load::Ready(detail) = &mut s.channel_setup.as_mut().unwrap().loaded { detail.choices.push(crate::channel_setup::Choice { id: "00000000-0000-4000-8000-000000000001".into(), connection: "ab".repeat(32), title: "Example API · createItem · PREPARED\nPOST https://api.example.com/items\n{\n  \"body\": {\"title\": \"Reviewed item\"}\n}\nProvider credits may apply. No credential appears in this preview.".into(), bound: true }); }
+}
+pub fn channels_workflow(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeTools, r#"{"kind":"WORKFLOW","instructions":"Compare dated source evidence and retain counterexamples before proposing a change.","endpoints":["seo.keyword_history","ai.google_ai_mode"]}"#, "Our research method", "Use dated evidence before proposing a marketing experiment.", "Workflows are advisory instructions. They grant no credentials, spend or write permissions.");
+}
+pub fn channels_dataset(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchDataset, "November aggregate comparison", "SERIES", "{\"domain\":\"example.com\",\"rows\":[\n  {\"date\":\"2026-11-01\",\"treated\":21,\"control\":11},\n  {\"date\":\"2026-11-02\",\"treated\":22,\"control\":12},\n  {\"date\":\"2026-11-03\",\"treated\":23,\"control\":13},\n  {\"date\":\"2026-11-04\",\"treated\":24,\"control\":14},\n  {\"date\":\"2026-11-05\",\"treated\":25,\"control\":15},\n  {\"date\":\"2026-11-06\",\"treated\":26,\"control\":16},\n  {\"date\":\"2026-11-07\",\"treated\":27,\"control\":17},\n  {\"date\":\"2026-11-08\",\"treated\":28,\"control\":18}\n]}", "Fixture aggregates only. Imported values remain operator-reported, not independently verified outcomes.");
+}
+pub fn channels_export(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchExport, "00000000-0000-4000-8000-000000000001", "keywords", "", "CSV exports use scoped evidence and neutralize spreadsheet formulas. No file is written by this fixture.");
+}
+pub fn channels_billing(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchBilling, "25.00", "", "", "Fixture: research credit balance $10.00. Monthly limit $25.00. Direct-provider credits and subscriptions are billed separately.");
 }

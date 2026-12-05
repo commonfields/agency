@@ -25,7 +25,7 @@ import { loadResumeContext } from "./agent-resume.js"
 import { captureInsiderAnswers } from "./insider-knowledge.js"
 import { pluginGuidance } from "./plugins.js"
 import { commandTools, EXECUTION_LIMITS, HARNESS_REQUEST_BYTES, HOSTED_REQUEST_BYTES, modelRequestBytes, narrowTools, requestLimits, type RequestLimits } from "./agent-execution-policy.js"
-import { DISTRIBUTION_GUIDANCE, PROSPECT_GUIDANCE, READING_RULES, systemFor } from "./agent-prompt.js"
+import { DISTRIBUTION_GUIDANCE, MARKET_RESEARCH_GUIDANCE, PROSPECT_GUIDANCE, READING_RULES, systemFor } from "./agent-prompt.js"
 import { declareTools, detailNames, hasCard, hasLazySchema, TOOL_DETAILS, toolDetails } from "./agent-tool-cards.js"
 import { connectionGaps, decideTurn, type Prefetch, type TurnDecision } from "./agent-decision.js"
 import { capabilityNote, CapabilitySearch, capabilityStats, FIND_CAPABILITIES, matchCapabilities, rankCapabilities, type CapabilityStats } from "./capabilities/discovery.js"
@@ -87,6 +87,11 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   tools: new Set(["crawl_website"]),
   about: /\b(crawl\w*|websites?|sites?|web ?pages?|every page|all (the )?pages|sitemaps?|competitors?|faqs?|pric(es|ing)|products?|contacts?|socials?)\b/i,
   guidance: "",
+}, {
+  tools: new Set(["investigate_seo", "build_seo_playbook", "plan_gtm_research", "read_native_workflow",
+    "list_registered_tools", "call_registered_tool", "list_custom_api_contracts", "call_custom_api_read", "prepare_custom_api_action", "quote_research_batch", "run_research_fallback"]),
+  about: /\b(competitors?|rivals?|grow(s|th|ing)?|gets? (its |their )?(users|customers)|acquisition|seo|aeo|search traffic|backlinks?|keywords?|ai search|rank(s|ing)?|holiday|black friday|cyber monday|christmas|valentine\w*|mother'?s day|halloween|singles'? day|season\w*|campaigns? (did|worked|analysis)|ads? library|target accounts?|decision.makers?|enrich\w*|work emails?|registered tools?|imported apis?|custom apis?|quote|fallback|playbook|content strategy|thumbnails?|hooks?)\b/i,
+  guidance: MARKET_RESEARCH_GUIDANCE,
 }, {
   tools: new Set(["list_connected_tools", "call_connected_tool"]),
   about: /\b(connected (tools?|servers?|apps?)|mcp|tool servers?)\b/i,

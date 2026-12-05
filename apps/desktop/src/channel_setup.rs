@@ -15,6 +15,13 @@ pub enum Kind {
     Stripe,
     WordPress,
     Webflow,
+    NativeTools,
+    NativeApi,
+    NativeCredentials,
+    NativeActions,
+    ResearchDataset,
+    ResearchExport,
+    ResearchBilling,
     /// Direct data-provider credential, encrypted by the API for this business.
     Research(&'static str),
 }
@@ -29,6 +36,20 @@ impl Kind {
             "revenue" => Self::Stripe,
             "wordpress" => Self::WordPress,
             "webflow" => Self::Webflow,
+            "native_tools" => Self::NativeTools,
+            "native_api" => Self::NativeApi,
+            "native_credentials" => Self::NativeCredentials,
+            "native_actions" => Self::NativeActions,
+            "research_dataset" => Self::ResearchDataset,
+            "research_export" => Self::ResearchExport,
+            "research_billing" => Self::ResearchBilling,
+            "serpapi" => Self::Research("serpapi"),
+            "seo_data" => Self::Research("seo_data"),
+            "github_data" => Self::Research("github"),
+            "apollo" => Self::Research("apollo"),
+            "hunter" => Self::Research("hunter"),
+            "harvest" => Self::Research("harvest"),
+            "aiark" => Self::Research("aiark"),
             "resend" => Self::Research("resend"),
             "serper" => Self::Research("serper"),
             "scrapecreators" => Self::Research("scrapecreators"),
@@ -49,6 +70,13 @@ impl Kind {
             Self::Stripe => "revenue",
             Self::WordPress => "wordpress",
             Self::Webflow => "webflow",
+            Self::NativeTools => "native_tools",
+            Self::NativeApi => "native_api",
+            Self::NativeCredentials => "native_credentials",
+            Self::NativeActions => "native_actions",
+            Self::ResearchDataset => "research_dataset",
+            Self::ResearchExport => "research_export",
+            Self::ResearchBilling => "research_billing",
             Self::Research(id) => id,
         }
     }
@@ -59,6 +87,13 @@ impl Kind {
             Self::Stripe => format!("/api/revenue/clients/{b}"),
             Self::WordPress => format!("/api/businesses/{b}/wordpress"),
             Self::Webflow => format!("/api/businesses/{b}/webflow"),
+            Self::NativeTools => format!("/api/businesses/{b}/registered-tools"),
+            Self::NativeApi => format!("/api/businesses/{b}/custom-providers"),
+            Self::NativeCredentials => format!("/api/businesses/{b}/research-provider-catalog"),
+            Self::NativeActions => format!("/api/businesses/{b}/custom-api-actions"),
+            Self::ResearchDataset => format!("/api/businesses/{b}/research-datasets"),
+            Self::ResearchExport => format!("/api/businesses/{b}/research-exports"),
+            Self::ResearchBilling => format!("/api/businesses/{b}/research-credit"),
             Self::Research(_) => format!("/api/businesses/{b}/research-connections"),
             _ => format!("/api/ads/clients/{b}"),
         }
@@ -97,7 +132,9 @@ pub struct Setup {
     pub error: Option<String>,
     pub confirming_disconnect: bool,
 }
-// Never derive Debug: a command may temporarily contain an application password.
+// Neither result nor command derives Debug: authorization URLs and inputs can be sensitive.
+pub enum Outcome { Refreshed, Notice(String), Authorize(String) }
+
 pub enum Action {
     Save {
         site: String,
@@ -124,18 +161,45 @@ fn items<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 impl Client {
     pub fn channel_detail(&self, business: &str, kind: Kind) -> ApiResult<Detail> {
         let path = kind.path(business);
+        if matches!(kind, Kind::ResearchDataset | Kind::ResearchExport) {
+            return Ok(Detail { configured: true, connected: false, warning: Some(if kind == Kind::ResearchDataset { "Import aggregate numbers or human reference labels, without raw customer or contact data. They remain operator-reported evidence." } else { "Exports are written to Downloads as new CSV files; existing files are preserved. The API enforces business ownership and neutralizes spreadsheet formulas." }.into()), choices: vec![] });
+        }
         let status: Value = self.get(&path)?;
+        if kind == Kind::ResearchBilling {
+            let money = |v: &Value| v.as_u64().map(|n|format!("${}.{:06}",n/1000000,n%1000000)).unwrap_or_else(|| "No limit".into());
+            return Ok(Detail { configured: true,connected: false,warning: Some(format!("Research credit balance: {}. Last 30 days: {} calls, {} spent. This business's monthly credit limit: {}. Direct-provider subscriptions and credits are billed separately and are not included here.",text(&status,"balance"),status["last30Days"]["calls"],money(&status["last30Days"]["spentMicro"]),money(&status["budget"]["limitMicro"]))),choices: items(&status,"offered").iter().map(|e| Choice { id: text(e,"endpoint"),connection: String::new(),title: format!("{} · {} per call",text(e,"title"),text(e,"price")),bound: false }).collect() });
+        }
+        if matches!(kind, Kind::NativeApi | Kind::NativeCredentials) {
+            return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status, "providers").iter().map(|p| Choice { id: text(p,"provider"),connection: text(p,"provider"),title: if kind == Kind::NativeCredentials { format!("{} ({})\n{}\n{}",text(p,"name"),text(p,"provider"),text(p,"origin"),text(p,"how")) } else { format!("{} · {} · revision {} · {} operations\nSkipped contracts: {}", text(p,"provider"),text(p,"origin"),p["revision"],items(p,"operations").len(),p["skipped"]) },bound: false }).collect() });
+        }
+        if kind == Kind::NativeActions {
+            return Ok(Detail { configured: true,connected: false,warning: Some("Review the full request before approving. This sends it once with this business's credential and may incur provider fees. Started or ambiguous requests cannot replay.".into()),choices: items(&status,"actions").iter().take(10).map(|a| Choice { id: text(a,"id"),connection: text(a,"request_hash"),title: format!("{} · {} · {} · expires {}\nRequest hash: {}\n{}",text(a,"provider"),text(a,"operation_id"),text(a,"status"),text(a,"expires_at"),text(a,"request_hash"),serde_json::to_string_pretty(&a["request"]).unwrap_or_default()),bound: a["status"] == "PREPARED" }).collect() });
+        }
+        if kind == Kind::NativeTools {
+            return Ok(Detail { configured: true, connected: false, warning: None,
+                choices: items(&status, "tools").iter().map(|tool| Choice {
+                    connection: text(tool, "id"), id: text(tool, "id"),
+                    title: format!("{} · revision {}", text(tool, "name"), tool["revision"].as_i64().unwrap_or(1)), bound: true,
+                }).collect(),
+            });
+        }
         // Direct research providers use the same encrypted credential store.
         if let Kind::Research(provider) = kind {
             let providers = items(&status, "providers");
             let entry = providers.iter().find(|p| p["id"] == provider);
             let configured = status["available"] == true && entry.is_some();
             let connected = entry.is_some_and(|p| p["connected"] == true);
+            let shared: Option<Value> = self.get("/api/shared-research-credentials").ok();
+            let choices = shared.as_ref().map(|v| items(v, "credentials").iter()
+                .filter(|c| c["provider"] == provider && c["status"] == "ACTIVE")
+                .map(|c| Choice {
+                    connection: text(c, "id"), id: text(c, "id"), title: text(c, "label"),
+                    bound: entry.is_some_and(|p| p["connectionScope"] == "shared")
+                        && items(c, "businesses").iter().any(|b| b.as_str() == Some(business)),
+                }).collect()).unwrap_or_default();
             return Ok(Detail {
-                configured,
-                connected,
-                choices: Vec::new(),
-                warning: None,
+                configured, connected, choices,
+                warning: if shared.is_none() { Some("Shared account keys could not be loaded; a private business key still works.".into()) } else { None },
             });
         }
         let configured = if kind.keyed() || kind == Kind::Google {
@@ -264,9 +328,61 @@ impl Client {
         business: &str,
         kind: Kind,
         action: Action,
-    ) -> ApiResult<Option<String>> {
+    ) -> ApiResult<Outcome> {
         let base = kind.path(business);
         let response: Value = match action {
+            Action::Save { site, username, secret } if kind == Kind::NativeTools => {
+                let manifest = if site.trim().starts_with('{') { serde_json::from_str::<Value>(site.trim()).map_err(|_| crate::api::ApiError::Status(422,"InvalidManifest".into()))? }
+                    else if ["tools.github_read","tools.npm_read","tools.stripe_read"].contains(&site.trim()) { json!({ "kind": "CLI_READ", "driver": site.trim().trim_start_matches("tools.").trim_end_matches("_read") }) }
+                    else { json!({ "kind": "API_READ", "endpointId": site.trim() }) };
+                self.post(&base, json!({ "name": username.trim(), "description": secret.trim(), "manifest": manifest }))?
+            },
+            Action::Save { site, .. } if kind == Kind::ResearchBilling => {
+                let value = site.trim();
+                let limit: Option<u64> = if value.is_empty() { None } else {
+                    let parts: Vec<&str> = value.split('.').collect();
+                    if parts.len()>2 || parts[0].is_empty() || !parts[0].chars().all(|c|c.is_ascii_digit()) || parts.get(1).is_some_and(|s| s.len()>6 || !s.chars().all(|c|c.is_ascii_digit())) { return Err(crate::api::ApiError::Status(422,"InvalidBudget".into())); }
+                    let whole = parts[0].parse::<u64>().map_err(|_| crate::api::ApiError::Status(422,"InvalidBudget".into()))?;
+                    if whole>100000 { return Err(crate::api::ApiError::Status(422,"InvalidBudget".into())); }
+                    let fraction = format!("{:0<6}",parts.get(1).copied().unwrap_or("0")).parse::<u64>().map_err(|_| crate::api::ApiError::Status(422,"InvalidBudget".into()))?;
+                    Some(whole*1000000+fraction)
+                };
+                self.call("PUT",&format!("/api/businesses/{}/research-budget",enc(business)),Some(json!({ "monthlyLimitMicro": limit })))?
+            },
+            Action::Save { site, username, secret } if kind == Kind::NativeApi => {
+                let document: Value = serde_json::from_str(secret.trim()).map_err(|_| crate::api::ApiError::Status(422,"InvalidOpenApi".into()))?;
+                let result: Value = self.post(&base,json!({ "provider": site.trim(), "name": username.trim(), "authentication": document["authentication"], "spec": document["spec"] }))?;
+                return Ok(Outcome::Notice(format!("Imported {} operations; {} unsupported operations were skipped. Review the contract list below.",items(&result,"imported").len(),items(&result,"skipped").len())));
+            },
+            Action::Save { site, username, secret } if kind == Kind::NativeCredentials => {
+                let saved: Value = self.call("PUT", "/api/shared-research-credentials",Some(json!({ "provider": site.trim(),"label": username.trim(),"credential": secret.trim() })))?;
+                self.call("PUT", &format!("/api/businesses/{}/research-credential-grants/{}",enc(business),enc(&text(&saved,"id"))),Some(json!({})))?
+            },
+            Action::Save { site, username, secret } if kind == Kind::ResearchDataset => {
+                let dataset: Value = serde_json::from_str(secret.trim()).map_err(|_| crate::api::ApiError::Status(422,"InvalidDataset".into()))?;
+                let rows = &dataset["rows"];
+                let body = if username.trim().eq_ignore_ascii_case("CLASSIFICATIONS") { json!({ "kind": "CLASSIFICATIONS","title": site.trim(),"domain": dataset["domain"],"classifications": rows }) } else { json!({ "kind": "SERIES","title": site.trim(),"domain": dataset["domain"],"series": rows }) };
+                let imported: Value = self.post(&base,body)?;
+                return Ok(Outcome::Notice(format!("Imported operator-reported dataset. Observation ID: {}",text(&imported,"observationId"))));
+            },
+            Action::Save { site, username, .. } if kind == Kind::ResearchExport => {
+                use std::io::Write;
+                if site.len()!=36 || !site.chars().all(|c| c.is_ascii_hexdigit() || c=='-') || !["keywords","pages","links","answers","months","snapshots","results","series","classifications"].contains(&username.trim()) { return Err(crate::api::ApiError::Status(422,"InvalidExport".into())); }
+                let export: Value = self.get(&format!("{base}/{}?section={}&as=json",enc(site.trim()),enc(username.trim())))?;
+                let dir = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Downloads")).ok_or_else(|| crate::api::ApiError::Decode("Downloads unavailable".into()))?;
+                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+                let path = dir.join(format!("openrecord-{}-{}-{time}.csv",site.trim(),username.trim()));
+                let content = export["content"].as_str().ok_or_else(|| crate::api::ApiError::Decode("Export response invalid".into()))?;
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_| crate::api::ApiError::Decode("Export file unavailable".into()))?;
+                if file.write_all(content.as_bytes()).and_then(|_| file.sync_all()).is_err() { drop(file); let _ = std::fs::remove_file(&path); return Err(crate::api::ApiError::Decode("Export write failed".into())); }
+                return Ok(Outcome::Notice(format!("Saved {} of {} rows to {}.{}",export["rows"],export["total"],path.display(),if export["truncated"]==true { " The export was truncated at 1,000 rows." } else { "" })));
+            },
+            Action::Bind(c) if kind == Kind::NativeActions => {
+                let result: Value = self.post(&format!("{base}/{}/approve",enc(&c.id)),json!({ "requestHash": c.connection }))?;
+                return Ok(Outcome::Notice(if result["status"]=="SUCCEEDED" { "Provider acknowledged the exact request. Confirm its external outcome separately." } else if result["status"]=="AMBIGUOUS" { "The provider outcome is unknown. Inspect the provider before preparing another request; this request cannot replay." } else { "The provider rejected the request. This request cannot replay." }.into()));
+            },
+            Action::Unbind(c) if kind == Kind::NativeActions => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
+            Action::Unbind(c) if kind == Kind::NativeTools => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
             Action::Authorize => {
                 let (path, body) = if kind == Kind::Google {
                     (
@@ -279,7 +395,7 @@ impl Client {
                         json!({ "provider": kind.key(), "businessId": business }),
                     )
                 };
-                return self.desktop_authorization(path, body).map(Some);
+                return self.desktop_authorization(path, body).map(Outcome::Authorize);
             }
             Action::Save {
                 site,
@@ -309,11 +425,17 @@ impl Client {
                 }
                 r
             }
-            Action::Save { secret, .. } if matches!(kind, Kind::Research(_)) => self.call(
-                "PUT",
-                &format!("{base}/{}", kind.key()),
-                Some(json!({ "credential": secret.trim() })),
-            )?,
+            Action::Save { secret, username, .. } if matches!(kind, Kind::Research(_)) => {
+                if username.trim().is_empty() {
+                    self.call("PUT", &format!("{base}/{}", kind.key()), Some(json!({ "credential": secret.trim() })))?
+                } else {
+                    let saved: Value = self.call("PUT", "/api/shared-research-credentials", Some(json!({ "provider": kind.key(), "label": username.trim(), "credential": secret.trim() })))?;
+                    let id = text(&saved, "id");
+                    self.call("PUT", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&id)), Some(json!({})))?
+                }
+            },
+            Action::Bind(c) if matches!(kind, Kind::Research(_)) => self.call("PUT", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&c.id)), Some(json!({})))?,
+            Action::Unbind(c) if matches!(kind, Kind::Research(_)) => self.call("DELETE", &format!("/api/businesses/{}/research-credential-grants/{}", enc(business), enc(&c.id)), None)?,
             Action::Save { secret, .. } if kind == Kind::Stripe => {
                 self.post(&format!("{base}/stripe"), json!({ "key": secret }))?
             }
@@ -346,13 +468,14 @@ impl Client {
             Action::Disconnect if matches!(kind, Kind::Research(_)) => {
                 self.call("DELETE", &format!("{base}/{}", kind.key()), None)?
             }
+            Action::Disconnect if kind == Kind::ResearchBilling => self.call("PUT",&format!("/api/businesses/{}/research-budget",enc(business)),Some(json!({ "monthlyLimitMicro": null })))?,
             Action::Disconnect if kind == Kind::Stripe => {
                 self.post(&format!("{base}/stripe/disconnect"), json!({}))?
             }
-            _ => return Ok(None),
+            _ => return Ok(Outcome::Refreshed),
         };
         let _ = response;
-        Ok(None)
+        Ok(Outcome::Refreshed)
     }
 }
 impl App {
@@ -370,7 +493,7 @@ impl App {
             loaded: Load::Loading,
             site: TextEdit::new(""),
             username: TextEdit::new(""),
-            secret: TextEdit::new("").secure(),
+            secret: if matches!(kind,Kind::NativeTools | Kind::NativeApi | Kind::ResearchDataset) { TextEdit::new("") } else { TextEdit::new("").secure() },
             busy: false,
             authorizing: false,
             error: None,

@@ -29,6 +29,7 @@ import { STARTS_WORK } from "./agent-session-tools.js"
 import { dispatchInvestigation, investigationDeclarations } from "./agent-investigation-tools.js"
 import { dispatchExecutionTool, executionDeclarations } from "./agent-execution-tools.js"
 import { dispatchMemory, memoryDeclarations } from "./business-memory.js"
+import { nativeToolsDeclarations, dispatchNativeTools } from "./native-tools.js"
 import { RESEARCH_SAVES, dispatchResearch, researchDeclarations } from "./research/tools.js"
 import { dispatchWordPress, wordpressDeclarations } from "./wordpress.js"
 import { dispatchWebflow, webflowDeclarations } from "./webflow.js"
@@ -123,6 +124,10 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   }),
   // Research saves what it observed for the business; a repeat on the same day
   // returns the saved observation instead of reading the sources again.
+  ...nativeToolsDeclarations.map((declaration): AgentToolSpec => ({ declaration,
+    effect: ["call_registered_tool","run_research_fallback","prepare_custom_api_action","call_custom_api_read"].includes(declaration.name) ? "record" : "read",
+    replay: ["call_registered_tool","run_research_fallback","prepare_custom_api_action","call_custom_api_read"].includes(declaration.name) ? "deduplicated" : "safe", scope: "general",
+    run: (ctx,args) => dispatchNativeTools(ctx,declaration.name,args) })),
   ...researchDeclarations.map((declaration): AgentToolSpec => {
     const saves = RESEARCH_SAVES.has(declaration.name)
     return { declaration, effect: saves ? "record" : "read", replay: saves ? "deduplicated" : "safe", scope: "general",

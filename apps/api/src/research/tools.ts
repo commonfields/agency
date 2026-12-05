@@ -28,6 +28,7 @@ import { normalizeDomain, normalizeUrl } from "./inputs.js"
 import { researchNet } from "./net.js"
 import { balanceOf, budgetOf, recentCalls, spendSince, usd } from "./endpoints/metering.js"
 import { isRefused, type AnyCapability, type Observed, type Refused, type TimelineEvent } from "./types.js"
+import { buildSeoPlaybook, seoDeclarations, SeoInvestigationInput, SeoPlaybookInput, startSeoInvestigation } from "./seo-investigation.js"
 
 const scoped = (accountId: string, businessId: string) => Effect.gen(function*() {
   if (!(yield* (yield* BusinessRepository).getScoped(accountId, businessId))) return yield* Effect.fail(new AgentNotInScope())
@@ -116,9 +117,9 @@ const RunInput = Schema.Struct({
 })
 const answer = (status: string, summary: string, recovery: string, extra: Record<string, unknown> = {}): AgentToolResult => ({ summary, citations: [], data: { status, recovery, ...extra } })
 
-export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, scheduledRunAt?: string) => Effect.gen(function*() {
+export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, scheduledRunAt?: string, registeredCapability?: AnyCapability) => Effect.gen(function*() {
   yield* scoped(ctx.accountId, ctx.businessId)
-  const c = capability(args.capability)
+  const c = registeredCapability ?? capability(args.capability)
   if (!c) return answer("UNKNOWN_CAPABILITY", `No research capability ${args.capability}`, "Use one of the listed capabilities, or call find_research_capabilities.",
     { suggestions: findCapabilities(args.capability.replace(/[._]/g, " "), undefined, 4).map(x => x.id) })
   // Input that does not fit the capability's own schema is refused before anything runs.
@@ -359,6 +360,7 @@ export const readResearchCredit = (ctx: ToolContext, args: typeof CreditInput.Ty
 // ---------------------------------------------------------------- declarations
 
 export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
+  ...seoDeclarations,
   { name: "cross_source_marketing_investigation",
     description: "Start or re-plan a marketing investigation around the owner's objective: which research capabilities are available now (and why any are not), research already saved for the companies involved, internal evidence to read, and the method (competing explanations, SEEN/ESTIMATED/INFERRED labels, and the choice to propose, ask, keep investigating or recommend no action). Read-only.",
     parametersJsonSchema: JSONSchema.make(FrameInput) },
@@ -388,10 +390,12 @@ export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
     parametersJsonSchema: JSONSchema.make(TimelineInput) },
 ]
 /** Tools that save research observations; the rest only read. */
-export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research"])
+export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research", "build_seo_playbook"])
 
 export const dispatchResearch = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {
   const decode = <A, I>(schema: Schema.Schema<A, I>) => Schema.decodeUnknown(schema, { onExcessProperty: "error" })(raw)
+  if (name === "investigate_seo") return yield* startSeoInvestigation(ctx, yield* decode(SeoInvestigationInput))
+  if (name === "build_seo_playbook") return yield* buildSeoPlaybook(ctx, yield* decode(SeoPlaybookInput))
   if (name === "run_research") return yield* runResearch(ctx, yield* decode(RunInput))
   if (name === "research_company") return yield* researchCompany(ctx, yield* decode(CompanyInput))
   if (name === "ask_ai_assistants") return yield* askAiAssistants(ctx, yield* decode(AskInput))

@@ -4063,8 +4063,9 @@ impl App {
                     p.secret.replace_text("");
                     p.confirming_disconnect = false;
                     match result {
-                        Ok(Some(url)) => { p.busy = true; p.authorizing = true; crate::native_preview::authorize(&url); tx.wake_after(std::time::Duration::from_millis(500)); },
-                        Ok(None) => { self.reload_channel(); self.refresh(); },
+                        Ok(crate::channel_setup::Outcome::Authorize(url)) => { p.busy = true; p.authorizing = true; crate::native_preview::authorize(&url); tx.wake_after(std::time::Duration::from_millis(500)); },
+                        Ok(crate::channel_setup::Outcome::Notice(note)) => { self.notice = Some(note); self.reload_channel(); self.refresh(); },
+                        Ok(crate::channel_setup::Outcome::Refreshed) => { self.reload_channel(); self.refresh(); },
                         Err(_) => p.error = safe_error,
                     }
                 }
