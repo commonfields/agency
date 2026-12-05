@@ -3027,6 +3027,10 @@ fn decisions(s: &App, t: &Theme, i: usize, refs: &[chat::DecisionRef]) -> Vec<El
     for r in refs {
         let key = r.key();
         let Some(d) = s.decisions.iter().find(|d| d.key == key) else { continue };
+        if let crate::decisions::Act::Connect { channel, .. } = &d.act {
+            out.push(connect_card(s, t, i, d, channel));
+            continue;
+        }
         let busy = s.deciding.as_deref() == Some(key.as_str());
         let here = s.decision.as_deref() == Some(key.as_str());
         // Kind, title, then what it is about: three steps of the type scale,
@@ -3104,6 +3108,56 @@ fn decisions(s: &App, t: &Theme, i: usize, refs: &[chat::DecisionRef]) -> Vec<El
         out.push(shadows(c.child(actions), &t.card_shadow));
     }
     out
+}
+
+/// A card asking to connect what the agent needs: the service's own mark, what it
+/// is for, and Connect, which opens the same Channels setup as anywhere else, so
+/// a key goes straight to its encrypted connection and never into the chat.
+fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, channel: &str) -> El {
+    use crate::ui::widgets::{Variant, button};
+    let busy = s.deciding.as_deref() == Some(d.key.as_str());
+    let mark_key = match channel {
+        "google" => "ga4",
+        "revenue" => "stripe",
+        "github_data" => "github",
+        other => other,
+    };
+    let logo = if crate::channel_marks::for_channel(mark_key).is_some() {
+        crate::ui::channels::mark(t, mark_key, 44.0)
+    } else {
+        let initial = d.title.trim_start_matches("Connect ").chars().next().unwrap_or('?').to_uppercase().to_string();
+        shadows(row().size(44.0, 44.0).radius(8.0).center().fill(t.foreground).child(label(initial, type_::SM_MEDIUM, t.background)), &t.control_shadow)
+    };
+    let text = col()
+        .grow(1.0)
+        .min_w(160.0)
+        .gap(2.0)
+        .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap())
+        .children((!d.summary.is_empty()).then(|| label(d.summary.clone(), type_::SM_13, t.muted_foreground).wrap().max_lines(2)));
+    let (decline_d, open) = (d.clone(), channel.to_string());
+    let later = button(t, &format!("connect-later-{i}-{}", d.key), "Not now", Variant::Outline);
+    let connect = button(t, &format!("connect-{i}-{}", d.key), if busy { "Working…" } else { "Connect" }, Variant::Primary);
+    let c = row()
+        .key(format!("connect-{i}-{}", d.key))
+        .w_full()
+        .padding(14.0)
+        .gap(14.0)
+        .center_y()
+        .flex_wrap()
+        .radius(12.0)
+        .border(1.0, t.border)
+        .fill(t.card)
+        .role("group")
+        .label("Connection needed")
+        .transition(chip_in_t())
+        .child(logo)
+        .child(text)
+        .child(if busy { later.opacity(0.5) } else { later.on_press(move |s: &mut App| {
+            s.deciding = Some(decline_d.key.clone());
+            s.net.decide(decline_d.clone(), false, None, None);
+        }) })
+        .child(if busy { connect.opacity(0.5) } else { connect.on_press(move |s: &mut App| s.connect_from_card(&open)) });
+    shadows(c, &t.card_shadow)
 }
 
 fn chip_in_t() -> Transition {

@@ -3528,6 +3528,19 @@ impl App {
         }
     }
 
+    /// Settles every open connection card for a channel the person just connected.
+    pub fn settle_connection(&mut self, channel: &str) {
+        let open: Vec<crate::decisions::Decision> = self.decisions.iter().filter(|d| matches!(&d.act, crate::decisions::Act::Connect { channel: c, .. } if c == channel)).cloned().collect();
+        for d in open {
+            self.net.decide(d, true, None, None);
+        }
+    }
+
+    /// Opens the Channels setup a connection card asks for.
+    pub fn connect_from_card(&mut self, channel: &str) {
+        self.open_channel(channel);
+    }
+
     /// Approves a decision from the chat card that shows it.
     pub fn approve_in_chat(&mut self, key: &str) {
         self.decision = Some(key.to_string());
@@ -4052,6 +4065,11 @@ impl App {
                 let result = self.failed(result);
                 if let Some(p) = &mut self.channel_setup {
                     if p.generation == generation { p.loaded = to_load(result); }
+                }
+                // A chat that asked for this connection goes on once it is made.
+                let made = self.channel_setup.as_ref().filter(|p| p.generation == generation && p.loaded.ready().is_some_and(|d| d.connected)).map(|p| p.kind.key().to_string());
+                if let Some(channel) = made {
+                    self.settle_connection(&channel);
                 }
             },
             Reply::ChannelAction { generation, result } => {
