@@ -156,7 +156,7 @@ suite("research call metering (disposable PostgreSQL)", () => {
       const workflow = Schema.decodeUnknownSync(Registered)(await (await call(`/api/businesses/${f.businessId}/registered-tools`,{ name: "Our app research",description: "Read app listings before writing a comparison",manifest: { kind: "WORKFLOW",instructions: "Read the app listing and state what is unknown.",endpoints: ["apps.apple.search"] } })).json())
       const result = await tool(f.ctx,"call_registered_tool",{ toolId: workflow.id,revision: workflow.revision,question: "Read the registered research workflow" })
       expect(result.right.data.note).toMatch(/grants no credentials/)
-      expect((await tool(f.ctx,"read_native_workflow",{ workflow: "growth-analysis" })).right.data.steps.length).toBeGreaterThan(3)
+      expect((await tool(f.ctx,"read_native_workflow",{ workflow: "social-content" })).right.data.steps.length).toBeGreaterThan(3)
       expect((await tool(f.ctx,"plan_gtm_research",{ objective: "Find relevant companies and confirm who makes the buying decision" })).right.data.steps).toHaveLength(8)
     } finally { await web.dispose() }
   })

@@ -88,7 +88,7 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   about: /\b(crawl\w*|websites?|sites?|web ?pages?|every page|all (the )?pages|sitemaps?|competitors?|faqs?|pric(es|ing)|products?|contacts?|socials?)\b/i,
   guidance: "",
 }, {
-  tools: new Set(["investigate_seo", "build_seo_playbook", "plan_gtm_research", "read_native_workflow",
+  tools: new Set(["investigate_seo", "build_seo_playbook", "investigate_growth", "build_growth_report", "investigate_seasonal_campaign", "build_seasonal_report", "plan_gtm_research", "read_native_workflow",
     "list_registered_tools", "call_registered_tool", "list_custom_api_contracts", "call_custom_api_read", "prepare_custom_api_action", "quote_research_batch", "run_research_fallback"]),
   about: /\b(competitors?|rivals?|grow(s|th|ing)?|gets? (its |their )?(users|customers)|acquisition|seo|aeo|search traffic|backlinks?|keywords?|ai search|rank(s|ing)?|holiday|black friday|cyber monday|christmas|valentine\w*|mother'?s day|halloween|singles'? day|season\w*|campaigns? (did|worked|analysis)|ads? library|target accounts?|decision.makers?|enrich\w*|work emails?|registered tools?|imported apis?|custom apis?|quote|fallback|playbook|content strategy|thumbnails?|hooks?)\b/i,
   guidance: MARKET_RESEARCH_GUIDANCE,
