@@ -320,8 +320,9 @@ impl Client {
             ("serpapi", "SerpApi", "Independent Google AI Mode collection and explicit fallback searches."),
             ("apollo", "Apollo", "Target companies, hiring, technology and decision-maker research."),
             ("hunter", "Hunter", "Work-email finding and separate deliverability assessments."),
-            ("harvest", "HarvestAPI", "Public LinkedIn posts for a confirmed profile."),
+            ("harvest", "HarvestAPI", "Public LinkedIn posts, and who comments on or reacts to them."),
             ("aiark", "AI Ark", "Phone lookup; identity and permission still need review."),
+            ("tikhub", "TikHub", "Who follows an account on X, TikTok and Instagram."),
             (
                 "serper",
                 "Serper",
@@ -330,7 +331,7 @@ impl Client {
             (
                 "scrapecreators",
                 "ScrapeCreators",
-                "Public social profiles and Google ads.",
+                "Public posts, ad libraries, Reddit threads and TikTok Shop listings.",
             ),
             (
                 "crawl4ai",
