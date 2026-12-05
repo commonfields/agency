@@ -36,6 +36,14 @@ describe("what a general business turn costs before any conversation", () => {
     expect(names("What should we focus on this week?")).not.toContain("crawl_website")
   })
 
+  it("offers market research tools only on turns about competitors, growth, search or campaigns", () => {
+    const names = (m: string) => turnPlan(null, m).tools.map(t => t.name)
+    expect(names("How does rival.com get its users?")).toContain("investigate_seo")
+    expect(names("Find decision makers at our target accounts")).toContain("plan_gtm_research")
+    expect(names("What should we focus on this week?")).not.toContain("investigate_seo")
+    expect(turnPlan(null, "Check rival.com's SEO").system).toContain("investigate_seo")
+  })
+
   it("keeps small input schemas on the card and defers only large ones", () => {
     const cards = declareTools(agentDeclarations, new Set())
     const lazy = agentDeclarations.filter(hasLazySchema).map(t => t.name)

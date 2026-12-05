@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { Schema } from "effect"
 import { validJudge } from "./local-business.js"
 import { LocalReadInput } from "./local-business-input.js"
-import { LOCAL_PROVIDERS, LOCAL_SOURCES, localRequest } from "./local-business-sources.js"
+import { LOCAL_SOURCES, localRequest } from "./local-business-sources.js"
 
 describe("native local business research", () => {
   it("rejects actions, invalid geography, private URLs and oversized discovery jobs", () => {
