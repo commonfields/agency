@@ -3111,11 +3111,17 @@ fn decisions(s: &App, t: &Theme, i: usize, refs: &[chat::DecisionRef]) -> Vec<El
 }
 
 /// A card asking to connect what the agent needs: the service's own mark, what it
-/// is for, and Connect, which opens the same Channels setup as anywhere else, so
-/// a key goes straight to its encrypted connection and never into the chat.
+/// is for, and the connection itself. A key is typed into the card's hidden field
+/// and saved through the same call as Channels, so it shows there as connected and
+/// never enters the chat; a Google, Meta or LinkedIn account signs in from here.
 fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, channel: &str) -> El {
+    use crate::channel_setup::Kind;
     use crate::ui::widgets::{Variant, button};
-    let busy = s.deciding.as_deref() == Some(d.key.as_str());
+    let key = d.key.clone();
+    let kind = Kind::from_key(channel);
+    let keyed = kind.is_some_and(Kind::keyed);
+    let busy = s.deciding.as_deref() == Some(key.as_str()) || s.connecting.as_deref() == Some(key.as_str());
+    let signing_in = s.connect_signin.as_ref().is_some_and(|(k, _)| k == &key);
     let mark_key = match channel {
         "google" => "ga4",
         "revenue" => "stripe",
@@ -3128,36 +3134,104 @@ fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, ch
         let initial = d.title.trim_start_matches("Connect ").chars().next().unwrap_or('?').to_uppercase().to_string();
         shadows(row().size(44.0, 44.0).radius(8.0).center().fill(t.foreground).child(label(initial, type_::SM_MEDIUM, t.background)), &t.control_shadow)
     };
+    let (decline_d, open) = (d.clone(), (key.clone(), channel.to_string()));
+    let later = button(t, &format!("connect-later-{i}-{key}"), "Not now", Variant::Outline);
+    let later = if busy { later.opacity(0.5) } else { later.on_press(move |s: &mut App| {
+        s.deciding = Some(decline_d.key.clone());
+        s.net.decide(decline_d.clone(), false, None, None);
+    }) };
+    let connect = button(t, &format!("connect-{i}-{key}-go"), if signing_in { "Waiting for sign-in…" } else if busy { "Connecting…" } else { "Connect" }, Variant::Primary);
+    let go = open.clone();
+    let connect = if busy { connect.opacity(0.5) } else { connect.on_press(move |s: &mut App| s.connect_from_card(&go.0, &go.1)) };
     let text = col()
         .grow(1.0)
         .min_w(160.0)
         .gap(2.0)
         .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap())
         .children((!d.summary.is_empty()).then(|| label(d.summary.clone(), type_::SM_13, t.muted_foreground).wrap().max_lines(2)));
-    let (decline_d, open) = (d.clone(), channel.to_string());
-    let later = button(t, &format!("connect-later-{i}-{}", d.key), "Not now", Variant::Outline);
-    let connect = button(t, &format!("connect-{i}-{}", d.key), if busy { "Working…" } else { "Connect" }, Variant::Primary);
-    let c = row()
-        .key(format!("connect-{i}-{}", d.key))
+    // A sign-in is one row, like a notification; a key adds its field beside Connect.
+    let mut head = row().w_full().gap(14.0).center_y().flex_wrap().child(logo).child(text).child(later);
+    if !keyed {
+        head = head.child(connect);
+        let mut c = col()
+            .key(format!("connect-{i}-{key}"))
+            .w_full()
+            .padding(14.0)
+            .gap(10.0)
+            .radius(12.0)
+            .border(1.0, t.border)
+            .fill(t.card)
+            .role("group")
+            .label("Connection needed")
+            .transition(chip_in_t())
+            .child(head);
+        if let Some((k, e)) = &s.connect_error {
+            if k == &key {
+                c = c.child(label(e.clone(), type_::SM_13, t.wrong).wrap().live_region(LiveRegion::Polite));
+            }
+        }
+        return shadows(c, &t.card_shadow);
+    }
+    // What the card asks for, and where to get it.
+    let help = match &d.act {
+        crate::decisions::Act::Connect { help: Some((url, example)), .. } => Some((url.clone(), example.clone())),
+        _ => None,
+    };
+    let fields: Vec<(usize, String)> = match kind {
+        Some(Kind::WordPress) => vec![(1, "Site address, https://…".into()), (2, "WordPress username".into()), (0, "Application password".into())],
+        Some(Kind::Stripe) => vec![(0, "Restricted key, rk_live_…".into())],
+        Some(Kind::Webflow) => vec![(0, "Site API token".into())],
+        _ => vec![(0, help.as_ref().map(|(_, e)| e.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "API key".into()))],
+    };
+    let get_key = match kind {
+        Some(Kind::Stripe) => Some("https://dashboard.stripe.com/apikeys".to_string()),
+        Some(Kind::Webflow) => Some("https://webflow.com/dashboard".to_string()),
+        Some(Kind::WordPress) => None,
+        _ => help.map(|(u, _)| u).filter(|u| !u.is_empty()),
+    };
+    let blank = [rune::TextEdit::new("").secure(), rune::TextEdit::new(""), rune::TextEdit::new("")];
+    let edits = s.connect_fields.get(&key).unwrap_or(&blank);
+    let count = fields.len();
+    let mut c = col()
+        .key(format!("connect-{i}-{key}"))
         .w_full()
         .padding(14.0)
-        .gap(14.0)
-        .center_y()
-        .flex_wrap()
+        .gap(10.0)
         .radius(12.0)
         .border(1.0, t.border)
         .fill(t.card)
         .role("group")
         .label("Connection needed")
         .transition(chip_in_t())
-        .child(logo)
-        .child(text)
-        .child(if busy { later.opacity(0.5) } else { later.on_press(move |s: &mut App| {
-            s.deciding = Some(decline_d.key.clone());
-            s.net.decide(decline_d.clone(), false, None, None);
-        }) })
-        .child(if busy { connect.opacity(0.5) } else { connect.on_press(move |s: &mut App| s.connect_from_card(&open)) });
-    shadows(c, &t.card_shadow)
+        .child(head);
+    let mut connect = Some(connect);
+    for (n, (slot, placeholder)) in fields.into_iter().enumerate() {
+        let (k, submit) = (key.clone(), open.clone());
+        let input = text_input(&edits[slot], type_::SM)
+            .key(format!("connect-field-{i}-{slot}-{key}"))
+            .placeholder(placeholder.clone(), t.muted_foreground)
+            .label(placeholder)
+            .w_full()
+            .color(t.foreground)
+            .on_edit(move |s: &mut App| &mut s.card_fields(&k)[slot])
+            .on_submit(move |s: &mut App, _| s.connect_from_card(&submit.0, &submit.1));
+        let field = shadows(row().grow(1.0).h(36.0).px(12.0).radius(8.0).center_y().fill(t.control).child(input), &t.control_shadow);
+        let line = row().w_full().gap(8.0).center_y().child(field);
+        // Connect sits beside the last field.
+        c = c.child(if n + 1 == count { line.children(connect.take()) } else { line });
+    }
+    if let Some((k, e)) = &s.connect_error {
+        if k == &key {
+            c = c.child(label(e.clone(), type_::SM_13, t.wrong).wrap().live_region(LiveRegion::Polite));
+        }
+    }
+    let mut foot = row().w_full().gap(6.0).center_y().child(label("Saved privately to Channels, never shown in the chat.", type_::XS, t.muted_foreground.alpha(0.8)).wrap().grow(1.0));
+    if let Some(url) = get_key {
+        foot = foot.child(button(t, &format!("connect-help-{i}-{key}"), "Get a key", Variant::Ghost).on_press_tx(move |_s: &mut App, tx| {
+            let _ = tx.open_url(&url);
+        }));
+    }
+    shadows(c.child(foot), &t.card_shadow)
 }
 
 fn chip_in_t() -> Transition {
