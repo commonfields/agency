@@ -1,8 +1,5 @@
 import { spawn } from "node:child_process"
-import { access, mkdtemp, rm } from "node:fs/promises"
-import { constants } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { githubCliAvailable, withIsolatedCliHome } from "@openrecord/fs-containment"
 import { Effect, Schema } from "effect"
 import { credentialFor } from "./endpoints/run.js"
 import { scrub } from "./endpoints/http.js"
@@ -19,8 +16,7 @@ export const githubReadArguments = (i: typeof GithubReadInput.Type) => {
 /** Fixed executable and argv, no shell, no user's HOME, and no inherited keys. */
 export const githubCliRead = async (args: string[], token: string, binary = "/usr/local/bin/gh", signal?: AbortSignal): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> => {
   if (signal?.aborted) return { ok: false, reason: "CANCELLED" }
-  const home = await mkdtemp(join(tmpdir(), "openrecord-cli-"))
-  try {
+  return withIsolatedCliHome<Awaited<ReturnType<typeof githubCliRead>>>(async home => {
     if (signal?.aborted) return { ok: false, reason: "CANCELLED" }
     return await new Promise(resolve => {
       const child = spawn(binary, args, { shell: false, cwd: home, detached: process.platform !== "win32", env: {
@@ -48,7 +44,7 @@ export const githubCliRead = async (args: string[], token: string, binary = "/us
         catch { resolve({ ok: false, reason: "MALFORMED" }) }
       })
     })
-  } finally { await rm(home, { recursive: true, force: true }) }
+  })
 }
 
 export const CLI_CAPABILITIES: ReadonlyArray<AnyCapability> = [{
@@ -57,7 +53,7 @@ export const CLI_CAPABILITIES: ReadonlyArray<AnyCapability> = [{
   subject: (i: typeof GithubReadInput.Type) => `${i.owner}/${i.repository}/${i.resource}`,
   availability: ctx => Effect.gen(function*() {
     if (!(yield* credentialFor(ctx.businessId,"github"))) return "Connect a GitHub token for this business; ambient server logins are never used"
-    const installed = yield* Effect.tryPromise(() => access("/usr/local/bin/gh",constants.X_OK)).pipe(Effect.as(true),Effect.orElseSucceed(() => false))
+    const installed = yield* Effect.tryPromise(() => githubCliAvailable()).pipe(Effect.as(true),Effect.orElseSucceed(() => false))
     return installed ? null : "The server needs the GitHub CLI installed at /usr/local/bin/gh"
   }),
   run: (ctx, i: typeof GithubReadInput.Type) => Effect.gen(function*() {
