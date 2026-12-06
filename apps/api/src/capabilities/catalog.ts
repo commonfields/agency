@@ -14,6 +14,8 @@ interface Meta {
  * whenNotToUse names the near-miss and the capability to use instead.
  */
 const META: Readonly<Record<string, Meta>> = {
+  prepare_connected_action:{ns:"work",title:"Prepare an exact connected-server action for human review",not:"Cannot approve, execute or replay an MCP action. Read-only tools use call_connected_tool.",cost:"metered",evidence:["proposal"]},
+  read_connected_action:{ns:"work",title:"Read an owned connected-server action receipt",not:"A server acknowledgement is not verification of the external outcome.",evidence:["none"]},
   browser_open: {ns:"web",title:"Open an interactive browser tab",not:"Not needed for ordinary text reading; use read_web_page.",evidence:["observation"]},
   browser_navigate: {ns:"web",title:"Navigate an interactive browser tab",not:"Not for a broad web search or for submitting a form.",evidence:["observation"]},
   browser_snapshot: {ns:"web",title:"Inspect the current browser view",not:"Not permission to act; use browser_act to prepare a reviewed action.",evidence:["observation"]},

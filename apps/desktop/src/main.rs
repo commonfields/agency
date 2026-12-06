@@ -236,6 +236,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-account", fixtures::settings_account),
     ("settings-connections", fixtures::settings_connections),
     ("settings-linear", fixtures::settings_linear),
+    ("settings-external-actions", fixtures::settings_external_actions),
     ("settings-jira", fixtures::settings_jira),
     ("settings-shortcuts", fixtures::settings_shortcuts),
     ("workflow-builder", ui::workflow_builder_fixture),

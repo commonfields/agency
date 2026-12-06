@@ -1,4 +1,5 @@
 import { browserDeclarations,dispatchBrowser,BROWSER_READS } from "./browser-service.js"
+import { mcpActionDeclarations,dispatchMcpAction } from "./mcp-actions.js"
 import { prospectDeclarations, dispatchProspecting } from "./prospecting.js"
 import { distributionDeclarations, dispatchDistribution } from "./campaign-distribution.js"
 // One registry for every tool the agent can call. Each entry declares what the
@@ -146,9 +147,10 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     effect: declaration.name === "record_outcome_note" ? "record" : "read", replay: declaration.name === "record_outcome_note" ? "deduplicated" : "safe", scope: "general",
     run: (ctx, args) => dispatchDecisionFeedback(ctx, declaration.name, args) })),
   ...browserDeclarations.map((declaration):AgentToolSpec=>({declaration,effect:BROWSER_READS.has(declaration.name)?"read":"propose",replay:BROWSER_READS.has(declaration.name)?"safe":"deduplicated",scope:"general",run:(ctx,args)=>dispatchBrowser(ctx,declaration.name,args)})),
-  // Outside tool servers the team connected: only tools the server marks read-only are ever called.
+  // The agent calls reads directly; writes are saved for a person to approve.
   ...mcpClientDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "read", replay: "safe", scope: "general",
     run: (ctx, args) => dispatchMcpClient(ctx, declaration.name, args) })),
+  ...mcpActionDeclarations.map((declaration):AgentToolSpec=>({declaration,effect:declaration.name==="prepare_connected_action"?"propose":"read",replay:declaration.name==="prepare_connected_action"?"deduplicated":"safe",scope:"general",run:(ctx,args)=>dispatchMcpAction(ctx,declaration.name,args)})),
   ...wordpressDeclarations.map((declaration): AgentToolSpec => ({ declaration,
     effect: declaration.name === "prepare_wordpress_change" ? "propose" : "read",
     replay: declaration.name === "prepare_wordpress_change" ? "deduplicated" : "safe", scope: "general",

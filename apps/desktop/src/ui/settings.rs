@@ -710,7 +710,8 @@ fn integrations(s: &App,t: &Theme)->El {
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(name,type_::SM_MEDIUM,t.foreground)).child(label(description,type_::XS,t.muted_foreground).wrap()))
             .child(button(t,&format!("connect-{key}"),"Connect or manage",Variant::Outline).on_press(move |s: &mut App|s.open_channel(key))));
     }
-    if s.channel_setup.as_ref().is_some_and(|p|matches!(p.kind,crate::channel_setup::Kind::Mcp|crate::channel_setup::Kind::McpLinear|crate::channel_setup::Kind::McpJira)) {body=body.child(crate::ui::channel_setup::view(s,t));}
+    body=body.child(row().child(button(t,"review-external-actions","Review external actions",Variant::Outline).on_press(|s:&mut App|s.open_channel("native_actions"))));
+    if s.channel_setup.as_ref().is_some_and(|p|matches!(p.kind,crate::channel_setup::Kind::NativeActions|crate::channel_setup::Kind::Mcp|crate::channel_setup::Kind::McpLinear|crate::channel_setup::Kind::McpJira)) {body=body.child(crate::ui::channel_setup::view(s,t));}
     body
 }
 fn agent(s: &App, t: &Theme, k: &Kit) -> El {

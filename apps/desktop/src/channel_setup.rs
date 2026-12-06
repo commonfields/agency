@@ -144,6 +144,8 @@ pub struct Setup {
     pub kind: Kind,
     pub loaded: Load<Detail>,
     pub task_assisted: bool,
+    pub mcp_reviewed_actions: bool,
+    pub expanded_action: Option<String>,
     pub task_id: String,
     pub task_time: TextEdit,
     pub task_zone: TextEdit,
@@ -169,6 +171,7 @@ pub struct Setup {
 pub enum Outcome { TaskCreated, WorkflowSaved { reset_form: bool, started: bool, hook: Option<(String,String)> }, Refreshed, Notice(String), Authorize(String) }
 
 pub enum Action {
+    ConnectMcp { site: String, username: String, secret: String, reviewed_actions: bool },
     CreateWorkflow(Value),
     WorkflowCommand { id: String, run: bool, body: Value },
     CreateTask(Value),
@@ -207,7 +210,7 @@ impl Client {
             return Ok(Detail { configured:true,connected:false,warning:None,choices });
         }
         if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) {
-            return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status,"connections").iter().filter(|v|kind==Kind::Mcp || v["url"].as_str()==Some(if kind==Kind::McpLinear {"https://mcp.linear.app/mcp/readonly"}else{"https://mcp.atlassian.com/v2/mcp"})).map(|v| Choice { id: text(v,"id"),connection: String::new(),title: format!("{} · {} · {}",text(v,"label"),text(v,"url"),if v["active"]==true { "Connected" } else { "Revoked" }),bound: v["active"]==true }).collect() });
+            return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status,"connections").iter().filter(|v|kind==Kind::Mcp || if kind==Kind::McpLinear {matches!(v["url"].as_str(),Some("https://mcp.linear.app/mcp/readonly" | "https://mcp.linear.app/mcp"))}else{v["url"].as_str()==Some("https://mcp.atlassian.com/v2/mcp")}).map(|v| Choice { id: text(v,"id"),connection: String::new(),title: format!("{} · {} · {}",text(v,"label"),text(v,"url"),if v["active"]!=true {"Revoked"} else if v["reviewedActions"]==true {"Connected · changes require review"}else{"Connected · read only"}),bound: v["active"]==true }).collect() });
         }
         if kind == Kind::RecurringTasks {
             return Ok(Detail { configured: true, connected: false, warning: None, choices: items(&status,"tasks").iter().map(|v| Choice {
@@ -223,7 +226,10 @@ impl Client {
             return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status, "providers").iter().map(|p| Choice { id: text(p,"provider"),connection: text(p,"provider"),title: if kind == Kind::NativeCredentials { format!("{} ({})\n{}\n{}",text(p,"name"),text(p,"provider"),text(p,"origin"),text(p,"how")) } else { format!("{} · {} · revision {} · {} operations\nSkipped contracts: {}", text(p,"provider"),text(p,"origin"),p["revision"],items(p,"operations").len(),p["skipped"]) },bound: false }).collect() });
         }
         if kind == Kind::NativeActions {
-            return Ok(Detail { configured: true,connected: false,warning: Some("Review the full request before approving. This sends it once with this business's credential and may incur provider fees. Started or ambiguous requests cannot replay.".into()),choices: items(&status,"actions").iter().take(10).map(|a| Choice { id: text(a,"id"),connection: text(a,"request_hash"),title: format!("{} · {} · {} · expires {}\nRequest hash: {}\n{}",text(a,"provider"),text(a,"operation_id"),text(a,"status"),text(a,"expires_at"),text(a,"request_hash"),serde_json::to_string_pretty(&a["request"]).unwrap_or_default()),bound: a["status"] == "PREPARED" }).collect() });
+            let mut choices: Vec<Choice> = items(&status,"actions").iter().take(10).map(|a| Choice { id: text(a,"id"),connection: text(a,"request_hash"),title: format!("{} · {} · {} · expires {}\nRequest hash: {}\n{}",text(a,"provider"),text(a,"operation_id"),text(a,"status"),text(a,"expires_at"),text(a,"request_hash"),serde_json::to_string_pretty(&a["request"]).unwrap_or_default()),bound: a["status"] == "PREPARED" }).collect();
+            let mcp:Value=self.get(&format!("/api/businesses/{}/mcp-actions",enc(business)))?;
+            choices.extend(items(&mcp,"actions").iter().map(|a| Choice {id:text(a,"id"),connection:format!("mcp:{}",text(a,"requestHash")),title:format!("{} · {} · {} · expires {}\nRequest hash: {}\n{}\n{}",text(&a["request"],"label"),text(&a["request"],"tool"),text(a,"status"),text(a,"expiresAt"),text(a,"requestHash"),serde_json::to_string_pretty(&a["request"]).unwrap_or_default(),serde_json::to_string_pretty(&a["result"]).unwrap_or_default()),bound:a["status"]=="PREPARED" && a["available"]==true}));
+            return Ok(Detail { configured:true,connected:false,warning:Some("Review the full destination, tool and arguments before approving. This sends once with this business's credential and may incur provider fees. Started or ambiguous requests cannot replay.".into()),choices });
         }
         if kind == Kind::NativeTools {
             return Ok(Detail { configured: true, connected: false, warning: None,
@@ -390,13 +396,14 @@ impl Client {
                 let value:Value=self.post(&format!("{base}/{}{}/commands",if run {"runs/"}else{""},enc(&id)),body)?;
                 return Ok(Outcome::WorkflowSaved {reset_form:false,started,hook:value["hookSecret"].as_str().map(|token|(id,token.into()))});
             },
-            Action::Save { site, username, secret } if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => {
-                let mut body=if kind==Kind::McpLinear {json!({"preset":"linear","label":if username.trim().is_empty(){"Linear"}else{username.trim()},"url":"https://mcp.linear.app/mcp/readonly","authKind":"BEARER","credential":secret.trim()})}
+            Action::ConnectMcp { site, username, secret, reviewed_actions } if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => {
+                let mut body=if kind==Kind::McpLinear {json!({"preset":"linear","label":if username.trim().is_empty(){"Linear"}else{username.trim()},"url":if reviewed_actions {"https://mcp.linear.app/mcp"}else{"https://mcp.linear.app/mcp/readonly"},"authKind":"BEARER","credential":secret.trim()})}
                   else if kind==Kind::McpJira {json!({"preset":"jira","label":"Jira (Atlassian)","url":"https://mcp.atlassian.com/v2/mcp","authKind":"BASIC","credential":format!("{}:{}",username.trim(),secret.trim())})}
                   else {json!({ "label": username.trim(),"url": site.trim() })};
+                body["allowReviewedActions"]=json!(reviewed_actions);
                 if kind==Kind::Mcp && !secret.trim().is_empty() { body["credential"]=json!(secret.trim()); }
                 let result:Value=self.post(&base,body)?;
-                return Ok(Outcome::Notice(format!("Connected and checked {} tools; {} are callable read-only tools. {}Changes are not enabled through this connection.",result["tools"],result["readOnlyTools"],if result["catalogTruncated"]==true {"The server catalog exceeded the discovery limit, so this list is partial. "}else{""})));
+                return Ok(Outcome::Notice(format!("Connected and checked {} tools; {} are callable read-only tools. {}{}",result["tools"],result["readOnlyTools"],if result["catalogTruncated"]==true {"The server catalog exceeded the discovery limit, so this list is partial. "}else{""},if reviewed_actions {"Changes require a saved request and your exact approval."}else{"Changes are not enabled through this connection."})));
             },
             Action::Unbind(c) if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => self.call("DELETE",&format!("{base}/{}",enc(&c.id)),None)?,
             Action::CreateTask(body) if kind == Kind::RecurringTasks => {let _: Value=self.post(&base,body)?;return Ok(Outcome::TaskCreated);},
@@ -449,10 +456,11 @@ impl Client {
                 return Ok(Outcome::Notice(format!("Saved {} of {} rows to {}.{}",export["rows"],export["total"],path.display(),if export["truncated"]==true { " The export was truncated at 1,000 rows." } else { "" })));
             },
             Action::Bind(c) if kind == Kind::NativeActions => {
-                let result: Value = self.post(&format!("{base}/{}/approve",enc(&c.id)),json!({ "requestHash": c.connection }))?;
+                let (path,hash)=if let Some(hash)=c.connection.strip_prefix("mcp:") {(format!("/api/businesses/{}/mcp-actions/{}/approve",enc(business),enc(&c.id)),hash)}else{(format!("{base}/{}/approve",enc(&c.id)),c.connection.as_str())};
+                let result: Value = self.post(&path,json!({ "requestHash": hash }))?;
                 return Ok(Outcome::Notice(if result["status"]=="SUCCEEDED" { "Provider acknowledged the exact request. Confirm its external outcome separately." } else if result["status"]=="AMBIGUOUS" { "The provider outcome is unknown. Inspect the provider before preparing another request; this request cannot replay." } else { "The provider rejected the request. This request cannot replay." }.into()));
             },
-            Action::Unbind(c) if kind == Kind::NativeActions => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
+            Action::Unbind(c) if kind == Kind::NativeActions => {let path=if c.connection.starts_with("mcp:") {format!("/api/businesses/{}/mcp-actions/{}",enc(business),enc(&c.id))}else{format!("{base}/{}",enc(&c.id))};self.call("DELETE",&path,None)?},
             Action::Unbind(c) if kind == Kind::NativeTools => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
             Action::Authorize => {
                 let (path, body) = if kind == Kind::Google {
@@ -563,6 +571,8 @@ impl App {
             kind,
             loaded: Load::Loading,
             task_assisted: false,
+            mcp_reviewed_actions: false,
+            expanded_action: None,
             task_id: crate::api::uuid(),
             task_time: TextEdit::new("09:00"),
             task_zone: TextEdit::new("UTC"),
@@ -613,11 +623,11 @@ impl App {
     }
     pub fn save_channel(&mut self) {
         let Some(p) = &self.channel_setup else { return };
-        let action = Action::Save {
+        let action = if matches!(p.kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) { Action::ConnectMcp { site:p.site.text.clone(),username:p.username.text.clone(),secret:p.secret.text.clone(),reviewed_actions:p.mcp_reviewed_actions } } else { Action::Save {
             site: p.site.text.clone(),
             username: p.username.text.clone(),
             secret: p.secret.text.clone(),
-        };
+        } };
         self.channel_action(action);
     }
     pub fn reload_channel(&mut self) {

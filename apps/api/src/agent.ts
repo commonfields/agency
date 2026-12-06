@@ -101,8 +101,8 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   about: /\b(competitors?|rivals?|grow(s|th|ing)?|gets? (its |their )?(users|customers)|acquisition|seo|aeo|search traffic|backlinks?|keywords?|ai search|rank(s|ing)?|holiday|black friday|cyber monday|christmas|valentine\w*|mother'?s day|halloween|singles'? day|season\w*|campaigns? (did|worked|analysis)|ads? library|target accounts?|decision.makers?|buying signals?|intent signals?|in.market|buyers?|warm leads?|hot leads?|trigger events?|who is (complaining|hiring|talking)|catch me up|what did i miss|(internet|people|everyone) (is |are )?saying|trending|right now|followers?|audience|subscribers?|enrich\w*|work emails?|registered tools?|imported apis?|custom apis?|quote|fallback|playbook|content strategy|thumbnails?|hooks?)\b/i,
   guidance: MARKET_RESEARCH_GUIDANCE,
 }, {
-  tools: new Set(["list_connected_tools", "call_connected_tool"]),
-  about: /\b(connected (tools?|servers?|apps?)|mcp|tool servers?)\b/i,
+  tools: new Set(["list_connected_tools", "call_connected_tool", "prepare_connected_action", "read_connected_action"]),
+  about: /\b(connected (tools?|servers?|apps?|actions?)|mcp|tool servers?|linear|jira|atlassian|confluence)\b/i,
   guidance: "",
 }]
 /** The general turn's tools and instructions, with the contextual groups this conversation is about. */
