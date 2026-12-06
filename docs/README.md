@@ -11,6 +11,8 @@
 
 - Start the services and seed a local demo. [Local development](operations/local-development.md)
 - Build and verify the macOS client. [Desktop guide](operations/desktop.md)
+- Run the private browser host. [Agent browser](operations/agent-browser.md)
+- Understand conversation search and organization. [Conversation tools](architecture/conversation-tools.md)
 - Configure a hosted installation. [Hosted pilot](operations/hosted-pilot-v1.md)
 - Develop the public landing page. [Marketing website](operations/marketing-website.md)
 - Check repository conventions and tests. [Contributing](../CONTRIBUTING.md)

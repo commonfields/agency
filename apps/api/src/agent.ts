@@ -19,7 +19,7 @@ import { resolveHarness } from "./harness-store.js"
 import type { AgentOrigin } from "./agent-first-improvement.js"
 import { selectWorkflow, workflowSystem, type AgentSkill } from "./agent-skills.js"
 import { AGENT_TOOL_SPECS, classifyToolFailure, decisionRefs, dispatchToolSpec, isRunFailure, mergeDecisions, mergeTasks, proposalReceipt, runsTogether, toolEffect, toolFailure, toolLabel, type DecisionRef, type TaskRef, type ToolDeclaration, type ToolFailure } from "./agent-registry.js"
-import { MAX_PARALLEL_TASKS } from "./agent-session-tools.js"
+import { MAX_PARALLEL_TASKS, READ_ONLY_SESSION_TOOLS } from "./agent-session-tools.js"
 import { AgentUnknownTool } from "./agent-tools.js"
 import { buildContext, compactToolResults, DEFAULT_CONTEXT_BUDGET, fitEvidence, TURN_CONTEXT_BUDGET, type ContextBudget, type ContextMessage } from "./agent-context.js"
 import { noJournal, type RunJournal, type RunOutcome } from "./agent-run.js"
@@ -678,7 +678,7 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     const plan = extra ? { tools: [...base.tools, ...extra.tools], system: `${base.system}\n${extra.system}` } : base
     // The server, not the prompt, bounds the turn: undeclared tools are refused.
     const readOnly = pausing?.conversationId ? yield* chatReadOnly(accountId,userId,pausing.conversationId) : false
-    const permitted = (name: string) => !readOnly || (extra?.tools.some(t => t.name === name) ? ["list_sessions","read_session","read_task","list_models"].includes(name) : readOnlyToolAllowed(name,toolEffect(name)))
+    const permitted = (name: string) => !readOnly || (extra?.tools.some(t => t.name === name) ? READ_ONLY_SESSION_TOOLS.has(name) : readOnlyToolAllowed(name,toolEffect(name)))
     const extraNames = new Set(extra?.tools.map(t => t.name) ?? [])
     const origin: AgentOrigin = { provider: model.provider, model: model.requestedModel }
     const dispatch = (name: string, args: unknown) => businessId === null || !declared.has(name) || !permitted(name) ? Effect.fail(new AgentUnknownTool({ tool: name }))

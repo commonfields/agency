@@ -26,7 +26,7 @@ import { AGENT_TOOLS, AgentInvalidInput, AgentUnknownTool, runAgentTool, type Ag
 import { AgentNotInScope } from "./agent-tool-errors.js"
 import { AgentModelError } from "./agent-model.js"
 import { diagnoseMarketingProblems, firstImprovementDeclarations, proposeFirstImprovement, type AgentOrigin } from "./agent-first-improvement.js"
-import { STARTS_WORK } from "./agent-session-tools.js"
+import { SESSION_TOOL_EFFECTS } from "./agent-session-tools.js"
 import { dispatchInvestigation, investigationDeclarations } from "./agent-investigation-tools.js"
 import { dispatchExecutionTool, executionDeclarations } from "./agent-execution-tools.js"
 import { dispatchMemory, memoryDeclarations } from "./business-memory.js"
@@ -185,7 +185,7 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
 ]
 
 export const findToolSpec = (name: string) => AGENT_TOOL_SPECS.find(s => s.declaration.name === name)
-export const toolEffect = (name: string): ToolEffect => findToolSpec(name)?.effect ?? (STARTS_WORK.has(name) ? "delegate" : "read")
+export const toolEffect = (name: string): ToolEffect => findToolSpec(name)?.effect ?? SESSION_TOOL_EFFECTS[name] ?? "read"
 /** Calls that do not depend on each other within one step: reads, helper tasks, and research, whose saved observations are separate rows. */
 export const runsTogether = (name: string) => toolEffect(name) !== "propose" && (toolEffect(name) !== "record" || RESEARCH_SAVES.has(name))
 

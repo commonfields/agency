@@ -8,6 +8,7 @@ import { Repos } from "./services.js"
 import { requireSession } from "./router.js"
 import { chatPermissionsApi } from "./chat-permissions.js"
 import { handleAgentMessage } from "./agent.js"
+import { SESSION_TOOL_DECLARATIONS } from "./agent-session-tools.js"
 const url=process.env["TEST_DATABASE_URL"]??""
 const suite=url?describe:describe.skip
 suite("chat permissions at the HTTP and model-dispatch boundaries",()=>{
@@ -52,6 +53,28 @@ suite("chat permissions at the HTTP and model-dispatch boundaries",()=>{
    expect((await pool.query("SELECT count(*)::int AS n FROM agent_artifacts WHERE business_id=$1",[f.businessId])).rows[0].n).toBe(0)
    expect(calls).toBe(2)
    expect((await pool.query("SELECT count(*)::int AS n FROM business_memories WHERE business_id=$1",[f.businessId])).rows[0].n).toBe(0)
+  }finally{vi.unstubAllGlobals();await pool.query("DELETE FROM accounts WHERE id=$1",[f.accountId])}
+ })
+ it("keeps history reads available but blocks chat organization at model dispatch in read-only mode",async()=>{
+  const f=await fixture();await pool.query("UPDATE agent_conversations SET permission_mode='READ_ONLY' WHERE id=$1",[f.conversationId])
+  let calls=0,dispatches=0
+  vi.stubGlobal("fetch",async(_url:unknown,init?:RequestInit)=>{
+   const input=JSON.parse(String(init?.body??"{}")) as {tools?:unknown}
+   if(calls++===0){
+    expect(JSON.stringify(input.tools)).toContain('"name":"search_sessions"')
+    expect(JSON.stringify(input.tools)).toContain('"name":"read_session_message"')
+    expect(JSON.stringify(input.tools)).not.toContain('"name":"organize_session"')
+    return new Response(JSON.stringify({candidates:[{content:{role:"model",parts:[{functionCall:{name:"organize_session",args:{action:"archive",sessionId:randomUUID()}}}]},finishReason:"STOP"}]}))
+   }
+   return new Response(JSON.stringify({candidates:[{content:{role:"model",parts:[{text:"No chat was changed."}]},finishReason:"STOP"}]}))
+  })
+  const config=ConfigProvider.fromMap(new Map([["AGENT_EXTERNAL_PROCESSING_ENABLED","true"],["AGENT_PROVIDER","gemini"],["AGENT_MODEL","fixture"],["AGENT_API_KEY","TEST-key"],["AGENT_DECISION_ENGINE","false"]]))
+  try{
+   const reply=await Effect.runPromise(handleAgentMessage(f.accountId,f.userId,f.businessId,"Read our earlier chat.",[],undefined,Effect.void,undefined,
+    {tools:SESSION_TOOL_DECLARATIONS,system:"",dispatch:()=>Effect.sync(()=>{dispatches++;return {summary:"Must not run",citations:[],data:{}}})},false,undefined,undefined,
+    {pausable:false,conversationId:f.conversationId}).pipe(Effect.provide(repos),Effect.withConfigProvider(config)))
+   expect(reply.toolCalls).toContainEqual({tool:"organize_session",summary:"Tool not available for this request"})
+   expect(dispatches).toBe(0)
   }finally{vi.unstubAllGlobals();await pool.query("DELETE FROM accounts WHERE id=$1",[f.accountId])}
  })
 })
