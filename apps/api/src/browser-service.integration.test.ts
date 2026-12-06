@@ -6,17 +6,8 @@ import { PgClient } from "@effect/sql-pg"
 import { HttpApp } from "@effect/platform"
 import { AuthRepositoryLive } from "@openrecord/db"
 import pg from "pg"
-import {
-  browserServiceApi,
-  decideBrowserAction,
-  executeBrowserCommand,
-} from "./browser-service.js"
-import {
-  browserBinding,
-  browserCipher,
-  browserHash,
-  browserHostTick,
-} from "./browser-queue.js"
+import { browserServiceApi, decideBrowserAction } from "./browser-service.js"
+import { browserBinding, browserCipher, browserHash } from "./browser-queue.js"
 import { requireSession } from "./router.js"
 const url = process.env["TEST_DATABASE_URL"] ?? ""
 const suite = url ? describe : describe.skip
@@ -154,23 +145,6 @@ suite("browser owner approvals (real PostgreSQL)", () => {
         )
       ).rows[0].n,
     ).toBe(1)
-    // A browser restart cannot execute a proposal prepared on the old page.
-    await run(browserHostTick(randomUUID(), executeBrowserCommand))
-    expect(
-      (
-        await pool.query("SELECT status FROM browser_actions WHERE id=$1", [
-          action.id,
-        ])
-      ).rows[0].status,
-    ).toBe("STALE")
-    await run(decideBrowserAction(scope, action.id, action.hash, true))
-    expect(
-      (
-        await pool.query("SELECT status FROM browser_commands WHERE id=$1", [
-          action.id,
-        ])
-      ).rows[0].status,
-    ).toBe("DONE")
   })
   it("refuses cross-origin writes and expires or dismisses proposals without commands", async () => {
     const scope = await fixture(),

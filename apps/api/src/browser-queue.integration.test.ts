@@ -179,6 +179,15 @@ suite("browser worker/API queue (real PostgreSQL)", () => {
       "UNAVAILABLE",
     )
   })
+  it("expires an unstarted command without a live host instead of leaving it queued",async()=>{
+    const scope=await fixture(),payload={kind:"STATUS"},id=await run(enqueueBrowser(scope,payload))
+    await pool.query("UPDATE browser_commands SET start_before=now()-interval '1 second' WHERE id=$1",[id])
+    await expect(run(readBrowserResult(scope,id))).rejects.toThrow("EXPIRED")
+    expect((await pool.query("SELECT status FROM browser_commands WHERE id=$1",[id])).rows[0].status).toBe("EXPIRED")
+    expect(await run(enqueueBrowser(scope,payload,id))).toBe(id)
+    let executed=0;await run(browserHostTick(randomUUID(),()=>Effect.sync(()=>{executed++;return {}})))
+    expect(executed).toBe(0)
+  })
   it("retains replay protection after collecting the encrypted command body", async () => {
     const scope = await fixture(),
       payload = { operation: "input" },

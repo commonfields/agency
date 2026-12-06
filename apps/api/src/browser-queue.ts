@@ -150,6 +150,13 @@ export const enqueueBrowser = (
 export const readBrowserResult = (scope: ToolContext, id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
+    // The broker can expire work even when the standalone host is offline.
+    yield* sql`WITH expired AS (
+      UPDATE browser_commands SET status='EXPIRED',finished_at=now()
+      WHERE id=${id} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId}
+        AND status='QUEUED' AND start_before<=now() RETURNING id
+    ) UPDATE browser_actions SET status='EXPIRED',finished_at=now()
+      WHERE id IN(SELECT id FROM expired) AND status='QUEUED'`
     const row =
       (yield* sql`SELECT status,result_ciphertext FROM browser_commands WHERE id=${id} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId}`)[0]
     if (!row) return yield* Effect.fail(new BrowserQueueError("NOT_FOUND"))
@@ -190,7 +197,7 @@ export const awaitBrowserResult = (scope: ToolContext, id: string) =>
     for (;;) {
       const result = yield* readBrowserResult(scope, id)
       if (result.ready) return result.value
-      if (Date.now() - started > 40_000)
+      if (Date.now() - started > 50_000)
         return yield* Effect.fail(new BrowserQueueError("UNAVAILABLE"))
       yield* Effect.sleep("100 millis")
     }
@@ -225,7 +232,7 @@ export type BrowserExecutor = (
   payload: BrowserPayload,
   commandId: string,
 ) => Effect.Effect<BrowserPayload, unknown, SqlClient.SqlClient>
-/** Only one API process owns browsers. A new host interrupts abandoned work;
+/** Only one standalone process owns browsers. A new host interrupts abandoned work;
  * it never runs a command that had already started on a previous host. */
 export const browserHostTick = (hostId: string, execute: BrowserExecutor) =>
   Effect.gen(function* () {
@@ -301,6 +308,15 @@ export const browserHostService = (
   Effect.gen(function* () {
     const hostId = randomUUID(),
       sql = yield* SqlClient.SqlClient
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(onLost).pipe(
+        Effect.andThen(
+          sql`UPDATE browser_host SET lease_until=now()-interval '1 second' WHERE owner=${hostId}`.pipe(
+            Effect.ignore,
+          ),
+        ),
+      ),
+    )
     const pulse = Effect.gen(function* () {
       const rows =
         yield* sql`UPDATE browser_host SET lease_until=now()+interval '15 seconds' WHERE owner=${hostId} AND lease_until>now() RETURNING owner`
@@ -322,4 +338,4 @@ export const browserHostService = (
       )
       yield* Effect.sleep(worked ? "20 millis" : "250 millis")
     }
-  }).pipe(Effect.ensuring(Effect.promise(onLost)))
+  })

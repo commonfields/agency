@@ -7,30 +7,19 @@ import {
 import { Effect, Schema } from "effect"
 import { AgentMediaRef } from "@openrecord/contracts"
 import {
-  BrowserInputs,
-  BrowserPersonInput,
+  BrowserName,
   BrowserPrepared,
   browserDeclarations,
   BROWSER_READS,
-  runBrowserLocal,
-  browserHostStatus,
-  browserHostFrame,
-  browserHostControl,
-  browserHostInput,
-  browserHostClose,
-  executeBrowserApproval,
-  browserHostDialog,
-  closeBrowsers,
-} from "./agent-browser.js"
+  PublicCommand,
+} from "./browser-protocol.js"
 import {
   BrowserPayload,
   BrowserQueueError,
   browserBinding,
   browserCipher,
   browserCommand,
-  browserHostService,
   enqueueBrowser,
-  type BrowserExecutor,
 } from "./browser-queue.js"
 import {
   decode,
@@ -42,58 +31,7 @@ import {
 import type { AgentToolResult } from "./agent-tools.js"
 import type { ToolContext } from "./agent-registry.js"
 
-const BrowserName = Schema.keyof(Schema.Struct(BrowserInputs))
 const Tab = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{8}$/))
-const Hash = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{64}$/))
-const Binding = { sessionId: Schema.UUID, tabId: Tab }
-const PublicCommand = Schema.Union(
-  Schema.Struct({
-    kind: Schema.Literal("REMOVE_RECORDING"),
-    recordingId: Schema.UUID,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("OPEN"),
-    url: Schema.String.pipe(Schema.minLength(3), Schema.maxLength(2000)),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("CONTROL"),
-    ...Binding,
-    owner: Schema.Literal("person", "agent"),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("INPUT"),
-    ...Binding,
-    generation: Schema.NonNegativeInt,
-    input: BrowserPersonInput,
-  }),
-  Schema.Struct({ kind: Schema.Literal("CLOSE"), ...Binding }),
-  Schema.Struct({
-    kind: Schema.Literal("DIALOG"),
-    ...Binding,
-    accept: Schema.Boolean,
-    promptText: Schema.optional(Schema.String.pipe(Schema.maxLength(500))),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("APPROVE"),
-    actionId: Schema.UUID,
-    hash: Hash,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("DISMISS"),
-    actionId: Schema.UUID,
-    hash: Hash,
-  }),
-)
-const HostCommand = Schema.Union(
-  PublicCommand,
-  Schema.Struct({ kind: Schema.Literal("STATUS") }),
-  Schema.Struct({ kind: Schema.Literal("FRAME"), ...Binding }),
-  Schema.Struct({
-    kind: Schema.Literal("TOOL"),
-    name: BrowserName,
-    input: BrowserPayload,
-  }),
-)
 const ToolAnswer = Schema.Struct({
   summary: Schema.String,
   citations: Schema.Array(
@@ -142,108 +80,6 @@ export const pendingBrowserActions = (scope: ToolContext) =>
       }),
     )
   })
-const attempt = <A>(work: () => Promise<A>) =>
-  Effect.tryPromise({
-    try: work,
-    catch: () => new BrowserQueueError("UNAVAILABLE"),
-  })
-export const executeBrowserCommand: BrowserExecutor = (
-  scope,
-  payload,
-  commandId,
-) =>
-  Effect.gen(function* () {
-    const command = yield* Schema.decodeUnknown(HostCommand, {
-      onExcessProperty: "error",
-    })(payload)
-    switch (command.kind) {
-      case "STATUS":
-        return { state: yield* attempt(() => browserHostStatus(scope)) }
-      case "FRAME":
-        return {
-          frame: yield* attempt(() =>
-            browserHostFrame(scope, command.sessionId, command.tabId),
-          ),
-        }
-      case "CONTROL":
-        return {
-          tab: yield* attempt(() =>
-            browserHostControl(
-              scope,
-              command.sessionId,
-              command.tabId,
-              command.owner,
-            ),
-          ),
-        }
-      case "INPUT":
-        return {
-          tab: yield* attempt(() =>
-            browserHostInput(
-              scope,
-              command.sessionId,
-              command.tabId,
-              command.generation,
-              command.input,
-            ),
-          ),
-        }
-      case "DIALOG":
-        return {
-          tab: yield* attempt(() =>
-            browserHostDialog(
-              scope,
-              command.sessionId,
-              command.tabId,
-              command.accept,
-              command.promptText,
-            ),
-          ),
-        }
-      case "CLOSE":
-        return yield* attempt(() =>
-          browserHostClose(scope, command.sessionId, command.tabId),
-        )
-      case "OPEN":
-        return {
-          tool: yield* runBrowserLocal(scope, "browser_open", {
-            url: command.url,
-            newTab: true,
-          }),
-        }
-      case "TOOL": {
-        if (command.name === "browser_status")
-          return {
-            tool: {
-              summary: "Browser state read",
-              citations: [],
-              data: {
-                ...(yield* attempt(() => browserHostStatus(scope))),
-                actions: yield* pendingBrowserActions(scope),
-              },
-            },
-          }
-        return {
-          tool: yield* runBrowserLocal(scope, command.name, command.input),
-        }
-      }
-      case "APPROVE":
-        return yield* executeBrowserApproval(
-          scope,
-          command.actionId,
-          command.hash,
-          commandId,
-        )
-      case "REMOVE_RECORDING":
-      case "DISMISS":
-        return yield* Effect.fail(new BrowserQueueError("INVALID_REQUEST"))
-    }
-  })
-export const browserWorker = browserHostService(
-  executeBrowserCommand,
-  closeBrowsers,
-)
-
 /** Model workers never own Chromium or receive an approval capability. */
 export const dispatchBrowser = (
   scope: ToolContext,

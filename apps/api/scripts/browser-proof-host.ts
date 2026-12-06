@@ -3,7 +3,7 @@ import { NodeRuntime } from "@effect/platform-node"
 import { PgClient } from "@effect/sql-pg"
 import { SqlClient } from "@effect/sql"
 import { Effect, Redacted } from "effect"
-import { browserWorker } from "../src/browser-service.js"
+import { browserWorker } from "./browser-host-runtime.js"
 const url = process.env["TEST_DATABASE_URL"] ?? ""
 if (!/^\/openrecord_test_[a-zA-Z0-9_]+$/.test(new URL(url).pathname))
   throw new Error("A disposable test database is required")

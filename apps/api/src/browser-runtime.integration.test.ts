@@ -8,7 +8,13 @@ import { ConfigProvider, Effect, Redacted, Schema } from "effect"
 import { PgClient } from "@effect/sql-pg"
 import { SqlClient } from "@effect/sql"
 import pg from "pg"
-import { browserCommand, awaitBrowserResult } from "./browser-queue.js"
+import {
+  browserCommand,
+  awaitBrowserResult,
+  browserCipher,
+  browserHash,
+  browserBinding,
+} from "./browser-queue.js"
 import { decideBrowserAction } from "./browser-service.js"
 const url = process.env["TEST_DATABASE_URL"] ?? ""
 const suite =
@@ -34,6 +40,7 @@ suite(
           effect.pipe(Effect.provide(db), Effect.withConfigProvider(config)),
         )
       const home = await mkdtemp(join(tmpdir(), "openrecord-browser-proof-"))
+      let completed = false
       let child: ChildProcess | undefined
       let account: string | undefined
       try {
@@ -122,6 +129,57 @@ suite(
             }),
           )(value).data.tabs[0]
         const tab = readStatus(status["tool"])
+        expect(
+          (
+            await tool("browser_open", {
+              url: "data:text/html,<h1>Untrusted page</h1>",
+              newTab: true,
+            })
+          )["tool"],
+        ).toMatchObject({ data: { refused: "NOT_PUBLIC" } })
+        expect(
+          (await tool("browser_navigate", { url: "about:blank" }))["tool"],
+        ).toMatchObject({ data: { refused: "NOT_PUBLIC" } })
+        expect((await tool("browser_status"))["tool"]).toMatchObject({
+          data: { tabs: [{ url: "https://example.com/" }] },
+        })
+        phase = "approval from an old browser session"
+        const oldId = randomUUID(),
+          oldPayload = {
+            name: "browser_evaluate",
+            input: { expression: 'document.title="Must not run"' },
+            binding: {
+              sessionId: randomUUID(),
+              tabId: tab.tabId,
+              generation: tab.generation,
+              url: "https://example.com/",
+              digest: "a".repeat(64),
+            },
+          }
+        const oldHash = browserHash(oldPayload),
+          cipher = await run(browserCipher)
+        await pool.query(
+          "INSERT INTO browser_actions(id,account_id,user_id,business_id,request_hash,payload_ciphertext) VALUES($1,$2,$3,$4,$5,$6)",
+          [
+            oldId,
+            scope.accountId,
+            scope.userId,
+            scope.businessId,
+            oldHash,
+            cipher.encrypt(oldPayload, browserBinding(scope, oldId)),
+          ],
+        )
+        await run(decideBrowserAction(scope, oldId, oldHash, true))
+        expect(await run(awaitBrowserResult(scope, oldId))).toMatchObject({
+          refused: "STALE_BROWSER",
+        })
+        expect(
+          (
+            await pool.query("SELECT status FROM browser_actions WHERE id=$1", [
+              oldId,
+            ])
+          ).rows[0].status,
+        ).toBe("STALE")
         const frame = await run(
           browserCommand(scope, {
             kind: "FRAME",
@@ -256,6 +314,7 @@ suite(
         expect(
           readStatus((await tool("browser_status"))["tool"]).dialog,
         ).toBeNull()
+        completed = true
       } finally {
         if (child && child.exitCode === null) {
           const host = child
@@ -271,11 +330,17 @@ suite(
             host.kill("SIGTERM")
           })
         }
+        const leases = completed
+          ? await pool.query(
+              "SELECT owner FROM browser_host WHERE lease_until>now()",
+            )
+          : null
         if (account)
           await pool.query("DELETE FROM accounts WHERE id=$1", [account])
         await pool.query("DELETE FROM browser_host")
         await pool.end()
         await rm(home, { recursive: true, force: true })
+        if (leases) expect(leases.rows).toHaveLength(0)
       }
     }, 120000)
   },

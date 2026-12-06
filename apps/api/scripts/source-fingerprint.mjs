@@ -17,4 +17,7 @@ function visit(directory) {
 }
 visit(resolve(root, "apps/api/src"))
 visit(resolve(root, "packages/contracts/src"))
+for (const browserHost of ["apps/api/scripts/browser-host-runtime.ts", "apps/api/scripts/browser-host.ts"]) {
+  hash.update(browserHost); hash.update("\0"); hash.update(readFileSync(resolve(root,browserHost))); hash.update("\0")
+}
 process.stdout.write(hash.digest("hex"))

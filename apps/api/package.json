@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "browser:install": "playwright-core install chromium ffmpeg",
+    "browser:host": "OPENRECORD_BUILD_FINGERPRINT=$(node scripts/source-fingerprint.mjs) tsx scripts/browser-host.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.scripts.json",
     "lint": "eslint src scripts --max-warnings 0",
     "test": "vitest run",
