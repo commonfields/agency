@@ -1,8 +1,8 @@
 -- Human-approved finite workflows use the existing durable agent request queue.
-ALTER TABLE agent_request_jobs ADD COLUMN continuation_policy TEXT NOT NULL DEFAULT 'AUTO'
+ALTER TABLE agent_request_jobs ADD COLUMN IF NOT EXISTS continuation_policy TEXT NOT NULL DEFAULT 'AUTO'
  CHECK(continuation_policy IN ('AUTO','REVIEW'));
 -- Fence old worker replicas too: a rolling deployment cannot auto-continue these jobs.
-CREATE FUNCTION guard_agent_request_continuation_policy() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION guard_agent_request_continuation_policy() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='UPDATE' AND OLD.continuation_policy='REVIEW' AND NEW.continuation_policy<>'REVIEW' THEN
   RAISE EXCEPTION 'review-required requests cannot regain automatic continuation';
@@ -12,9 +12,10 @@ BEGIN
  ) THEN RAISE EXCEPTION 'workflow continuations require a new human-reviewed run'; END IF;
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS agent_request_continuation_policy ON agent_request_jobs;
 CREATE TRIGGER agent_request_continuation_policy BEFORE INSERT OR UPDATE ON agent_request_jobs
  FOR EACH ROW EXECUTE FUNCTION guard_agent_request_continuation_policy();
-CREATE TABLE agent_workflows (
+CREATE TABLE IF NOT EXISTS agent_workflows (
  id UUID PRIMARY KEY,
  account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -32,8 +33,8 @@ CREATE TABLE agent_workflows (
  FOREIGN KEY(account_id,business_id) REFERENCES businesses(account_id,id) ON DELETE CASCADE,
  FOREIGN KEY(account_id,user_id) REFERENCES account_users(account_id,user_id) ON DELETE CASCADE
 );
-CREATE INDEX agent_workflows_due ON agent_workflows(next_run_at) WHERE enabled AND deleted_at IS NULL;
-CREATE TABLE agent_workflow_runs (
+CREATE INDEX IF NOT EXISTS agent_workflows_due ON agent_workflows(next_run_at) WHERE enabled AND deleted_at IS NULL;
+CREATE TABLE IF NOT EXISTS agent_workflow_runs (
  id UUID PRIMARY KEY,
  workflow_id UUID NOT NULL REFERENCES agent_workflows(id) ON DELETE CASCADE,
  trigger_key TEXT NOT NULL CHECK(length(trigger_key) BETWEEN 1 AND 100),
@@ -46,8 +47,8 @@ CREATE TABLE agent_workflow_runs (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  UNIQUE(workflow_id,trigger_key)
 );
-CREATE INDEX agent_workflow_runs_active ON agent_workflow_runs(updated_at) WHERE status='RUNNING';
-CREATE TABLE agent_workflow_steps (
+CREATE INDEX IF NOT EXISTS agent_workflow_runs_active ON agent_workflow_runs(updated_at) WHERE status='RUNNING';
+CREATE TABLE IF NOT EXISTS agent_workflow_steps (
  run_id UUID NOT NULL REFERENCES agent_workflow_runs(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 11),
  status TEXT NOT NULL CHECK(status IN ('QUEUED','SUCCEEDED','WAITING','APPROVED','REJECTED','FAILED')),
@@ -59,7 +60,7 @@ CREATE TABLE agent_workflow_steps (
  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  PRIMARY KEY(run_id,position)
 );
-CREATE TABLE agent_workflow_events (
+CREATE TABLE IF NOT EXISTS agent_workflow_events (
  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
  workflow_id UUID NOT NULL REFERENCES agent_workflows(id) ON DELETE CASCADE,
  run_id UUID NULL REFERENCES agent_workflow_runs(id) ON DELETE CASCADE,
@@ -67,7 +68,7 @@ CREATE TABLE agent_workflow_events (
  kind TEXT NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE FUNCTION guard_agent_workflow_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION guard_agent_workflow_binding() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.account_id IS DISTINCT FROM OLD.account_id
  OR NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.business_id IS DISTINCT FROM OLD.business_id
@@ -80,8 +81,9 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS agent_workflow_binding ON agent_workflows;
 CREATE TRIGGER agent_workflow_binding BEFORE UPDATE ON agent_workflows FOR EACH ROW EXECUTE FUNCTION guard_agent_workflow_binding();
-CREATE FUNCTION guard_agent_workflow_run_binding() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION guard_agent_workflow_run_binding() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.workflow_id IS DISTINCT FROM OLD.workflow_id OR NEW.trigger_key IS DISTINCT FROM OLD.trigger_key
  OR NEW.input_text IS DISTINCT FROM OLD.input_text OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
@@ -92,8 +94,9 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS agent_workflow_run_binding ON agent_workflow_runs;
 CREATE TRIGGER agent_workflow_run_binding BEFORE UPDATE ON agent_workflow_runs FOR EACH ROW EXECUTE FUNCTION guard_agent_workflow_run_binding();
-CREATE FUNCTION guard_agent_workflow_step_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION guard_agent_workflow_step_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.run_id IS DISTINCT FROM OLD.run_id OR NEW.position IS DISTINCT FROM OLD.position
  OR NEW.created_at IS DISTINCT FROM OLD.created_at
@@ -110,4 +113,8 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS agent_workflow_step_receipt ON agent_workflow_steps;
 CREATE TRIGGER agent_workflow_step_receipt BEFORE UPDATE ON agent_workflow_steps FOR EACH ROW EXECUTE FUNCTION guard_agent_workflow_step_receipt();
+
+CREATE INDEX IF NOT EXISTS agent_workflow_events_run ON agent_workflow_events(run_id,id);
+CREATE INDEX IF NOT EXISTS agent_workflow_events_definition ON agent_workflow_events(workflow_id);

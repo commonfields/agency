@@ -71,6 +71,8 @@ The API runs the
 three-second workflow dispatcher; the existing standalone agent worker executes
 its requests. No additional provider credentials or workflow service are
 required. Request results and step receipts survive API and worker restarts.
+The migration is safe to reapply: the local runner executes every file on each
+startup, and reapplication preserves existing runs and recovery policies.
 
 ## Verification
 

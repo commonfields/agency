@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
 import { afterAll, afterEach, describe, expect, it } from "vitest"
 import { HttpApp, HttpRouter } from "@effect/platform"
 import { AuthRepositoryLive } from "@openrecord/db"
@@ -163,5 +164,15 @@ suite("durable workflow steps, gates and triggers (no live model)",()=>{
     await pool.query("DELETE FROM agent_request_jobs WHERE account_id=$1",[f.scope.accountId]);await run(dispatchWorkflows);await run(dispatchWorkflows)
     expect((await state(started.runId)).status).toBe("FAILED")
     expect((await pool.query("SELECT count(*)::int AS n FROM agent_request_jobs WHERE account_id=$1",[f.scope.accountId])).rows[0].n).toBe(0)
+  })
+  it("reapplies its migration without changing saved work or reopening continuation",async()=>{
+    const f=await fixture();await run(createWorkflow(f.scope,f.definition));const started=await startRun(f.scope,f.definition.id)
+    await run(dispatchWorkflows)
+    const before=await state(started.runId)
+    const migration=readFileSync(new URL("../../../packages/db/migrations/0140_agent_workflows.sql",import.meta.url),"utf8")
+    await pool.query(migration);await pool.query(migration)
+    expect(await state(started.runId)).toEqual(before)
+    expect((await pool.query("SELECT continuation_policy FROM agent_request_jobs WHERE account_id=$1",[f.scope.accountId])).rows).toEqual([{continuation_policy:"REVIEW"}])
+    await expect(pool.query("UPDATE agent_workflows SET remaining_runs=99 WHERE id=$1",[f.definition.id])).rejects.toThrow()
   })
 })
