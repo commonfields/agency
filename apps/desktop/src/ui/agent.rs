@@ -2208,7 +2208,7 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
         if !m.attachments.is_empty() {
             let mut files = row().gap(6.0).flex_wrap();
             for (j, a) in m.attachments.iter().enumerate() {
-                files = files.child(attachment_chip(t, &format!("attachment-{i}-{j}"), &a.name, a.lines(), None));
+                files = files.child(attachment_chip(t, &format!("attachment-{i}-{j}"), &a.name, &a.detail(), None));
                 if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-sent-{i}-{j}"),"View image",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
             }
             c = c.child(files);
@@ -3573,8 +3573,8 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
     if !s.attachments.is_empty() {
         let mut files = row().gap(6.0).flex_wrap().mb(4.0).label("Attached files");
         for (j, a) in s.attachments.iter().enumerate() {
-            files = files.child(attachment_chip(t, &format!("pending-{j}"), &a.name, a.lines(), Some(j)));
-            if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-attachment-{j}"),"Preview",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
+            files = files.child(attachment_chip(t, &format!("pending-{j}"), &a.name, &a.detail(), Some(j)));
+            if let Some(image)=a.image.as_ref().or(a.thumb.as_ref()) {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-attachment-{j}"),"Preview",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
         }
         stack = stack.child(files);
     }
@@ -3749,7 +3749,7 @@ fn chat_helpers(s: &App) -> Vec<chat::TaskRef> {
 }
 
 /// A file attached to a message: its name and length, removable before sending.
-fn attachment_chip(t: &Theme, key: &str, name: &str, lines: usize, remove: Option<usize>) -> El {
+fn attachment_chip(t: &Theme, key: &str, name: &str, detail: &str, remove: Option<usize>) -> El {
     let mut c = row()
         .key(key.to_string())
         .h(32.0)
@@ -3763,7 +3763,7 @@ fn attachment_chip(t: &Theme, key: &str, name: &str, lines: usize, remove: Optio
         .help(name.to_string())
         .child(ico(&icons::FILE_TEXT, 14.0, t.muted_foreground))
         .child(label(name.to_string(), type_::XS_MEDIUM.lh(16.0), t.foreground).truncate().min_w(0.0))
-        .child(label(format!("{} line{}", crate::insights::int(lines as f64), if lines == 1 { "" } else { "s" }), type_::XS, t.muted_foreground));
+        .child(label(detail.to_string(), type_::XS, t.muted_foreground));
     if let Some(j) = remove {
         c = c.child(
             row()

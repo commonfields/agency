@@ -1,4 +1,4 @@
-import { inputImages,withoutImageData } from "./images.js"
+import { inputImages,inputMedia,withoutImageData } from "./images.js"
 // Warm provider sessions. A turn of the OpenRecord agent is several model
 // steps: the model asks for tools, the server runs them, and the next step
 // sends the whole conversation again. Starting a fresh CLI process for every
@@ -28,8 +28,10 @@ export const MAX_SESSIONS = 6
 /** One provider process that holds a conversation in memory. */
 export interface WarmProcess {
   /** Sends one message and resolves with the provider's raw answer text. */
-  readonly step: (text: string, signal: AbortSignal, onThought?: (thought: string) => void,images?: ReadonlyArray<import("@openrecord/contracts").AgentImage>) => Promise<string>
+  readonly step: (text: string, signal: AbortSignal, onThought?: (thought: string) => void,images?: ReadonlyArray<import("@openrecord/contracts").AgentMediaData>) => Promise<string>
   readonly close: () => void
+  /** Tokens the last step used, when the provider reports them. */
+  readonly lastUsage?: () => { promptTokens: number | null; outputTokens: number | null; cachedTokens: number | null } | null
 }
 
 interface Session {
@@ -77,13 +79,15 @@ export class SessionPool {
     firstPrompt: string,
     signal: AbortSignal,
     onThought?: (thought: string) => void
-  ): Promise<{ answer: string; warm: boolean }> {
+  ): Promise<{ answer: string; warm: boolean; usage: { promptTokens: number | null; outputTokens: number | null; cachedTokens: number | null } | null }> {
     const key = sessionKey(localId, job), contents = job.input.contents
-    let session: Session | undefined, text = firstPrompt, images = inputImages(contents)
+    // Claude reads PDFs natively; the other connectors get images, and a PDF's text is already in the message.
+    const files = job.driver === "claude" ? inputMedia : inputImages
+    let session: Session | undefined, text = firstPrompt, images = files(contents)
     for (const candidate of this.sessions) {
       if (candidate.busy || candidate.key !== key) continue
       const entries = continuationOf(contents, candidate.sent, candidate.prefix)
-      if (entries) { session = candidate; text = continuationPrompt(entries); images=inputImages(entries); break }
+      if (entries) { session = candidate; text = continuationPrompt(entries); images=files(entries); break }
     }
     const warm = session !== undefined
     if (!session) {
@@ -99,7 +103,7 @@ export class SessionPool {
       session.prefix = digest(contents)
       session.busy = false
       session.lastUsed = this.now()
-      return { answer, warm }
+      return { answer, warm, usage: session.process.lastUsage?.() ?? null }
     } catch (error) {
       this.drop(session)
       throw error

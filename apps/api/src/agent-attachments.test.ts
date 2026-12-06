@@ -15,11 +15,14 @@ describe("message attachments", () => {
     expect(withAttachments("Hi", undefined)).toBe("Hi")
   })
 
-  it("accepts up to three files and 80,000 characters together", () => {
+  it("accepts up to ten files, inline text 80,000 characters together, uploads by reference", () => {
     const f = (n: number) => ({ name: "a.txt", type: "text/plain", text: "x".repeat(n) })
     expect(request([f(40000), f(40000)])._tag).toBe("Right")
     expect(request([f(40000), f(40000), f(1)])._tag).toBe("Left")
-    expect(request([f(1), f(1), f(1), f(1)])._tag).toBe("Left")
+    expect(request(Array.from({ length: 10 }, () => f(1)))._tag).toBe("Right")
+    expect(request(Array.from({ length: 11 }, () => f(1)))._tag).toBe("Left")
+    expect(request([{ name: "deck.pdf", type: "application/pdf", text: "deck.pdf", upload: "00000000-0000-4000-8000-000000000009" }])._tag).toBe("Right")
+    expect(request([{ name: "deck.pdf", type: "application/pdf", text: "deck.pdf", upload: "not-an-id" }])._tag).toBe("Left")
     expect(request([f(40001)])._tag).toBe("Left")
   })
 })

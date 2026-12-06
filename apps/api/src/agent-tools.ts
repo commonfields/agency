@@ -65,6 +65,8 @@ export interface AgentToolResult {
   readonly tasks?: ReadonlyArray<import("./agent-registry.js").TaskRef> | undefined
   /** Artifacts this call saved or changed; the chat draws each as a card that opens the viewer. */
   readonly artifacts?: ReadonlyArray<import("./artifacts.js").ArtifactRef> | undefined
+  /** Private uploads produced by a tool for the model's next step. */
+  readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined
 }
 
 /** Every service any tool may need. The registry is closed: adding a tool

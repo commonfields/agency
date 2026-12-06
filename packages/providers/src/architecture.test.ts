@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url"
 import { join } from "node:path"
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const sources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-  if (["node_modules", "dist", ".git"].includes(entry.name)) return []
+  if (["node_modules", "dist", "target", ".git"].includes(entry.name)) return []
   const path = join(dir, entry.name)
   return entry.isDirectory() ? sources(path) : /\.[cm]?tsx?$/.test(path) && !path.includes(".test.") ? [path] : []
 })
-// These entry/process owners run on the user's machine, never in the hosted
-// graph. fs-containment's import guard enforces that deployment boundary.
+// Explicit operator-run process owners, outside the hosted request graph.
+// The bridge and browser import guards enforce those deployment boundaries.
 const LOCAL_PROCESS_OWNERS = new Set([
   join(root, "packages/bridge/src/main.ts"),
   join(root, "packages/bridge/src/process.ts"),
@@ -17,6 +17,8 @@ const LOCAL_PROCESS_OWNERS = new Set([
   join(root, "packages/fs-containment/src/local-bridge-process.ts"),
   // A developer's evaluation script (pnpm tsx, never deployed): runs the local claude CLI for a baseline answer.
   join(root, "apps/api/scripts/run-live-tasks.ts"),
+  // Explicit standalone Chromium/video host. Never reachable from the API graph.
+  join(root, "apps/api/scripts/browser-host-runtime.ts"),
 ])
 describe("hosted Effect architecture guards", () => {
   it("has no Rust execution, subprocess, or IPC dependency in hosted sources", () => {
@@ -35,6 +37,15 @@ describe("hosted Effect architecture guards", () => {
     expect(nine).toContain("http.execute")
     expect(nine).toContain("response.stream")
     expect(nine).not.toMatch(/response\.json\(|response\.arrayBuffer/)
+  })
+  it("the standalone browser process cannot enter the hosted request graph",()=>{
+    const browserRuntime=join(root,"apps/api/scripts/browser-host-runtime.ts")
+    const entries=new Set([browserRuntime,join(root,"apps/api/scripts/browser-host.ts"),join(root,"apps/api/scripts/browser-proof-host.ts")])
+    for(const path of [...sources(join(root,"apps")),...sources(join(root,"packages"))]){
+      if(entries.has(path))continue
+      expect(readFileSync(path,"utf8"),path).not.toMatch(/(?:from\s*|import\s*\(?\s*)["'][^"']*\/(?:browser-host|browser-host-runtime)(?:\.[cm]?[jt]s)?["']/)
+    }
+    for(const path of sources(join(root,"apps/api/src")))expect(readFileSync(path,"utf8"),path).not.toMatch(/["']playwright-core(?:\/[^"']*)?["']/)
   })
   it("retry policy and persistence remain owned by CheckRunner", () => {
     const runner = readFileSync(join(root, "apps/worker/src/check-runner.ts"), "utf8")

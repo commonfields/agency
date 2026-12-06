@@ -19,6 +19,7 @@ pub enum Kind {
     McpLinear,
     McpJira,
     RecurringTasks,
+    Workflows,
     NativeTools,
     NativeApi,
     NativeCredentials,
@@ -44,6 +45,7 @@ impl Kind {
             "mcp_linear" => Self::McpLinear,
             "mcp_jira" => Self::McpJira,
             "recurring_tasks" => Self::RecurringTasks,
+            "workflows" => Self::Workflows,
             "native_tools" => Self::NativeTools,
             "native_api" => Self::NativeApi,
             "native_credentials" => Self::NativeCredentials,
@@ -83,6 +85,7 @@ impl Kind {
             Self::McpLinear => "mcp_linear",
             Self::McpJira => "mcp_jira",
             Self::RecurringTasks => "recurring_tasks",
+            Self::Workflows => "workflows",
             Self::NativeTools => "native_tools",
             Self::NativeApi => "native_api",
             Self::NativeCredentials => "native_credentials",
@@ -102,6 +105,7 @@ impl Kind {
             Self::Webflow => format!("/api/businesses/{b}/webflow"),
             Self::Mcp | Self::McpLinear | Self::McpJira => format!("/api/businesses/{b}/mcp-connections"),
             Self::RecurringTasks => format!("/api/businesses/{b}/agent/schedules"),
+            Self::Workflows => format!("/api/businesses/{b}/workflows"),
             Self::NativeTools => format!("/api/businesses/{b}/registered-tools"),
             Self::NativeApi => format!("/api/businesses/{b}/custom-providers"),
             Self::NativeCredentials => format!("/api/businesses/{b}/research-provider-catalog"),
@@ -145,6 +149,14 @@ pub struct Setup {
     pub task_zone: TextEdit,
     pub task_runs: TextEdit,
     pub task_days: Vec<u8>,
+    pub workflow_trigger: &'static str,
+    pub workflow_form: bool,
+    pub workflow_polled_at: std::time::Instant,
+    pub workflow_fetching: bool,
+    pub workflow_run: Option<String>,
+    pub workflow_request_key: String,
+    pub workflow_hook: TextEdit,
+    pub workflow_hook_id: Option<String>,
     pub site: TextEdit,
     pub username: TextEdit,
     pub secret: TextEdit,
@@ -154,9 +166,11 @@ pub struct Setup {
     pub confirming_disconnect: bool,
 }
 // Neither result nor command derives Debug: authorization URLs and inputs can be sensitive.
-pub enum Outcome { TaskCreated, Refreshed, Notice(String), Authorize(String) }
+pub enum Outcome { TaskCreated, WorkflowSaved { reset_form: bool, started: bool, hook: Option<(String,String)> }, Refreshed, Notice(String), Authorize(String) }
 
 pub enum Action {
+    CreateWorkflow(Value),
+    WorkflowCommand { id: String, run: bool, body: Value },
     CreateTask(Value),
     Save {
         site: String,
@@ -187,6 +201,11 @@ impl Client {
             return Ok(Detail { configured: true, connected: false, warning: Some(if kind == Kind::ResearchDataset { "Import aggregate numbers or human reference labels, without raw customer or contact data. They remain operator-reported evidence." } else { "Exports are written to Downloads as new CSV files; existing files are preserved. The API enforces business ownership and neutralizes spreadsheet formulas." }.into()), choices: vec![] });
         }
         let status: Value = self.get(&path)?;
+        if kind == Kind::Workflows {
+            let choices = [items(&status,"workflows").iter().map(|v| Choice { id:text(v,"id"),connection:json!({"kind":"definition","value":v}).to_string(),title:text(v,"title"),bound:v["enabled"]==true }).collect::<Vec<_>>(),
+                items(&status,"runs").iter().map(|v| Choice { id:text(v,"id"),connection:json!({"kind":"run","value":v}).to_string(),title:text(v,"title"),bound:false }).collect()].concat();
+            return Ok(Detail { configured:true,connected:false,warning:None,choices });
+        }
         if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) {
             return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status,"connections").iter().filter(|v|kind==Kind::Mcp || v["url"].as_str()==Some(if kind==Kind::McpLinear {"https://mcp.linear.app/mcp/readonly"}else{"https://mcp.atlassian.com/v2/mcp"})).map(|v| Choice { id: text(v,"id"),connection: String::new(),title: format!("{} · {} · {}",text(v,"label"),text(v,"url"),if v["active"]==true { "Connected" } else { "Revoked" }),bound: v["active"]==true }).collect() });
         }
@@ -362,6 +381,15 @@ impl Client {
     ) -> ApiResult<Outcome> {
         let base = kind.path(business);
         let response: Value = match action {
+            Action::CreateWorkflow(body) if kind == Kind::Workflows => {
+                let value:Value=self.post(&base,body)?;
+                return Ok(Outcome::WorkflowSaved {reset_form:true,started:false,hook:value["hookSecret"].as_str().zip(value["id"].as_str()).map(|(token,id)|(id.into(),token.into()))});
+            },
+            Action::WorkflowCommand {id,run,body} if kind == Kind::Workflows => {
+                let started=body["action"]=="START";
+                let value:Value=self.post(&format!("{base}/{}{}/commands",if run {"runs/"}else{""},enc(&id)),body)?;
+                return Ok(Outcome::WorkflowSaved {reset_form:false,started,hook:value["hookSecret"].as_str().map(|token|(id,token.into()))});
+            },
             Action::Save { site, username, secret } if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => {
                 let mut body=if kind==Kind::McpLinear {json!({"preset":"linear","label":if username.trim().is_empty(){"Linear"}else{username.trim()},"url":"https://mcp.linear.app/mcp/readonly","authKind":"BEARER","credential":secret.trim()})}
                   else if kind==Kind::McpJira {json!({"preset":"jira","label":"Jira (Atlassian)","url":"https://mcp.atlassian.com/v2/mcp","authKind":"BASIC","credential":format!("{}:{}",username.trim(),secret.trim())})}
@@ -540,9 +568,17 @@ impl App {
             task_zone: TextEdit::new("UTC"),
             task_runs: TextEdit::new("30"),
             task_days: vec![0,1,2,3,4,5,6],
+            workflow_trigger: "MANUAL",
+            workflow_form: false,
+            workflow_polled_at: std::time::Instant::now(),
+            workflow_fetching: true,
+            workflow_run: None,
+            workflow_request_key: crate::api::uuid(),
+            workflow_hook: TextEdit::new("").secure(),
+            workflow_hook_id: None,
             site: TextEdit::new(""),
             username: TextEdit::new(""),
-            secret: if matches!(kind,Kind::NativeTools | Kind::NativeApi | Kind::ResearchDataset | Kind::RecurringTasks) { TextEdit::new("") } else { TextEdit::new("").secure() },
+            secret: if matches!(kind,Kind::NativeTools | Kind::NativeApi | Kind::ResearchDataset | Kind::RecurringTasks | Kind::Workflows) { TextEdit::new("") } else { TextEdit::new("").secure() },
             busy: false,
             authorizing: false,
             error: None,
@@ -589,6 +625,7 @@ impl App {
             return;
         };
         p.loaded = Load::Loading;
+        if p.kind == Kind::Workflows { p.workflow_fetching=true; p.workflow_polled_at=std::time::Instant::now(); }
         self.net
             .channel_detail(p.generation, p.business.clone(), p.kind);
     }
@@ -599,11 +636,16 @@ pub fn error_message(error: &crate::api::ApiError) -> String {
     if let crate::api::ApiError::Status(_, body) = error {
         let reason = serde_json::from_str::<Value>(body).ok().and_then(|v| {
             v.get("reason")
-                .or_else(|| v.get("_tag"))
+                .or_else(|| if v["_tag"]=="WorkflowRefused" {v.get("code")}else{v.get("_tag")})
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
         let copy = match reason.as_deref() {
+            Some("STALE_RUN" | "NOT_WAITING") => Some("This workflow run changed. Refresh its status before deciding."),
+            Some("DISABLED" | "EXHAUSTED" | "REMOVED") => Some("This workflow trigger is disabled, removed or out of approved occurrences. Review its saved state."),
+            Some("BUSY" | "LIMIT") => Some("The workflow limit is reached. Finish or cancel an existing run, or remove an unused trigger."),
+            Some("INVALID_STATE") => Some("That action is unavailable in the run's current state. Refresh before trying again."),
+            Some("InvalidWorkflow") => Some("Check the title, steps, time zone and run allowance. Nothing was saved."),
             Some("SecretKeyRefused" | "NotARestrictedKey") => Some(
                 "Use a Stripe restricted read-only key beginning with rk_live_ or rk_test_. Full secret keys are refused.",
             ),

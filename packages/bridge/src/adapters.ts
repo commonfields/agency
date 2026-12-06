@@ -471,16 +471,17 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
         throw error
       }
     }
-    const { answer } = await sessions.run(instance.id, job, start, driver === "claude" ? conversationMessage(job) : driver === "cursor" ? `${transportSystem(job)}\n\n${conversationMessage(job)}` : prompt(job), signal, relay)
+    const { answer, usage } = await sessions.run(instance.id, job, start, driver === "claude" ? conversationMessage(job) : driver === "cursor" ? `${transportSystem(job)}\n\n${conversationMessage(job)}` : prompt(job), signal, relay)
     if (answer.length > 64000) throw new BridgeFailure("MALFORMED")
-    return withThought(parseAnswer(answer), thought)
+    const parsed = withThought(parseAnswer(answer), thought)
+    return usage ? { ...parsed, usage } : parsed
   }
   return withWorkspace(async (cwd) => {
     const binary = resolvedBinaries.get(instance.id) ?? instance.binary ?? BINARY[driver],
       env = environment(instance)
     if (instance.driver === "codex") {
       const images = inputImages(job.input.contents)
-      const imageFiles = await Promise.all(images.map(async (image,index)=>{const file=join(cwd,`attachment-${index}.jpg`);await writeFile(file,Buffer.from(image.data,"base64"),{mode:0o600});return file}))
+      const imageFiles = await Promise.all(images.map(async (image,index)=>{const file=join(cwd,`attachment-${index}.${image.mimeType.split("/")[1]==="jpeg" ? "jpg" : image.mimeType.split("/")[1]}`);await writeFile(file,Buffer.from(image.data,"base64"),{mode:0o600});return file}))
       const schemaFile = join(cwd, "answer-schema.json"),
         answerFile = join(cwd, "answer.json")
       await writeFile(schemaFile, JSON.stringify(ANSWER_SCHEMA), { mode: 0o600 })
@@ -543,7 +544,8 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
       )
       const answer = await readFile(answerFile, "utf8")
       if (answer.length > 64000) throw new BridgeFailure("MALFORMED")
-      const parsed = withThought(parseAnswer(answer), codexReasoning(events))
+      const usage = codexUsage(events)
+      const parsed = { ...withThought(parseAnswer(answer), codexReasoning(events)), ...(usage ? { usage } : {}) }
       const searched = job.input.webSearch ? codexSearches(events) : { searches: [], sources: [] }
       return parsed.kind === "text" && (searched.searches.length || searched.sources.length)
         ? { ...parsed, ...(searched.searches.length ? { searches: searched.searches } : {}), ...(searched.sources.length ? { sources: searched.sources } : {}) } : parsed
@@ -634,6 +636,20 @@ async function acpProcess(instance: LocalInstance, binary: string, env: NodeJS.P
       }
     },
   }
+}
+
+/** Tokens Codex reported for the turn (its `turn.completed` event), with the cached part of the input. */
+export const codexUsage = (jsonl: string) => {
+  for (const line of jsonl.split("\n").reverse()) {
+    if (!line.trim().startsWith("{")) continue
+    let e: { type?: unknown; usage?: Record<string, unknown> }
+    try { e = JSON.parse(line) as typeof e } catch { continue }
+    if (e.type !== "turn.completed" || !e.usage || typeof e.usage !== "object") continue
+    const u = e.usage
+    const n = (k: string) => typeof u[k] === "number" && Number.isFinite(u[k]) && (u[k] as number) >= 0 ? Math.round(u[k] as number) : null
+    return { promptTokens: n("input_tokens"), outputTokens: n("output_tokens"), cachedTokens: n("cached_input_tokens") }
+  }
+  return null
 }
 
 /** Whether Codex's plan has reached a usage limit, and when it lifts, from

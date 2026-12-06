@@ -17,6 +17,8 @@ pub struct ModelUse {
     pub tokens_out: Option<f64>,
     pub usd: Option<f64>,
     pub priced: bool,
+    /// Share of input read from the provider's prompt cache (0 to 1), when reported.
+    pub cache_hit: Option<f64>,
 }
 
 /// What the account used over a period (`/api/usage`).
@@ -29,6 +31,9 @@ pub struct Usage {
     pub tokens: Option<f64>,
     pub tokens_in: Option<f64>,
     pub tokens_out: Option<f64>,
+    /// Input tokens read from prompt caches, and their share of input, when reported.
+    pub cached: Option<f64>,
+    pub cache_hit: Option<f64>,
     pub without_counts: f64,
     pub usd: Option<f64>,
     pub unpriced: f64,
@@ -80,6 +85,8 @@ impl Usage {
             tokens: f(&a, "totalTokens"),
             tokens_in: f(&a, "promptTokens"),
             tokens_out: f(&a, "outputTokens"),
+            cached: f(&a, "cachedTokens"),
+            cache_hit: f(&a, "cacheHitRate"),
             without_counts: z(&a, "turnsWithoutTokenCounts"),
             usd: f(&a, "estimatedUsd"),
             unpriced: z(&a, "unpricedTurns"),
@@ -97,6 +104,7 @@ impl Usage {
                     },
                     usd: f(m, "estimatedUsd"),
                     priced: m.get("priced").and_then(Value::as_bool).unwrap_or(false),
+                    cache_hit: f(m, "cacheHitRate"),
                 })
                 .collect(),
             by_business: list(v, "byBusiness").iter().map(|b| (s(b, "name"), z(b, "turns"), f(b, "totalTokens"), z(b, "toolCalls"))).collect(),

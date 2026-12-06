@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "browser:install": "playwright-core install chromium ffmpeg",
+    "browser:host": "OPENRECORD_BUILD_FINGERPRINT=$(node scripts/source-fingerprint.mjs) tsx scripts/browser-host.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.scripts.json",
     "lint": "eslint src scripts --max-warnings 0",
     "test": "vitest run",
@@ -36,7 +38,9 @@
     "@openrecord/site-operator": "workspace:*",
     "effect": "3.22.2",
     "pg": "8.13.1",
-    "tsx": "4.19.2"
+    "playwright-core": "1.64.1",
+    "tsx": "4.19.2",
+    "unpdf": "1.4.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

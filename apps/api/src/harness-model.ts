@@ -52,7 +52,14 @@ export const harnessModel = (
                   ]
                 }
               }
-            ]
+            ],
+            // What the subscription reported for this step, so Usage can show tokens and cache hits.
+            ...(result.answer.usage ? { usageMetadata: {
+              ...(result.answer.usage.promptTokens !== null ? { promptTokenCount: result.answer.usage.promptTokens } : {}),
+              ...(result.answer.usage.outputTokens !== null ? { candidatesTokenCount: result.answer.usage.outputTokens } : {}),
+              ...(result.answer.usage.cachedTokens !== null ? { cachedContentTokenCount: result.answer.usage.cachedTokens } : {}),
+              ...(result.answer.usage.promptTokens !== null && result.answer.usage.outputTokens !== null ? { totalTokenCount: result.answer.usage.promptTokens + result.answer.usage.outputTokens } : {}),
+            } } : {})
           }
           return Effect.succeed(response)
         }),

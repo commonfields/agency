@@ -23,8 +23,11 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private items: SDKUserMessage[] = []
   private wake: (() => void) | null = null
   private closed = false
-  push(text: string,images: ReadonlyArray<import("@openrecord/contracts").AgentImage> = []) {
-    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text },...images.map(image=>({type:"image" as const,source:{type:"base64" as const,media_type:image.mimeType,data:image.data}}))] }, parent_tool_use_id: null })
+  push(text: string,files: ReadonlyArray<import("@openrecord/contracts").AgentMediaData> = []) {
+    // Images as image blocks and PDFs as document blocks: Claude reads both natively.
+    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text },...files.map(file=>file.mimeType==="application/pdf"
+      ? {type:"document" as const,source:{type:"base64" as const,media_type:"application/pdf" as const,data:file.data}}
+      : {type:"image" as const,source:{type:"base64" as const,media_type:file.mimeType as "image/jpeg"|"image/png"|"image/webp"|"image/gif",data:file.data}})] }, parent_tool_use_id: null })
     this.wake?.()
   }
   close() { this.closed = true; this.wake?.() }
@@ -124,6 +127,7 @@ export async function claudeSdkProcess(opts: {
   } })
   const messages = q[Symbol.asyncIterator]()
   let closed = false
+  let used: { promptTokens: number | null; outputTokens: number | null; cachedTokens: number | null } | null = null
   const close = () => {
     if (closed) return
     closed = true
@@ -133,6 +137,7 @@ export async function claudeSdkProcess(opts: {
   }
   return {
     close,
+    lastUsage: () => used,
     step: async (text, signal, onThought,images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       if (signal.aborted) throw stepFailure(signal)
@@ -155,6 +160,9 @@ export async function claudeSdkProcess(opts: {
             if (parts.length) { thought = [thought, ...parts].filter(Boolean).join("\n\n"); onThought?.(thought.trim().slice(-8000)) }
           } else if (m.type === "result") {
             if (m.subtype !== "success" || m.is_error) throw new BridgeFailure(failureReason(JSON.stringify(m)))
+            // Claude counts cached input apart from new input; the prompt is all three.
+            const u = (m as { usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } }).usage
+            used = u ? { promptTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? null, cachedTokens: u.cache_read_input_tokens ?? 0 } : null
             const structured = (m as { structured_output?: unknown }).structured_output
             return structured !== undefined ? JSON.stringify(structured) : m.result
           }

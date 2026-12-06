@@ -1,3 +1,4 @@
+import { browserDeclarations,dispatchBrowser,BROWSER_READS } from "./browser-service.js"
 import { prospectDeclarations, dispatchProspecting } from "./prospecting.js"
 import { distributionDeclarations, dispatchDistribution } from "./campaign-distribution.js"
 // One registry for every tool the agent can call. Each entry declares what the
@@ -25,7 +26,7 @@ import { AGENT_TOOLS, AgentInvalidInput, AgentUnknownTool, runAgentTool, type Ag
 import { AgentNotInScope } from "./agent-tool-errors.js"
 import { AgentModelError } from "./agent-model.js"
 import { diagnoseMarketingProblems, firstImprovementDeclarations, proposeFirstImprovement, type AgentOrigin } from "./agent-first-improvement.js"
-import { STARTS_WORK } from "./agent-session-tools.js"
+import { SESSION_TOOL_EFFECTS } from "./agent-session-tools.js"
 import { dispatchInvestigation, investigationDeclarations } from "./agent-investigation-tools.js"
 import { dispatchExecutionTool, executionDeclarations } from "./agent-execution-tools.js"
 import { dispatchMemory, memoryDeclarations } from "./business-memory.js"
@@ -144,6 +145,7 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   ...decisionFeedbackDeclarations.map((declaration): AgentToolSpec => ({ declaration,
     effect: declaration.name === "record_outcome_note" ? "record" : "read", replay: declaration.name === "record_outcome_note" ? "deduplicated" : "safe", scope: "general",
     run: (ctx, args) => dispatchDecisionFeedback(ctx, declaration.name, args) })),
+  ...browserDeclarations.map((declaration):AgentToolSpec=>({declaration,effect:BROWSER_READS.has(declaration.name)?"read":"propose",replay:BROWSER_READS.has(declaration.name)?"safe":"deduplicated",scope:"general",run:(ctx,args)=>dispatchBrowser(ctx,declaration.name,args)})),
   // Outside tool servers the team connected: only tools the server marks read-only are ever called.
   ...mcpClientDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "read", replay: "safe", scope: "general",
     run: (ctx, args) => dispatchMcpClient(ctx, declaration.name, args) })),
@@ -183,7 +185,7 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
 ]
 
 export const findToolSpec = (name: string) => AGENT_TOOL_SPECS.find(s => s.declaration.name === name)
-export const toolEffect = (name: string): ToolEffect => findToolSpec(name)?.effect ?? (STARTS_WORK.has(name) ? "delegate" : "read")
+export const toolEffect = (name: string): ToolEffect => findToolSpec(name)?.effect ?? SESSION_TOOL_EFFECTS[name] ?? "read"
 /** Calls that do not depend on each other within one step: reads, helper tasks, and research, whose saved observations are separate rows. */
 export const runsTogether = (name: string) => toolEffect(name) !== "propose" && (toolEffect(name) !== "record" || RESEARCH_SAVES.has(name))
 
