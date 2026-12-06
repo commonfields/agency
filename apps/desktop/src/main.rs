@@ -45,6 +45,7 @@ mod settings;
 mod setup;
 mod side;
 mod agent_browser;
+mod browser_import;
 mod state;
 mod surface;
 mod theme;
@@ -182,6 +183,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("side-browser", fixtures::side_browser),
     ("agent-browser", agent_browser::fixture),
     ("agent-browser-human", agent_browser::fixture_human),
+    ("agent-browser-import", agent_browser::fixture_import),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),

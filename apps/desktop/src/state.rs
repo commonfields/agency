@@ -3758,6 +3758,7 @@ impl App {
         let here = |s: &App, b: &str| s.active.as_deref() == Some(b);
         match reply {
             Reply::AgentBrowser(business,id,result)=>self.apply_browser_snapshot(business,id,result),
+            Reply::BrowserImportReadFailed(business,id,message)=>self.browser_import_read_failed(business,id,message),
             Reply::BrowserRecordingSaved(result)=>{match self.failed(result){Ok(())=>self.notice=Some("Private browser recording saved.".into()),Err(error)=>{if !error.is_empty(){self.notice=Some(error);}}}},
             Reply::Restored(r) => match r {
                 Ok(()) => self.enter_workspace(),

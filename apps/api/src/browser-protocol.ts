@@ -1,5 +1,6 @@
 // Pure browser wire contracts shared by the API broker and standalone host.
 import { JSONSchema, Schema } from "effect"
+import { ImportedCookies } from "./browser-cookies.js"
 import { BrowserPayload } from "./browser-queue.js"
 import type { ToolDeclaration } from "./agent-registry.js"
 
@@ -128,6 +129,7 @@ const HostTab = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{8}$/))
 const Hash = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{64}$/))
 const Binding = { sessionId: Schema.UUID, tabId: HostTab }
 export const PublicCommand = Schema.Union(
+  Schema.Struct({kind:Schema.Literal("IMPORT_COOKIES"),...Binding,generation:Schema.NonNegativeInt,origin:Schema.String.pipe(Schema.maxLength(2000)),cookies:ImportedCookies}),
   Schema.Struct({
     kind: Schema.Literal("REMOVE_RECORDING"),
     recordingId: Schema.UUID,

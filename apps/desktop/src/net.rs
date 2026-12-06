@@ -19,6 +19,7 @@ pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
 
 pub enum Reply {
     AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
+    BrowserImportReadFailed(String,String,String),
     BrowserRecordingSaved(ApiResult<()>),
     Restored(ApiResult<()>),
     SignedIn(ApiResult<()>),
@@ -1105,4 +1106,15 @@ impl Net {
 
 impl Net {
  pub fn save_browser_recording(&self,business:String,recording:String,path:std::path::PathBuf){self.spawn(move |client,send|{let result=client.browser_recording_bytes(&business,&recording).and_then(|bytes|crate::agent_browser::write_recording(&path,&bytes));send(Reply::BrowserRecordingSaved(result));});}
+}
+
+impl Net {
+ pub fn import_browser_profile(&self,business:String,request:String,tab:crate::agent_browser::Tab,profile:crate::browser_import::Profile,origin:String){
+  self.spawn(move|client,send|{
+   let selected=Some(tab.tab_id.clone());
+   let cookies=match client.browser_signin_transport().and_then(|_|crate::browser_import::read(&profile,&origin)){Ok(cookies)=>cookies,Err(error)=>{let message=match error{ApiError::Decode(message)=>message,_=>"Browser sign-in could not be read. Nothing was imported.".into()};send(Reply::BrowserImportReadFailed(business,request,message));return;}};
+   let result=client.agent_browser_command(&business,serde_json::json!({"kind":"IMPORT_COOKIES","sessionId":tab.session_id,"tabId":tab.tab_id,"generation":tab.generation,"origin":origin,"cookies":cookies})).and_then(|_|client.agent_browser_snapshot(&business,selected.as_deref()));
+   send(Reply::AgentBrowser(business,request,result));
+  });
+ }
 }

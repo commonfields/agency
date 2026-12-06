@@ -143,6 +143,20 @@ suite(
         expect((await tool("browser_status"))["tool"]).toMatchObject({
           data: { tabs: [{ url: "https://example.com/" }] },
         })
+        phase = "private site cookie import"
+        const importedCookie={name:"TEST_session",value:"TEST-cookie-private-value",domain:"example.com",path:"/",expires:-1,secure:true,httpOnly:true,sameSite:"Lax"}
+        await expect(run(browserCommand(scope,{kind:"IMPORT_COOKIES",sessionId:tab.sessionId,tabId:tab.tabId,generation:tab.generation,origin:"https://example.com",cookies:[importedCookie]}))).rejects.toThrow()
+        const controlled=Schema.decodeUnknownSync(Schema.Struct({tab:Tab}))(await run(browserCommand(scope,{kind:"CONTROL",sessionId:tab.sessionId,tabId:tab.tabId,owner:"person"}))).tab
+        const importCommand={kind:"IMPORT_COOKIES",sessionId:tab.sessionId,tabId:tab.tabId,generation:controlled.generation,origin:"https://example.com",cookies:[importedCookie]}
+        await expect(run(browserCommand(scope,{...importCommand,cookies:[{...importedCookie,domain:"other.test"}]}))).rejects.toThrow()
+        const extra=Schema.decodeUnknownSync(Schema.Struct({data:Schema.Struct({tabId:Schema.String})}))((await tool("browser_open",{url:"https://example.com",newTab:true}))["tool"])
+        await expect(run(browserCommand(scope,importCommand))).rejects.toThrow()
+        await tool("browser_close",{tabId:extra.data.tabId})
+        expect(await run(browserCommand(scope,importCommand))).toMatchObject({imported:1})
+        await expect(run(browserCommand(scope,importCommand))).rejects.toThrow()
+        expect(JSON.stringify((await pool.query("SELECT * FROM browser_commands WHERE account_id=$1",[account])).rows)).not.toContain(importedCookie.value)
+        expect(JSON.stringify(await tool("browser_status"))).not.toContain(importedCookie.value)
+        await run(browserCommand(scope,{kind:"CONTROL",sessionId:tab.sessionId,tabId:tab.tabId,owner:"agent"}))
         phase = "approval from an old browser session"
         const oldId = randomUUID(),
           oldPayload = {

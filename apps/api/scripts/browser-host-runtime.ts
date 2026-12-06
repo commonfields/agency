@@ -1,3 +1,4 @@
+import { cookiesForPage } from "../src/browser-cookies.js"
 import {
   BrowserInputs,
   BrowserPrepared,
@@ -741,7 +742,7 @@ export const runBrowserLocal = (
       )
     if (name === "browser_close") {
       s.tabs.delete(tab.id)
-      if (s.current === tab.id) s.current = null
+      if (s.current === tab.id) s.current = s.tabs.keys().next().value ?? null
       yield* Effect.promise(async () => {
         await tab.control.close()
         await tab.page.close()
@@ -1265,7 +1266,7 @@ export const browserHostClose = async (
   await tab.page.close()
   const s = sessions.get(`${ctx.accountId}:${ctx.userId}:${ctx.businessId}`)
   s?.tabs.delete(tabId)
-  if (s?.current === tabId) s.current = null
+  if (s?.current === tabId) s.current = s.tabs.keys().next().value ?? null
   return { closed: true }
 }
 export const closeBrowsers = async () => {
@@ -1312,6 +1313,21 @@ export const executeBrowserCommand: BrowserExecutor = (
             browserHostFrame(scope, command.sessionId, command.tabId),
           ),
         }
+      case "IMPORT_COOKIES": {
+        const tab=yield* attempt(()=>Promise.resolve(existingTab(scope,command.sessionId,command.tabId)))
+        return yield* attempt(()=>tab.control.run("person",async()=>{
+          if(tab.dialog || tab.generation!==command.generation)throw new Error("STALE_BROWSER")
+          const current=sessions.get(`${scope.accountId}:${scope.userId}:${scope.businessId}`)
+          // Cookies affect the whole context. Other tabs must be closed so an
+          // older approved action cannot run under a newly imported identity.
+          if(!current || current.tabs.size!==1 || current.context.pages().some(page=>page!==tab.page&&!page.isClosed()))throw new Error("CLOSE_OTHER_BROWSER_PAGES")
+          const cookies=cookiesForPage(command.cookies,command.origin,tab.page.url())
+          // Invalidate every pending snapshot before changing authentication state.
+          tab.generation++;tab.frame=null
+          await tab.page.context().addCookies(cookies.map(({sameSite,...cookie})=>({...cookie,...(sameSite?{sameSite}:{})})))
+          return {imported:cookies.length,note:"Sign-in cookies copied for this site. Refresh the page, then hand control back when ready."}
+        }))
+      }
       case "CONTROL":
         return {
           tab: yield* attempt(() =>

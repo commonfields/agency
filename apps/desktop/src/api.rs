@@ -810,6 +810,10 @@ impl Client {
         Client { base: base.into().trim_end_matches('/').to_string(), agent, session }
     }
 
+    pub(crate) fn browser_signin_transport(&self)->ApiResult<()> {
+        server_url(&self.base).map(|_|()).map_err(|_|ApiError::Decode("Browser sign-ins require an HTTPS server or localhost. Nothing was imported.".into()))
+    }
+
     pub fn has_session(&self) -> bool {
         self.session().is_some()
     }

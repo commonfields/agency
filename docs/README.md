@@ -33,3 +33,5 @@ Repository entry points stay at the root. Prompt templates stay beside the code
 that loads them.
 
 - [Reviewed connected actions](architecture/reviewed-connected-actions.md)
+
+- [Browser session import](architecture/browser-session-import.md)

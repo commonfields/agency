@@ -684,3 +684,27 @@ void or_notify(const char *identity, int needsInput) {
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
     [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request withCompletionHandler:^(NSError *error) {}];
 }
+
+// Called only by the user's local browser-import action, never by agent tools.
+#import <Security/Security.h>
+#import <CommonCrypto/CommonCrypto.h>
+static void or_cookie_zero(void *bytes,size_t length) { volatile unsigned char *p=bytes; while(length--)*p++=0; }
+int or_cookie_key(const char *service, const char *account, unsigned char *out) {
+    UInt32 length=0; void *data=NULL;
+    OSStatus status=SecKeychainFindGenericPassword(NULL,(UInt32)strlen(service),service,(UInt32)strlen(account),account,&length,&data,NULL);
+    if(status!=errSecSuccess || !data || !length)return -1;
+    int result=CCKeyDerivationPBKDF(kCCPBKDF2,data,length,(const unsigned char *)"saltysalt",9,kCCPRFHmacAlgSHA1,1003,out,16);
+    or_cookie_zero(data,length);SecKeychainItemFreeContent(NULL,data);
+    return result;
+}
+long or_cookie_decrypt(const unsigned char *key,const unsigned char *bytes,size_t length,const char *host,int version,unsigned char *out,size_t capacity) {
+    if(length<3 || memcmp(bytes,"v10",3)!=0 || capacity<length)return -1;
+    unsigned char iv[16];memset(iv,0x20,16);size_t written=0;
+    if(CCCrypt(kCCDecrypt,kCCAlgorithmAES,kCCOptionPKCS7Padding,key,16,iv,bytes+3,length-3,out,capacity,&written)!=kCCSuccess){or_cookie_zero(out,capacity);return -1;}
+    if(version>=24){
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];CC_SHA256(host,(CC_LONG)strlen(host),digest);
+        if(written<32 || memcmp(out,digest,32)!=0){or_cookie_zero(out,capacity);return -1;}
+        memmove(out,out+32,written-32);written-=32;
+    }
+    return (long)written;
+}
