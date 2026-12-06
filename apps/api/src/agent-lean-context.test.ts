@@ -36,6 +36,17 @@ describe("what a general business turn costs before any conversation", () => {
     expect(names("What should we focus on this week?")).not.toContain("crawl_website")
   })
 
+  it("loads browser tools for interactive work and keeps them on follow-ups", () => {
+    const names = (message: string) => turnPlan(null, message).tools.map(t => t.name)
+    expect(names("What should we focus on this week?")).not.toContain("browser_act")
+    for (const message of ["Use the browser to check the signup flow", "Click the pricing link", "Take a screenshot of the page", "Check this login form"])
+      expect(names(message)).toContain("browser_act")
+    const history = [{ role: "user" as const, text: "Use the browser to check the signup flow" }]
+    expect(turnPlan(null, "Continue", history).tools.map(t => t.name)).toContain("browser_snapshot")
+    expect(turnPlan(null, "Continue", [{ role: "agent", text: "browser_snapshot returned a public page" }]).tools.map(t => t.name)).toContain("browser_act")
+    expect(turnPlan(null, "Inspect this live page").system).toContain("Never claim a prepared action executed")
+  })
+
   it("offers market research tools only on turns about competitors, growth, search or campaigns", () => {
     const names = (m: string) => turnPlan(null, m).tools.map(t => t.name)
     expect(names("How does rival.com get its users?")).toContain("investigate_seo")
