@@ -6,6 +6,10 @@
 //! `cargo run` opens the window. Headless, with fixture data and no network:
 //! `cargo run -- --snap agent.png --scene agent [--theme dark]`.
 
+mod prompt_links;
+mod notifications;
+mod shortcuts;
+mod capture;
 mod account;
 mod ai_search;
 mod artifacts;
@@ -69,7 +73,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen != state::Screen::Workspace {
         return false;
     }
-    if ev.is_command(',') {
+    if s.record_shortcut(ev) { return true; }
+    if s.prefs.matches_command(shortcuts::Command::Settings, ev) {
         s.open_settings(state::SettingsPage::General);
         return true;
     }
@@ -79,7 +84,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             rune::Key::Escape => s.find = None,
             rune::Key::Up => ui::find::step(s, -1),
             rune::Key::Down => ui::find::step(s, 1),
-            _ if ev.is_command('k') => s.find = None,
+            _ if s.prefs.matches_command(shortcuts::Command::Find, ev) => s.find = None,
             _ => return false,
         }
         return true;
@@ -98,7 +103,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     // F (when no text field has the key) or ⌘K opens it, as on the web.
-    if s.settings.is_none() && (ev.is_command('k') || (matches!(&ev.key, rune::Key::Text(c) if c == "f" || c == "F") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)) {
+    if s.settings.is_none() && (s.prefs.matches_command(shortcuts::Command::Find, ev) || (matches!(&ev.key, rune::Key::Text(c) if c == "f" || c == "F") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)) {
         s.toggle_find(tx);
         return true;
     }
@@ -114,7 +119,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.settings.is_some() {
         if ev.key == rune::Key::Escape {
-            s.settings = None;
+            s.close_settings();
             return true;
         }
         return false;
@@ -125,40 +130,40 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // ⌘+ (or ⌘=), ⌘− and ⌘0 zoom the interface, as a browser does.
-    if ev.is_command('=') || ev.is_command('+') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomIn, ev) {
         s.zoom_by(1);
         return true;
     }
-    if ev.is_command('-') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomOut, ev) {
         s.zoom_by(-1);
         return true;
     }
-    if ev.is_command('0') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomReset, ev) {
         s.zoom_by(0);
         return true;
     }
     // ⌥⌘B folds the right panel; the key can arrive as "∫" with Option held.
-    if ev.mods.alt && (ev.is_command('b') || ev.is_command('∫')) {
+    if s.prefs.matches_command(shortcuts::Command::SidePanel, ev) {
         s.toggle_side_smooth(tx);
         return true;
     }
-    if ev.is_command('b') {
+    if s.prefs.matches_command(shortcuts::Command::Sidebar, ev) {
         s.toggle_sidebar(tx);
         return true;
     }
-    if ev.is_command('n') {
+    if s.prefs.matches_command(shortcuts::Command::NewChat, ev) {
         s.open_new_chat(tx);
         return true;
     }
-    if ev.is_command('r') {
+    if s.prefs.matches_command(shortcuts::Command::Refresh, ev) {
         s.refresh();
         return true;
     }
-    if ev.is_command('1') {
+    if s.prefs.matches_command(shortcuts::Command::Agent, ev) {
         s.show_view(state::View::Agent);
         return true;
     }
-    if ev.is_command('2') {
+    if s.prefs.matches_command(shortcuts::Command::Workspace, ev) {
         s.show_view(state::View::Workspace);
         return true;
     }
@@ -169,6 +174,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("signin", fixtures::signin),
     ("agent", fixtures::agent),
     ("agent-connect", fixtures::agent_connect),
+    ("agent-guest", fixtures::agent_guest),
     ("agent-artifact", fixtures::agent_artifact),
     ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),
@@ -224,6 +230,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-general", fixtures::settings_general),
     ("settings-agent", fixtures::settings_agent),
     ("settings-account", fixtures::settings_account),
+    ("settings-connections", fixtures::settings_connections),
+    ("settings-linear", fixtures::settings_linear),
+    ("settings-jira", fixtures::settings_jira),
+    ("settings-shortcuts", fixtures::settings_shortcuts),
+    ("recurring-tasks", fixtures::recurring_tasks),
     ("inbox", fixtures::inbox),
     ("inbox-long", fixtures::inbox_long),
     ("inbox-wordpress", fixtures::inbox_wordpress),
@@ -293,6 +304,7 @@ fn main() {
             drag_regions: true,
         })
         .titlebar(rune::Titlebar::new(ui::TITLEBAR).traffic_lights(ui::TRAFFIC_LIGHT_INSET, ui::TRAFFIC_LIGHT_INSET))
+        .on_open_url(prompt_links::receive)
         .standard_menus()
         // Native pages follow where their slots are drawn, frame by frame.
         .on_frame_drawn(ui::follow_drawn)

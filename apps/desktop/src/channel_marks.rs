@@ -25,6 +25,9 @@ pub static PRODUCT_HUNT: Icon = Icon { name: "channel-producthunt", view: 24.0, 
 pub static LINKEDIN: Icon = Icon { name: "channel-linkedin", view: 24.0, body: r##"<path fill="#0A66C2" d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/>"## };
 pub static STRIPE: Icon = Icon { name: "channel-stripe", view: 512.0, body: r##"<rect width="512" height="512" rx="64" fill="#533AFD"/><path d="M120 392 392 334.317V120L120 178.357z" fill="#fff"/>"## };
 
+pub static LINEAR: Icon = Icon { name: "channel-linear", view: 24.0, body: r##"<path fill="#5E6AD2" d="M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z"/>"## };
+pub static JIRA: Icon = Icon { name: "channel-jira", view: 24.0, body: r##"<path fill="#0052CC" d="M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005zm5.723-5.756H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001zM23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z"/>"## };
+
 /// The mark for a channel key, as the web's `ChannelMark` picks it; `None` draws the globe.
 pub fn for_channel(key: &str) -> Option<&'static Icon> {
     Some(match key {
@@ -47,6 +50,8 @@ pub fn for_channel(key: &str) -> Option<&'static Icon> {
         "profile:G2" => &G2,
         "profile:PRODUCT_HUNT" => &PRODUCT_HUNT,
         "linkedin" | "profile:LINKEDIN" => &LINKEDIN,
+        "linear" => &LINEAR,
+        "jira" => &JIRA,
         _ => return None,
     })
 }

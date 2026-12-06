@@ -1,3 +1,6 @@
+import { remoteDevicesApi } from "./remote-devices.js"
+import { chatPermissionsApi } from "./chat-permissions.js"
+import { agentSchedulesApi } from "./agent-schedules.js"
 import { prospectingApi } from "./prospecting.js"
 import { outreachPublicApi } from "./prospecting-worker.js"
 import { PgClient } from "@effect/sql-pg"
@@ -163,7 +166,7 @@ import { mcpApi, mcpGrantsApi } from "./mcp-server.js"
 import { aiTrafficFeedApi } from "./research/traffic-feed.js"
 import { mcpConnectionsApi } from "./mcp-client.js"
 import { playbooksApi } from "./playbooks.js"
-import { chatSharesApi } from "./chat-shares.js"
+import { chatSharesApi, pendingGuestMessages } from "./chat-shares.js"
 import { usageApi } from "./usage.js"
 import { decisionFeedbackApi } from "./decision-feedback.js"
 import { agentRollbackApi } from "./agent-rollback.js"
@@ -1438,7 +1441,10 @@ export const makeRoutes = () => {
       const req = yield* HttpServerRequest.HttpServerRequest
       const conversationId = new URL(req.url, "http://localhost").searchParams.get("conversationId") ?? undefined
       if (conversationId !== undefined && !isRouteId(conversationId)) return yield* json(422, malformed)
-      return yield* json(200, { conversation: yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId) }, { "cache-control": "no-store" })
+      const conversation = yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId)
+      // Messages guests sent from a shared link, waiting for the owner's Send or Dismiss.
+      const guestMessages = conversation ? yield* pendingGuestMessages(conversation.id) : []
+      return yield* json(200, { conversation: conversation ? { ...conversation, guestMessages } : conversation }, { "cache-control": "no-store" })
     })).pipe(Effect.catchAll(e => json(typeof e === "object" && e !== null && "_tag" in e && e._tag === "NotAuthenticated" ? 401 : 500, { _tag: "ConversationUnavailable" })))),
     HttpRouter.del("/api/businesses/:id/agent/conversation", withSession(session => Effect.gen(function*() {
       const { params } = yield* HttpRouter.RouteContext
@@ -1695,7 +1701,7 @@ export const makeRoutes = () => {
   )
   const routes = HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(campaignPublicationApi(withSession), HttpRouter.concat(campaignResultsApi(withSession), HttpRouter.concat(strategyApi(withSession), channelsApi(withSession)))), HttpRouter.concat(desktopOAuthApi(), artifactsApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(accountActionsApi(withSession), HttpRouter.concat(contentCalendarApi(withSession), insiderKnowledgeApi(withSession))), HttpRouter.concat(campaignsApi(withSession), campaignOutcomeApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentRequestApi(withSession), objectivesApi(withSession)), followupPolicyApi(withSession)), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(runtimeApi, harnessApi(withSession)), HttpRouter.concat(decisionApi(withSession), connectionRequestApi(withSession))), HttpRouter.concat(
     HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(api, archiveApi), productApi), discoveryApi), memoryApi),
-    HttpRouter.concat(HttpRouter.concat(siteApi(withSession), assayApi(withSession)), HttpRouter.concat(HttpRouter.concat(recordApi(withSession), HttpRouter.concat(HttpRouter.concat(acquisitionApi(withSession), HttpRouter.concat(wordpressApi(withSession), HttpRouter.concat(webflowApi(withSession), connectionsApi(withSession)))), HttpRouter.concat(trackingScheduleApi(withSession), HttpRouter.concat(HttpRouter.concat(answerScheduleApi(withSession), HttpRouter.concat(aiSearchApi(withSession), HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)))), HttpRouter.concat(researchConnectionsApi(withSession), HttpRouter.concat(mcpGrantsApi(withSession), HttpRouter.concat(mcpApi, HttpRouter.concat(aiTrafficFeedApi(withSession), HttpRouter.concat(mcpConnectionsApi(withSession), HttpRouter.concat(playbooksApi(withSession), HttpRouter.concat(chatSharesApi(withSession), HttpRouter.concat(usageApi(withSession), HttpRouter.concat(decisionFeedbackApi(withSession), HttpRouter.concat(capabilitySignalsApi(withSession), HttpRouter.concat(agentRollbackApi(withSession), HttpRouter.concat(liveChangesApi(withSession), pluginsApi(withSession))))))))))))))))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentProposalApi(withSession), growthApi(withSession)), growthMeasurementApi(withSession)), HttpRouter.concat(growthReportApi(withSession), HttpRouter.concat(growthExecutionApi(withSession), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(growthGa4Api(withSession), searchConsoleApi(withSession)), HttpRouter.concat(HttpRouter.concat(adsApi(withSession), revenueApi(withSession)), acquisitionSuggestionApi(withSession))), briefApi(withSession)), setupApi(withSession, setupDraft))))))),
+    HttpRouter.concat(HttpRouter.concat(siteApi(withSession), assayApi(withSession)), HttpRouter.concat(HttpRouter.concat(recordApi(withSession), HttpRouter.concat(HttpRouter.concat(acquisitionApi(withSession), HttpRouter.concat(wordpressApi(withSession), HttpRouter.concat(webflowApi(withSession), connectionsApi(withSession)))), HttpRouter.concat(trackingScheduleApi(withSession), HttpRouter.concat(HttpRouter.concat(answerScheduleApi(withSession), HttpRouter.concat(aiSearchApi(withSession), HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)))), HttpRouter.concat(researchConnectionsApi(withSession), HttpRouter.concat(mcpGrantsApi(withSession), HttpRouter.concat(mcpApi, HttpRouter.concat(aiTrafficFeedApi(withSession), HttpRouter.concat(mcpConnectionsApi(withSession), HttpRouter.concat(playbooksApi(withSession), HttpRouter.concat(chatSharesApi(withSession), HttpRouter.concat(usageApi(withSession), HttpRouter.concat(decisionFeedbackApi(withSession), HttpRouter.concat(capabilitySignalsApi(withSession), HttpRouter.concat(agentRollbackApi(withSession), HttpRouter.concat(liveChangesApi(withSession), HttpRouter.concat(pluginsApi(withSession), HttpRouter.concat(agentSchedulesApi(withSession), HttpRouter.concat(chatPermissionsApi(withSession),remoteDevicesApi(withSession)))))))))))))))))))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentProposalApi(withSession), growthApi(withSession)), growthMeasurementApi(withSession)), HttpRouter.concat(growthReportApi(withSession), HttpRouter.concat(growthExecutionApi(withSession), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(growthGa4Api(withSession), searchConsoleApi(withSession)), HttpRouter.concat(HttpRouter.concat(adsApi(withSession), revenueApi(withSession)), acquisitionSuggestionApi(withSession))), briefApi(withSession)), setupApi(withSession, setupDraft))))))),
   )))))
   return HttpRouter.concat(nativeToolsApi(withSession), HttpRouter.concat(routes, HttpRouter.concat(prospectingApi(withSession), outreachPublicApi)))
 }

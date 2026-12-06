@@ -1,3 +1,5 @@
+import { PromptLinkPage } from "./routes/prompt-link"
+import { PairDevicePage } from "./routes/pair-device"
 import "./globals.css"
 import { EvidenceRoutePatterns } from "./lib/route-patterns"
 import { StrictMode } from "react"
@@ -56,6 +58,8 @@ function App() {
           <Route path="/signup" element={<SignUp />} />
           {/* The client-facing record: public, read-only, outside the workspace shell. */}
           <Route path="/open/:publicId" element={<PublicRecordPage />} />
+          <Route path="/new" element={<PromptLinkPage />} />
+          <Route path="/pair" element={<PairDevicePage />} />
           <Route path="/shared/:token" element={<SharedChatPage />} />
           <Route path="/reports/:publicId" element={<PublicGrowthReportPage />} />
           <Route
@@ -125,4 +129,8 @@ if (el) {
       <App />
     </StrictMode>,
   )
+}
+
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  void navigator.serviceWorker.register("/service-worker.js",{scope:"/",updateViaCache:"none"}).catch(()=>undefined)
 }

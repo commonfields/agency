@@ -16,7 +16,7 @@ export interface ChatTranscriptInput {
   readonly tools: ReadonlyArray<unknown>
 }
 type ChatMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system" | "user"; content: string | Array<{type:"text";text:string} | {type:"image_url";image_url:{url:string}}> }
   | { role: "assistant"; content: string | null; tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> }
   | { role: "tool"; tool_call_id: string; content: string }
 
@@ -47,9 +47,12 @@ export const chatMessages = (input: ChatTranscriptInput): ChatMessage[] => {
         : { role: "assistant", content: text })
       return
     }
+    const images: Array<{type:"image_url";image_url:{url:string}}> = []
     const texts: string[] = []
     let answered = 0
     for (const part of parts) {
+      const image=record(part["inlineData"])
+      if(image && image["mimeType"]==="image/jpeg" && typeof image["data"]==="string") images.push({type:"image_url",image_url:{url:`data:image/jpeg;base64,${image["data"]}`}})
       const response = record(part["functionResponse"])
       if (response) {
         const id = pending[answered++]
@@ -59,7 +62,7 @@ export const chatMessages = (input: ChatTranscriptInput): ChatMessage[] => {
       } else if (typeof part["text"] === "string") texts.push(part["text"])
     }
     pending = []
-    if (texts.length) messages.push({ role: "user", content: texts.join("\n\n") })
+    if (texts.length || images.length) messages.push({ role: "user", content: images.length ? [{type:"text",text:texts.join("\n\n")},...images] : texts.join("\n\n") })
   })
   return messages
 }

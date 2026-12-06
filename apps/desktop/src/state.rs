@@ -217,6 +217,8 @@ pub enum Turn {
 pub enum SettingsPage {
     General,
     Agent,
+    Integrations,
+    Tasks,
     Shortcuts,
     Account,
     Privacy,
@@ -228,6 +230,8 @@ impl SettingsPage {
         match self {
             Self::General => "General",
             Self::Agent => "Agent",
+            Self::Integrations => "Connections",
+            Self::Tasks => "Recurring tasks",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Account => "Account",
             Self::Privacy => "Privacy and data",
@@ -238,6 +242,8 @@ impl SettingsPage {
         match self {
             Self::General => "Appearance, language and how the app opens.",
             Self::Agent => "How the chat box behaves, and which agent it talks to.",
+            Self::Integrations => "Connect Linear, Jira and outside MCP tools for the selected business.",
+            Self::Tasks => "Work the agent repeats on a schedule, such as competitor and buying-signal watches.",
             Self::Shortcuts => "Move around OpenRecord without the mouse.",
             Self::Account => "Your sign-in details and current session.",
             Self::Privacy => "What leaves this app, and what is kept.",
@@ -248,6 +254,8 @@ impl SettingsPage {
         match self {
             Self::General => "general",
             Self::Agent => "agent",
+            Self::Integrations => "connections",
+            Self::Tasks => "tasks",
             Self::Shortcuts => "shortcuts",
             Self::Account => "account",
             Self::Privacy => "privacy",
@@ -483,6 +491,7 @@ pub struct App {
     pub chats: Vec<ChatSummary>,
     pub show_all_chats: bool,
     pub decisions: Vec<Decision>,
+    pub decisions_loaded: bool,
 
     pub view: View,
     pub page: Page,
@@ -597,6 +606,14 @@ pub struct App {
     pub command_index: usize,
     pub timeline: crate::timeline::State,
     /// The composer's "+" menu and the dialogs it opens.
+    pub capture_preview: Option<(crate::logos::Logo,f32)>,
+    pub capturing_window: bool,
+    pub remote_devices: Load<serde_json::Value>,
+    pub device_invitation: Option<String>,
+    pub linked_prompt: Option<String>,
+    pub shortcut_recording: Option<crate::shortcuts::Command>,
+    pub chat_permission: Option<(String, String)>,
+    pub chat_permission_busy: bool,
     pub chat_actions: bool,
     /// The chat box whose "+", model or reasoning menu is open, to anchor it there.
     pub composer_slot: ComposerSlot,
@@ -743,6 +760,8 @@ pub struct App {
     pub connect_signin: Option<(String, String)>,
     /// Why a card's connection failed, for that card.
     pub connect_error: Option<(String, String)>,
+    /// The guest message being answered.
+    pub guest_busy: Option<String>,
     /// Re-check measurement models, loaded when a re-check is opened.
     pub models: Load<Vec<String>>,
     pub model: Option<String>,
@@ -823,6 +842,7 @@ impl App {
             chats: Vec::new(),
             show_all_chats: false,
             decisions: Vec::new(),
+            decisions_loaded: false,
             view: View::Agent,
             page: Page::Inbox,
             sidebar_open: true,
@@ -922,6 +942,14 @@ impl App {
             followup_error: None,
             command_index: 0,
             timeline: crate::timeline::State::default(),
+            capture_preview: None,
+            capturing_window: false,
+            remote_devices: Load::Idle,
+            device_invitation: None,
+            linked_prompt: None,
+            shortcut_recording: None,
+            chat_permission: None,
+            chat_permission_busy: false,
             chat_actions: false,
             composer_slot: ComposerSlot::Main,
             composer_widths: [0.0; 2],
@@ -981,6 +1009,7 @@ impl App {
             connecting: None,
             connect_signin: None,
             connect_error: None,
+            guest_busy: None,
             decision_error: None,
             models: Load::Idle,
             model: None,
@@ -2383,14 +2412,21 @@ impl App {
     // ---- Settings ---------------------------------------------------------
 
     pub fn open_settings(&mut self, page: SettingsPage) {
+        self.device_invitation=None;
+        if page==SettingsPage::Account { self.net.remote_devices(); }
         self.menu = None;
         self.settings = Some(page);
         self.settings_error = None;
         self.load_settings(page);
     }
 
+    pub fn close_settings(&mut self) { self.settings=None; self.device_invitation=None; self.close_channel(); self.shortcut_recording=None; }
     pub fn show_settings(&mut self, page: SettingsPage) {
+        if self.settings!=Some(page) { self.close_channel(); self.shortcut_recording=None; }
+        self.device_invitation=None;
+        if page==SettingsPage::Account { self.net.remote_devices(); }
         self.settings = Some(page);
+        if page==SettingsPage::Tasks && self.active.is_some() && !self.general { self.open_channel("recurring_tasks"); }
         self.settings_error = None;
         self.load_settings(page);
     }
@@ -3112,6 +3148,14 @@ impl App {
         self.net.change_playbook(self.active.clone(), name.to_string(), None);
     }
 
+    pub fn change_chat_permission(&mut self) {
+        let Some(chat) = self.chat_id.clone() else { return };
+        if self.chat_permission_busy || !matches!(self.turn, Turn::Idle) { return; }
+        self.chat_permission_busy = true;
+        if let Some((_,mode)) = self.chat_permission.as_ref().filter(|(id,_)| id == &chat) {
+            self.net.chat_permission(chat,Some(if mode == "READ_ONLY" { "ASSISTED" } else { "READ_ONLY" }.into()));
+        } else { self.net.chat_permission(chat,None); }
+    }
     pub fn open_share(&mut self) {
         self.chat_actions = false;
         let (Some(b), Some(c)) = (self.active.clone(), self.chat_id.clone()) else { return };
@@ -3171,14 +3215,14 @@ impl App {
                 self.attach_error = Some("You can attach up to three files.".into());
                 return true;
             }
-            let used: usize = self.attachments.iter().map(|a| a.text.chars().count()).sum();
+            let used: usize = self.attachments.iter().map(crate::chat::Attachment::size).sum();
             if used + text.chars().count() > crate::chat::MAX_ATTACHMENT_CHARS {
                 self.attach_error = Some("That paste is too long. Attachments can be 80,000 characters together.".into());
                 return true;
             }
             let n = self.attachments.iter().filter(|a| a.name.starts_with("Pasted text")).count();
             let name = if n == 0 { "Pasted text".to_string() } else { format!("Pasted text {}", n + 1) };
-            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), text: text.to_string() });
+            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), image:None, text: text.to_string() });
             self.attach_error = None;
             return true;
         }
@@ -3269,12 +3313,26 @@ impl App {
         self.dispatch(q, tx);
     }
 
+    pub fn preview_capture(&mut self,payload:&crate::chat::ImagePayload) {
+        use base64::Engine;
+        let decoded=(||->Result<_,String>{
+            if payload.mime_type!="image/jpeg" || payload.data.len()>40000 {return Err("Invalid image attachment.".into())}
+            let bytes=base64::engine::general_purpose::STANDARD.decode(&payload.data).map_err(|_|"Invalid image attachment.")?;
+            let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_|"Invalid image attachment.")?;
+            let mut limits=image::Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(64_000_000);reader.limits(limits);
+            let image=reader.decode().map_err(|_|"Image preview is invalid or too large.")?.into_rgba8();
+            let (w,h)=image.dimensions();
+            Ok((crate::logos::Logo::new(self.images.as_deref(),w,h,image.into_raw()),w as f32/h.max(1) as f32))
+        })();
+        match decoded {Ok(preview)=>self.capture_preview=Some(preview),Err(e)=>self.attach_error=Some(e)}
+    }
+    pub fn capture_scope(&self)->String {format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",self.prefs.server,self.account_email,self.chat_scope(),self.chat_id,self.composer_slot,self.side.front)}
     pub fn attach_path(&mut self, path: &std::path::Path) {
         if self.attachments.len() >= crate::chat::MAX_FILES {
             self.attach_error = Some("You can attach up to three files.".into());
             return;
         }
-        let used = self.attachments.iter().map(|a| a.text.chars().count()).sum();
+        let used = self.attachments.iter().map(crate::chat::Attachment::size).sum();
         match crate::chat::read_attachment(path, used) {
             Ok(a) => {
                 self.attachments.push(a);
@@ -3690,7 +3748,11 @@ impl App {
             },
             Reply::Decisions(r) => {
                 if let Ok(list) = self.failed(r) {
+                    if self.prefs.desktop_notifications && self.decisions_loaded {
+                        if let Some(new)=list.iter().find(|d| !self.decisions.iter().any(|old|old.key==d.key)) { crate::notifications::send(&new.key,true); }
+                    }
                     self.decisions = list;
+                    self.decisions_loaded=true;
                 }
             }
             Reply::Overview(b, r) if here(self, &b) => self.overview = to_load(self.failed(r)),
@@ -3790,6 +3852,22 @@ impl App {
                     });
                 }
             }
+            Reply::WindowCaptured(scope,result) => { self.capturing_window=false;if self.capture_scope()!=scope || self.screen!=Screen::Workspace {return;}match result {Ok(Some(file))=>{
+                let used:usize=self.attachments.iter().map(|a|a.text.len()+a.image.as_ref().map(|i|i.data.len()).unwrap_or(0)).sum();
+                if self.attachments.len()>=crate::chat::MAX_FILES || used+file.text.len()+file.image.as_ref().map(|i|i.data.len()).unwrap_or(0)>crate::chat::MAX_ATTACHMENT_CHARS {self.attach_error=Some("The captured window does not fit. Remove an attachment and try again.".into());}
+                else {if let Some(image)=&file.image {self.preview_capture(image);}self.attachments.push(file);self.notice=Some("Window attached at reduced resolution. Review it before sending; only Send uploads it to your selected model.".into());}
+            },Ok(None)=>{},Err(e)=>self.attach_error=Some(e)} },
+            Reply::RemoteDevices(result) => self.remote_devices=to_load(self.failed(result)),
+            Reply::DeviceInvitation(result) => { match self.failed(result) { Ok(v)=>{self.device_invitation=v.get("url").and_then(serde_json::Value::as_str).map(str::to_string);self.net.remote_devices();},Err(e)=>self.notice=Some(e) } },
+            Reply::ChatPermission(conversation,result) => {
+                self.chat_permission_busy = false;
+                match self.failed(result) {
+                    Ok(v) => if self.chat_id.as_deref() == Some(conversation.as_str()) {
+                        self.chat_permission = v.get("effectiveMode").and_then(serde_json::Value::as_str).map(|m| (conversation,m.to_string()));
+                    },
+                    Err(e) => self.notice = Some(e),
+                }
+            },
             Reply::Usage(days, r) if days == self.usage_days => self.usage = to_load(self.failed(r)),
             Reply::Usage(..) => {}
             Reply::SetupStarted(r) => match r {
@@ -4122,6 +4200,19 @@ impl App {
                     self.settle_connection(&channel);
                 }
             },
+            Reply::GuestAnswered { business, conversation, result } => {
+                self.guest_busy = None;
+                match self.failed(result) {
+                    // The guest's words reach the agent as data, in this chat's own permission mode.
+                    Ok(Some((name, text))) if self.chat_id.as_deref() == Some(conversation.as_str()) => {
+                        self.composer.replace_text(&format!("A guest, {name}, asked through the shared link:\n\n{text}"));
+                        self.send_message(tx);
+                    }
+                    Ok(_) => {}
+                    Err(e) => if !e.is_empty() { self.notice = Some("Couldn't answer the guest's message. Try again.".into()); },
+                }
+                self.net.conversation(business, conversation);
+            },
             Reply::CardConnect { key, channel, result } => {
                 let safe_error = result.as_ref().err().map(crate::channel_setup::error_message);
                 match self.failed(result) {
@@ -4148,9 +4239,11 @@ impl App {
                 if self.channel_setup.as_ref().is_some_and(|p| p.generation == generation) {
                     let p = self.channel_setup.as_mut().unwrap();
                     p.busy = false;
-                    p.secret.replace_text("");
+                    if p.kind != crate::channel_setup::Kind::RecurringTasks || matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.secret.replace_text(""); }
+                    if matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.task_id = crate::api::uuid(); p.site.replace_text(""); }
                     p.confirming_disconnect = false;
                     match result {
+                        Ok(crate::channel_setup::Outcome::TaskCreated) => { self.notice=Some("Recurring task created. Each run appears as a separate chat in history.".into()); self.reload_channel(); },
                         Ok(crate::channel_setup::Outcome::Authorize(url)) => { p.busy = true; p.authorizing = true; crate::native_preview::authorize(&url); tx.wake_after(std::time::Duration::from_millis(500)); },
                         Ok(crate::channel_setup::Outcome::Notice(note)) => { self.notice = Some(note); self.reload_channel(); self.refresh(); },
                         Ok(crate::channel_setup::Outcome::Refreshed) => { self.reload_channel(); self.refresh(); },
@@ -4251,6 +4344,7 @@ impl App {
                 self.notice = Some("Couldn't stop the agent. Try again.".into());
             }
             Reply::TurnDone { business, conversation, request, result } => {
+                if self.prefs.desktop_notifications && result.is_ok() { if let Some(id)=&request { crate::notifications::send(id,false); } }
                 self.net.chats();
                 if self.chat_scope().as_deref() != Some(business.as_str()) || self.chat_id.as_deref().is_some_and(|c| c != conversation) {
                     return;
