@@ -16,7 +16,7 @@ describe.skipIf(!testDb)("GET /api/businesses/:id/ugc", () => {
   const layer = Layer.mergeAll(AuthRepositoryLive, BusinessRepositoryLive, PgClient.layer({ url: Redacted.make(testDb) }))
     .pipe(Layer.provide(PgClient.layer({ url: Redacted.make(testDb) })))
   const withSession: WithSession = run => Effect.flatMap(requireSession, ({ session }) => run(session))
-  const web = HttpApp.toWebHandlerLayer(HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)), layer)
+  const web = HttpApp.toWebHandlerLayer(HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)), layer as never)
   afterAll(async () => { await web.dispose(); await db.end() })
 
   const scope = async () => {

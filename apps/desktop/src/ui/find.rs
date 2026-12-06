@@ -48,7 +48,7 @@ fn items(s: &App) -> Vec<Item> {
         let pages: [(&str, Go, &'static rune::Icon, &str); 13] = [
             ("Agent", Go::View(View::Agent), &icons::LAYOUT_GRID, "chat setup status plan report"),
             ("Prospects", Go::Page(Page::Prospects), &icons::NAV_CAMPAIGNS, "lead lists outreach email monitoring"),
-            ("UGC", Go::Page(Page::Ugc), &icons::NAV_UGC, "creator short form tiktok video hooks formats"),
+            ("Library", Go::Page(Page::Ugc), &icons::NAV_UGC, "ugc creator short form tiktok video hooks formats library content"),
             ("Channels", Go::Page(Page::Channels), &icons::GLOBE, "channels connect integrations google ads meta stripe wordpress analytics"),
             ("Work", Go::Page(Page::Campaigns), &icons::INBOX, "initiatives approvals executions campaigns"),
             ("Overview", Go::Page(Page::Overview), &icons::LAYOUT_GRID, "results today dashboard analytics overview"),

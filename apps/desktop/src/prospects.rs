@@ -26,7 +26,7 @@ pub struct WebsiteCheck {
 #[derive(Debug,Clone,PartialEq,Deserialize)]
 pub struct Monitor { pub id:String,pub list_id:String,pub query:String,pub enabled:bool,pub next_run_at:String,pub last_status:String,pub last_error:Option<String> }
 #[derive(Debug,Clone,PartialEq,Deserialize)]
-pub struct Message { pub id:String,pub prospect_id:String,pub recipient:String,pub sender:String,pub subject:String,pub body:String,pub status:String,pub failure:Option<String> }
+pub struct Message { pub id:String,pub prospect_id:String,#[serde(default)]pub prospect_name:String,pub recipient:String,pub sender:String,pub subject:String,pub body:String,pub status:String,pub failure:Option<String> }
 #[derive(Debug,Clone,PartialEq,Deserialize)]
 pub struct Signal { pub id:String,pub name:String,pub kind:String,pub observation_id:String,pub created_at:String }
 #[derive(Debug,Clone,PartialEq,Deserialize)]
@@ -38,7 +38,10 @@ pub struct Workspace {
  #[serde(rename="emailConnected")]pub email_connected:bool,pub coverage:String,
 }
 pub struct View {
- pub data:Load<Workspace>,pub tab:usize,pub list:Option<String>,pub selected:Option<String>,pub busy:bool,pub error:Option<String>,
+ pub data:Load<Workspace>,pub tab:usize,pub list:Option<String>,pub selected:Option<String>,
+ /// Rows ticked in the table, by prospect id.
+ pub checked:std::collections::BTreeSet<String>,
+ pub busy:bool,pub error:Option<String>,
  pub offset:usize,pub generation:u64,
  /// The built-in search ("dentist in Austin, US"), the new list's name field being open, and the last action's result.
  pub find:TextEdit,pub naming:bool,pub done:Option<String>,
@@ -46,7 +49,7 @@ pub struct View {
  pub email:TextEdit,pub consent:TextEdit,pub subject:TextEdit,pub body:TextEdit,pub sender:TextEdit,pub address:TextEdit,pub notes:TextEdit,
 }
 impl Default for View { fn default()->Self { Self {
- offset:0,generation:0,find:TextEdit::new(""),naming:false,done:None,data:Load::Idle,tab:0,list:None,selected:None,busy:false,error:None,name:TextEdit::new(""),query:TextEdit::new(""),search:TextEdit::new(""),
+ offset:0,generation:0,find:TextEdit::new(""),naming:false,done:None,data:Load::Idle,tab:0,list:None,selected:None,checked:std::collections::BTreeSet::new(),busy:false,error:None,name:TextEdit::new(""),query:TextEdit::new(""),search:TextEdit::new(""),
  email:TextEdit::new(""),consent:TextEdit::new(""),subject:TextEdit::new(""),body:TextEdit::new(""),sender:TextEdit::new(""),address:TextEdit::new(""),notes:TextEdit::new(""),
 } } }
 impl Client {

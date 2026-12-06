@@ -112,15 +112,13 @@ LinkedIn; no real account is posted to by the test.
 
 ## Native UGC library
 
-The desktop post library opens an in-page portrait player with provider-reported
-engagement, caption, creator and timed transcript. Related posts use the same hook.
-Brands lists public catalog aggregates and opens exact brand-filtered posts.
-`ugc.catalog_brands`, `ugc.catalog_search` (including `category`) and
-`ugc.catalog_post` expose the same source metadata to the agent through saved
-research observations. Missing transcripts and metrics remain unavailable.
-Public post and brand searches retain the provider's signed-out limit of 24 per search;
-a total count does not imply all results are accessible. Catalog views and
-engagement are inspiration evidence, not customer acquisition or ROI.
+The desktop creator library reads posts and ads collected for the business.
+Related posts use the same hook. Brands and creators are aggregates of those
+posts. `ugc.catalog_brands`, `ugc.catalog_search` (including `category`),
+`ugc.catalog_post`, `ugc.outliers`, `ugc.format_stage` and `ugc.long_running_ads`
+read that collection through saved research. A search returns at most 24 posts.
+Missing transcripts and metrics stay unavailable. Views and engagement are
+inspiration evidence, not customer acquisition or ROI.
 
 ## Direct local-business research
 

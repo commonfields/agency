@@ -6,8 +6,9 @@ import { BusinessRepository } from "@openrecord/db"
 import { Effect } from "effect"
 import { decode, json, operatorSessionFor, PublicUrl, type WithSession } from "../record-routes.js"
 
-import { readUgcCatalog, readUgcCreators, readUgcPost, readUgcBrands, UgcBrands, UgcCreators, PostInput, UgcSearch } from "./ugc-catalog.js"
-import { researchNet } from "./net.js"
+import { UgcBrands, UgcCreators, PostInput, UgcSearch } from "./ugc-catalog.js"
+import { createWatch, normalizeTarget, queryBrands, queryCatalog, queryCreators, queryPost, queryWorking, setWatchEnabled, WATCH_KINDS, type WatchKind } from "./ugc-store.js"
+import { pullWatch } from "./ugc-watch.js"
 
 const sourceUrl = (raw: unknown) => decode(PublicUrl, raw)
 
@@ -91,36 +92,25 @@ const scopedBusiness = (accountId: string, raw: unknown) => Effect.gen(function*
 const queryOf = Effect.map(HttpServerRequest.HttpServerRequest, req => Object.fromEntries(new URL(req.url, "http://localhost").searchParams))
 const failed = (tag: string) => (e: { readonly _tag: string }) => e._tag === "NotAuthenticated" ? json(401, { _tag: "NotAuthenticated" }) : json(500, { _tag: tag })
 const NO_STORE = { "cache-control": "no-store" }
-/** Waits at most `ms` for a slow promise; it keeps running and fills the cache for next time. */
-const within = <A>(p: Promise<A>, ms: number) => Promise.race([p, new Promise<null>(done => setTimeout(() => done(null), ms))])
+const bodyOf = Effect.flatMap(HttpServerRequest.HttpServerRequest, req => (req.json as Effect.Effect<unknown>).pipe(Effect.orElseSucceed(() => ({}))))
 
 export const ugcCatalogApi = (withSession: WithSession) => HttpRouter.empty.pipe(
   HttpRouter.get("/api/businesses/:id/ugc/catalog", operatorSessionFor(withSession)(session => Effect.gen(function*() {
     const { params } = yield* HttpRouter.RouteContext
     const scope = yield* scopedBusiness(session.accountId, params["id"])
     if ("error" in scope) return yield* json(scope.error, { _tag: scope.error === 404 ? "BusinessNotFound" : "InvalidRequest" })
-    const { refresh, ...raw } = yield* queryOf
+    const { refresh: _refresh, ...raw } = yield* queryOf
     const input = decode(UgcSearch, raw)
     if (!input) return yield* json(422, { _tag: "InvalidRequest" })
-    const net = yield* researchNet
-    // A filter the library has not seen can take over a minute. After 20 seconds the page hears "pending"
-    // and asks again; the call keeps running and fills the cache.
-    const pending = Symbol("pending")
-    const page = yield* Effect.promise(() => Promise.race([readUgcCatalog(net, input, refresh === "1"), new Promise<typeof pending>(done => setTimeout(() => done(pending), 20_000))]))
-    if (page === pending) return yield* json(200, { pending: true, count: 0, posts: [] }, NO_STORE)
-    return page ? yield* json(200, page, NO_STORE) : yield* json(502, { _tag: "UgcCatalogUnavailable" })
+    return yield* json(200, yield* queryCatalog(scope.id, input), NO_STORE)
   })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
   HttpRouter.get("/api/businesses/:id/ugc/posts/:slug", operatorSessionFor(withSession)(session => Effect.gen(function*() {
     const { params } = yield* HttpRouter.RouteContext
     const input = decode(PostInput, { slug: params["slug"] })
     const scope = yield* scopedBusiness(session.accountId, params["id"])
     if ("error" in scope || !input) return yield* json("error" in scope ? scope.error : 422, { _tag: "InvalidRequest" })
-    const net = yield* researchNet
-    const post = yield* Effect.promise(() => readUgcPost(net, input.slug))
-    if (!post) return yield* json(502, { _tag: "UgcPostUnavailable" })
-    // More with the same hook, if the library answers quickly; otherwise the next open shows them.
-    const related = yield* Effect.promise(() => within(readUgcCatalog(net, post.hook ? { hookType: post.hook, sort: "views" } : { sort: "views" }), 4_000))
-    return yield* json(200, { post, related: (related?.posts ?? []).filter(p => p.slug !== post.slug).slice(0, 12) }, NO_STORE)
+    const found = yield* queryPost(scope.id, input.slug)
+    return found ? yield* json(200, found, NO_STORE) : yield* json(404, { _tag: "UgcPostNotFound" })
   })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
   // Saving a post keeps its full reading as research evidence for this business: it appears under Saved research and the agent reads it with read_research_evidence.
   HttpRouter.post("/api/businesses/:id/ugc/posts/:slug/save", operatorSessionFor(withSession)(session => Effect.gen(function*() {
@@ -128,9 +118,9 @@ export const ugcCatalogApi = (withSession: WithSession) => HttpRouter.empty.pipe
     const input = decode(PostInput, { slug: params["slug"] })
     const scope = yield* scopedBusiness(session.accountId, params["id"])
     if ("error" in scope || !input) return yield* json("error" in scope ? scope.error : 422, { _tag: "InvalidRequest" })
-    const net = yield* researchNet
-    const post = yield* Effect.promise(() => readUgcPost(net, input.slug))
-    if (!post) return yield* json(502, { _tag: "UgcPostUnavailable" })
+    const found = yield* queryPost(scope.id, input.slug)
+    if (!found) return yield* json(404, { _tag: "UgcPostNotFound" })
+    const post = found.post
     const sql = yield* SqlClient.SqlClient
     const key = createHash("sha256").update(JSON.stringify(["ugc-saved:v1", scope.id, post.slug])).digest("hex")
     const question = `Saved UGC example: ${post.brand ?? "creator post"}, ${post.hook ?? "hook unknown"}, ${post.style ?? "style unknown"}`.slice(0, 600)
@@ -138,7 +128,7 @@ export const ugcCatalogApi = (withSession: WithSession) => HttpRouter.empty.pipe
       INSERT INTO research_observations (account_id, business_id, request_key, source, operation, subject, question, params, status, findings, coverage, requested_by_user_id, observed_at)
       VALUES (${session.accountId}, ${scope.id}, ${key}, 'PUBLIC_API', 'ugc.catalog_post', ${post.slug.slice(0, 300)}, ${question},
         ${JSON.stringify({ capability: "ugc.catalog_post", input: { slug: post.slug }, savedFrom: "ugc-page" })}::jsonb, 'OBSERVED',
-        ${JSON.stringify(post)}::jsonb, ${JSON.stringify({ note: "Saved from the UGC page. Figures are the library's at the time of saving." })}::jsonb, ${session.userId}, now())
+        ${JSON.stringify(post)}::jsonb, ${JSON.stringify({ note: "Saved from the UGC page. Figures are the platform's public counts at collection. The hook is OpenRecord's reading of the caption." })}::jsonb, ${session.userId}, now())
       ON CONFLICT (business_id, request_key) DO UPDATE SET findings = EXCLUDED.findings, question = EXCLUDED.question, observed_at = now(), updated_at = now()
       RETURNING id`
     return yield* json(200, { observationId: rows[0]!.id }, NO_STORE)
@@ -147,22 +137,55 @@ export const ugcCatalogApi = (withSession: WithSession) => HttpRouter.empty.pipe
     const { params } = yield* HttpRouter.RouteContext
     const scope = yield* scopedBusiness(session.accountId, params["id"])
     if ("error" in scope) return yield* json(scope.error, { _tag: "InvalidRequest" })
-    const { refresh, ...raw } = yield* queryOf
+    const raw = yield* queryOf
     const input = decode(UgcBrands, raw)
     if (!input) return yield* json(422, { _tag: "InvalidRequest" })
-    const net = yield* researchNet
-    const page = yield* Effect.promise(() => readUgcBrands(net, input, refresh === "1"))
-    return page ? yield* json(200, page, NO_STORE) : yield* json(502, { _tag: "UgcBrandsUnavailable" })
+    return yield* json(200, yield* queryBrands(scope.id, input.q), NO_STORE)
   })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
   HttpRouter.get("/api/businesses/:id/ugc/creators", operatorSessionFor(withSession)(session => Effect.gen(function*() {
     const { params } = yield* HttpRouter.RouteContext
     const scope = yield* scopedBusiness(session.accountId, params["id"])
     if ("error" in scope) return yield* json(scope.error, { _tag: "InvalidRequest" })
-    const { refresh, ...raw } = yield* queryOf
+    const raw = yield* queryOf
     const input = decode(UgcCreators, { ...raw, ...(raw["offset"] !== undefined ? { offset: Number(raw["offset"]) } : {}) })
     if (!input) return yield* json(422, { _tag: "InvalidRequest" })
-    const net = yield* researchNet
-    const page = yield* Effect.promise(() => readUgcCreators(net, input, refresh === "1"))
-    return page ? yield* json(200, page, NO_STORE) : yield* json(502, { _tag: "UgcCreatorsUnavailable" })
+    return yield* json(200, yield* queryCreators(scope.id, input.q, input.offset ?? 0), NO_STORE)
+  })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
+  HttpRouter.get("/api/businesses/:id/ugc/working", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const scope = yield* scopedBusiness(session.accountId, params["id"])
+    if ("error" in scope) return yield* json(scope.error, { _tag: scope.error === 404 ? "BusinessNotFound" : "InvalidRequest" })
+    return yield* json(200, yield* queryWorking(scope.id), NO_STORE)
+  })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
+  HttpRouter.post("/api/businesses/:id/ugc/watches", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const scope = yield* scopedBusiness(session.accountId, params["id"])
+    const body = yield* bodyOf
+    const kind = typeof body === "object" && body && "kind" in body ? String((body as { kind?: unknown }).kind) : ""
+    const target = typeof body === "object" && body && "target" in body ? String((body as { target?: unknown }).target) : ""
+    if ("error" in scope || !WATCH_KINDS.includes(kind as WatchKind)) return yield* json("error" in scope ? scope.error : 422, { _tag: "InvalidRequest" })
+    const normalized = normalizeTarget(kind as WatchKind, target)
+    if (!normalized) return yield* json(422, { _tag: "InvalidRequest" })
+    const saved = yield* createWatch(scope.id, session.userId, kind as WatchKind, normalized)
+    if ("error" in saved) return yield* json(422, { _tag: "WatchLimit" })
+    return yield* json(200, yield* queryWorking(scope.id), NO_STORE)
+  })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
+  HttpRouter.post("/api/businesses/:id/ugc/watches/:watchId/enabled", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const scope = yield* scopedBusiness(session.accountId, params["id"])
+    const body = yield* bodyOf
+    const enabled = typeof body === "object" && body ? (body as { enabled?: unknown }).enabled === true : false
+    if ("error" in scope || !/^[0-9a-f-]{36}$/i.test(params["watchId"] ?? "")) return yield* json("error" in scope ? scope.error : 422, { _tag: "InvalidRequest" })
+    const saved = yield* setWatchEnabled(scope.id, session.userId, params["watchId"]!, enabled)
+    if ("error" in saved) return yield* json(saved.error === "LIMIT" ? 422 : 404, { _tag: saved.error === "LIMIT" ? "WatchLimit" : "WatchNotFound" })
+    return yield* json(200, yield* queryWorking(scope.id), NO_STORE)
+  })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
+  HttpRouter.post("/api/businesses/:id/ugc/watches/:watchId/pull", operatorSessionFor(withSession)(session => Effect.gen(function*() {
+    const { params } = yield* HttpRouter.RouteContext
+    const scope = yield* scopedBusiness(session.accountId, params["id"])
+    if ("error" in scope || !/^[0-9a-f-]{36}$/i.test(params["watchId"] ?? "")) return yield* json("error" in scope ? scope.error : 422, { _tag: "InvalidRequest" })
+    const pulled = yield* pullWatch({ accountId: session.accountId, userId: session.userId, businessId: scope.id }, params["watchId"]!)
+    if (!pulled.ok) return yield* json(pulled.error === "RUNNING" ? 409 : 404, { _tag: pulled.error === "RUNNING" ? "WatchRunning" : "WatchNotFound" })
+    return yield* json(200, { ...(yield* queryWorking(scope.id)), lastStatus: pulled.status, lastError: pulled.error }, NO_STORE)
   })).pipe(Effect.catchAll(failed("UgcUnavailable")))),
 )

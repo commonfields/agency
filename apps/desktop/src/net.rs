@@ -35,6 +35,7 @@ pub enum Reply {
     UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
     UgcCreators(String, u64, ApiResult<crate::ugc::CreatorPage>),
     UgcSaved(String, String, ApiResult<crate::ugc::Saved>),
+    UgcWorking(String, u64, ApiResult<crate::ugc::Working>),
     AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
     Logo(String, Option<(u32, u32, Vec<u8>)>),
@@ -508,6 +509,12 @@ impl Net {
     /// One page of the library. While the library is still answering a new
     /// filter for the first time, it asks again every three seconds, for up to
     /// two minutes, and only then reports the page.
+    pub fn ugc_working(&self, business: String, generation: u64) {
+        self.spawn(move |c, send| { let result = c.ugc_working(&business); send(Reply::UgcWorking(business, generation, result)); });
+    }
+    pub fn ugc_watch(&self, business: String, generation: u64, path: String, body: serde_json::Value) {
+        self.spawn(move |c, send| { let result = c.ugc_watch(&business, &path, body); send(Reply::UgcWorking(business, generation, result)); });
+    }
     pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery, refresh: bool) {
         self.spawn(move |c, send| {
             let mut result = c.ugc_catalog(&business, &query, refresh);

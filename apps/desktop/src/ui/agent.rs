@@ -298,22 +298,32 @@ fn site_icon(s: &App, domain: &str) -> Option<rune::InlineIcon> {
     site_px(s, domain).map(|px| rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0))
 }
 
-fn brand_pixels(s: &App, name: &str, own: bool) -> Option<rune::Pixels> {
-    if own {
-        return s.active.as_deref().and_then(|id| s.logo(id)).cloned();
-    }
-    let domain = s.ai_search.ready()?.competitor_domain(name)?;
-    site_px(s, domain)
+fn same_company(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// A website-declared brand mark in the ranking.
-fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+fn brand_pixels(s: &App, name: &str, own: bool) -> Option<rune::Pixels> {
+    if own {
+        if let Some(px) = s.active.as_deref().and_then(|id| s.logo(id)).cloned() {
+            return Some(px);
+        }
+    }
+    if let Some(b) = s.businesses.iter().find(|b| same_company(&b.name, name)) {
+        if let Some(px) = s.logo(&b.id).cloned() {
+            return Some(px);
+        }
+    }
+    let host = s.businesses.iter().find(|b| same_company(&b.name, name)).and_then(|b| b.website_url.as_deref().and_then(crate::logos::host))
+        .or_else(|| s.ai_search.ready().and_then(|p| p.official_host(name)));
+    host.as_deref().and_then(|h| site_px(s, h))
+}
+
+/// A company's own mark, on the same tile the sidebar uses. A letter until the icon has loaded.
+pub(crate) fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+    let radius = (size * 0.25).round().max(3.0);
     match brand_pixels(s, name, own) {
-        Some(px) => shadows(
-            el().size(size, size).radius(size * 0.27).clip_rounded(size * 0.27).fill(rune::Color::WHITE).border(1.0, t.border).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden(),
-            &t.mark_shadow,
-        ),
-        None => el().size(size, size).a11y_hidden(),
+        Some(px) => crate::ui::widgets::logo_tile(t, &px, size, radius),
+        None => crate::ui::widgets::business_mark(t, Some(name), size, radius),
     }
 }
 

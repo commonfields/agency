@@ -295,13 +295,16 @@ pub fn view(s: &App, t: &Theme) -> El {
                     _ => "https://openrouter.ai/keys",
                 };
                 body = body.child(
-                    button(
-                        t,
-                        "research-provider-dashboard",
-                        "Open provider dashboard",
-                        Variant::Outline,
-                    )
-                    .on_press_tx(move |s: &mut App, tx| s.open_source(url, tx)),
+                    row().child(
+                        button(
+                            t,
+                            "research-provider-dashboard",
+                            "Open provider dashboard",
+                            Variant::Outline,
+                        )
+                        .self_start()
+                        .on_press_tx(move |s: &mut App, tx| s.open_source(url, tx)),
+                    ),
                 );
             }
         } else {

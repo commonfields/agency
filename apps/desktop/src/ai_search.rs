@@ -36,6 +36,32 @@ impl AiSearch {
                 .find(|d| d.competitor.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(name)))
                 .map(|d| d.domain.as_str()))
     }
+
+    /// The company's own site, for its logo: a domain we already store, or a
+    /// cited site whose name is the brand ("NerdWallet" and nerdwallet.com).
+    pub fn official_host(&self, name: &str) -> Option<String> {
+        let known = self.competitor_domain(name).map(|d| host_of(d));
+        if known.is_some() {
+            return known;
+        }
+        let slug = slug_of(name);
+        if slug.len() < 3 {
+            return None;
+        }
+        self.report.as_ref()?.citations.top_domains.iter().find_map(|d| {
+            let host = host_of(&d.domain);
+            let label = host.split('.').next().unwrap_or("").replace('-', "");
+            (label == slug).then_some(host)
+        })
+    }
+}
+
+fn host_of(domain: &str) -> String {
+    crate::logos::host(&format!("https://{}", domain.trim())).unwrap_or_else(|| domain.trim().trim_start_matches("www.").to_ascii_lowercase())
+}
+
+fn slug_of(name: &str) -> String {
+    name.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
@@ -240,6 +266,9 @@ mod tests {
         assert_eq!(page.competitor_domain("BREX"), Some("brex.com"));
         assert_eq!(page.competitor_domain("Rho"), Some("rho.co"));
         assert_eq!(page.competitor_domain("NerdWallet"), None);
+        assert_eq!(page.official_host("BREX").as_deref(), Some("brex.com"));
+        assert_eq!(page.official_host("NerdWallet").as_deref(), Some("nerdwallet.com"));
+        assert_eq!(page.official_host("Rho").as_deref(), Some("rho.co"));
         let r = page.report.expect("report");
         assert_eq!(r.headline.visibility_score, Some(45.0));
         assert_eq!(r.per_question[0].competitors.get("Brex"), Some(&2));

@@ -93,6 +93,7 @@ pub enum Section {
     Posts,
     Brands,
     Creators,
+    Working,
     Saved,
 }
 
@@ -214,6 +215,12 @@ pub struct CatalogView {
     /// Slugs saved as research from this page, and the one being saved.
     pub saved_posts: BTreeSet<String>,
     pub saving: Option<String>,
+    pub working: crate::state::Load<Working>,
+    pub working_generation: u64,
+    pub watch_input: rune::TextEdit,
+    /// Index into [`WATCH_KINDS`].
+    pub watch_kind: usize,
+    pub watch_busy: bool,
     /// Pictures by address, kept across searches so a filter never fetches the same picture twice.
     pub covers: std::collections::BTreeMap<String, Option<crate::logos::Logo>>,
     pub covers_failed: BTreeSet<String>,
@@ -241,6 +248,11 @@ impl Default for CatalogView {
             detail_generation: 0,
             saved_posts: BTreeSet::new(),
             saving: None,
+            working: crate::state::Load::Idle,
+            working_generation: 0,
+            watch_input: rune::TextEdit::new(""),
+            watch_kind: 2,
+            watch_busy: false,
             covers: Default::default(),
             covers_failed: BTreeSet::new(),
         }
@@ -337,6 +349,7 @@ pub struct CatalogPost {
     #[serde(default)] pub engagement_rate_pct: Option<f64>,
     #[serde(default)] pub save_rate_pct: Option<f64>,
     #[serde(default)] pub views_per_follower: Option<f64>,
+    #[serde(default)] pub view_multiple: Option<f64>,
 }
 
 impl CatalogPost {
@@ -374,6 +387,43 @@ pub struct Creator {
 #[serde(rename_all = "camelCase")]
 pub struct Saved { pub observation_id: String }
 
+pub const WATCH_KINDS: [&str; 5] = ["tiktok_account", "instagram_account", "tiktok_search", "meta_page", "google_domain"];
+pub fn watch_kind_title(kind: &str) -> &'static str {
+    match kind {
+        "tiktok_account" => "TikTok account",
+        "instagram_account" => "Instagram account",
+        "tiktok_search" => "TikTok search",
+        "meta_page" => "Meta ad page",
+        "google_domain" => "Google ads domain",
+        _ => "Watch",
+    }
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Watch {
+    pub id: String, pub kind: String, pub target: String, pub enabled: bool,
+    pub last_status: Option<String>, pub last_error: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatStage {
+    pub hook: String, pub accounts: f64, pub posts: f64, pub median_multiple: Option<f64>, pub stage: String,
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongAd {
+    pub id: String, pub network: String, pub advertiser: Option<String>, pub url: Option<String>,
+    pub text: Option<String>, pub creator: Option<String>, pub days: f64, pub running: bool,
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Working {
+    pub watches: Vec<Watch>,
+    pub outliers: Vec<CatalogPost>,
+    pub stages: Vec<FormatStage>,
+    pub ads: Vec<LongAd>,
+}
+
 impl Client {
     pub fn ugc_post(&self, business: &str, slug: &str) -> ApiResult<PostDetail> {
         self.get(&format!("/api/businesses/{}/ugc/posts/{}", enc(business), enc(slug)))
@@ -389,6 +439,12 @@ impl Client {
     }
     pub fn ugc_catalog(&self, business: &str, query: &CatalogQuery, refresh: bool) -> ApiResult<CatalogPage> {
         self.get(&query.path(business, refresh))
+    }
+    pub fn ugc_working(&self, business: &str) -> ApiResult<Working> {
+        self.get(&format!("/api/businesses/{}/ugc/working", enc(business)))
+    }
+    pub fn ugc_watch(&self, business: &str, path: &str, body: serde_json::Value) -> ApiResult<Working> {
+        self.post(&format!("/api/businesses/{}/ugc/{path}", enc(business)), body)
     }
 }
 
@@ -426,44 +482,7 @@ mod tests {
     }
 }
 
-/// Only public, fixed-provider image URLs from the catalog are fetched.
-pub fn fetch_cover(url: &str) -> Option<(u32, u32, Vec<u8>)> {
-    use std::io::{Cursor, Read};
-    let path = ["covers/", "brands/", "creators/"].iter().find_map(|folder| url.strip_prefix(&format!("https://ugcformatsmedia.com/{folder}")))?;
-    if path.contains(['?', '#'])
-        || !path
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c))
-    {
-        return None;
-    }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(12))
-        .redirects(0)
-        .try_proxy_from_env(false)
-        .resolver(crate::logos::public_addresses)
-        .build();
-    let response = agent.get(url).call().ok()?;
-    if !response.header("Content-Type")?.starts_with("image/") {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(3_000_001)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > 3_000_000 {
-        return None;
-    }
-    let mut reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(6000);
-    limits.max_image_height = Some(6000);
-    limits.max_alloc = Some(64_000_000);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(500, 900).to_rgba8();
-    Some((image.width(), image.height(), image.into_raw()))
+/// Covers stay on the platform post. The desktop does not fetch remote images.
+pub fn fetch_cover(_url: &str) -> Option<(u32, u32, Vec<u8>)> {
+    None
 }

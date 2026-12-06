@@ -320,6 +320,11 @@ fn workspace(s: &App, t: &Theme, k: &Kit, titlebar_inset: f32) -> El {
             col().key("page-ai").w_full().grow(1.0).min_h(0.0).child(ai_search::shell(s, t)),
             None,
         ),
+        // Prospects keeps its header put and scrolls the table, both ways, on its own.
+        View::Workspace if s.page == crate::state::Page::Prospects => (
+            col().key("page-prospects").w_full().grow(1.0).min_h(0.0).px(28.0).pt(20.0).pb(12.0).child(prospects::view(s, t, true)),
+            None,
+        ),
         // The other pages draw on Home's canvas: one inset sheet, the page scrolling inside it.
         View::Workspace => {
             let key = format!("page-scroll-{}", s.channel_setup.as_ref().map(|p| p.generation).unwrap_or(0));

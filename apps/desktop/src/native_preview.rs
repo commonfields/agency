@@ -228,11 +228,9 @@ fn show_document(content: &str, rect: [f32; 4], motion: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = (content, rect, motion);
 }
-/// A fixed-provider, scriptless media document, separate from artifact permissions.
-pub fn video_document(url: &str) -> Option<String> {
-    let path = url.strip_prefix("https://ugcformatsmedia.com/videos/")?;
-    if !path.ends_with(".mp4") || !path.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_./".contains(&c)) { return None; }
-    Some(format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; media-src https://ugcformatsmedia.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><meta name=\"referrer\" content=\"no-referrer\"><style>html,body{{margin:0;width:100%;height:100%;background:#000}}video{{width:100%;height:100%;object-fit:contain}}</style><video controls autoplay muted playsinline preload=\"metadata\" src=\"{}\">Video unavailable</video>", escape(url)))
+/// Collected posts link out to the platform. Remote video is not embedded.
+pub fn video_document(_url: &str) -> Option<String> {
+    None
 }
 pub fn show_video(url: &str, rect: [f32; 4]) {
     if let Some(html) = video_document(url) {
@@ -247,11 +245,7 @@ mod tests {
     #[test]
     fn video_permissions_are_limited_to_provider_media() {
         assert!(super::video_document("https://evil.test/videos/a.mp4").is_none());
-        assert!(super::video_document("https://ugcformatsmedia.com/videos/a.mp4?token=x").is_none());
-        let html = super::video_document("https://ugcformatsmedia.com/videos/a.mp4").unwrap();
-        assert!(html.contains("media-src https://ugcformatsmedia.com"));
-        assert!(html.contains("default-src 'none'"));
-        assert!(html.contains("controls autoplay muted"));
+        assert!(super::video_document("https://www.tiktok.com/@example/video/1").is_none());
         assert!(!super::document("<video></video>").contains("media-src"));
     }
     #[test]

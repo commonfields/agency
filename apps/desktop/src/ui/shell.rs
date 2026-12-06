@@ -400,7 +400,7 @@ fn workspace_links(s: &App, t: &Theme) -> El {
             Page::Inbox | Page::Usage | Page::Businesses | Page::Clients => continue,
         };
         // Visibility and accuracy are two tabs of one entry.
-        let name = if page == Page::AiSearch { "Reach" } else { page.label() };
+        let name = if page == Page::AiSearch { "AI Reach" } else { page.label() };
         links = links.child(nav_link(s, t, page.key(), i, name, active, count).on_press(move |s: &mut App| s.show_page(page)));
     }
     links
@@ -874,7 +874,7 @@ pub fn header(s: &App, t: &Theme, leading_inset: f32, trailing: Option<El>) -> E
             View::Agent if s.chat_id.is_none() && s.home => "Home",
             View::Agent if s.chat_id.is_none() => "New chat",
             View::Agent => chat_title.as_deref().unwrap_or("Chat"),
-            View::Workspace if ai => "Reach",
+            View::Workspace if ai => "AI Reach",
             View::Workspace => s.page.label(),
         };
         let answer = s.view == View::Workspace && s.page == Page::AiAnswers && s.answer.is_some();

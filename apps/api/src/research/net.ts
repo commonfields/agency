@@ -40,7 +40,7 @@ export const PUBLIC_API_HOSTS: ReadonlyArray<string> = [
   "hn.algolia.com", "public.api.bsky.app", "www.youtube.com", "boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com", "apply.workable.com",
   "graph.facebook.com",
   // OpenStreetMap's public query servers (places.search).
-  "overpass-api.de", "nominatim.openstreetmap.org", "www.ugcformats.com",
+  "overpass-api.de", "nominatim.openstreetmap.org",
 ]
 /** RDAP servers come from IANA's bootstrap file; any https host it names is a registry and may be asked. */
 const rdapHosts = new Set<string>()

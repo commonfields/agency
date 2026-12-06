@@ -74,7 +74,7 @@ impl Page {
             Page::AiDiscovery => "AI discovery",
             Page::Overview => "Report",
             Page::Campaigns => "Campaigns",
-            Page::Ugc => "UGC",
+            Page::Ugc => "Library",
             Page::Prospects => "Prospects",
             Page::AiAnswers => "AI accuracy",
             Page::Channels => "Channels",
@@ -523,6 +523,9 @@ pub struct App {
     pub calendar_week: i64,
     /// "Approve the week" is on its way.
     pub calendar_approving: bool,
+    /// The day open in the calendar (YYYY-MM-DD), and the item open beside it.
+    pub calendar_day: Option<String>,
+    pub calendar_item: Option<String>,
     /// The Campaigns page: the status shown ("" for all).
     pub campaign_filter: String,
     /// The Campaigns page's campaign open, by id.
@@ -863,6 +866,8 @@ impl App {
             calendar: Load::Idle,
             calendar_week: 0,
             calendar_approving: false,
+            calendar_day: None,
+            calendar_item: None,
             campaign_filter: String::new(),
             campaign_open: None,
             campaign_editor: None,
@@ -1324,6 +1329,8 @@ impl App {
         self.calendar = Load::Idle;
         self.calendar_week = 0;
         self.calendar_approving = false;
+        self.calendar_day = None;
+        self.calendar_item = None;
         self.campaign_withdraw_confirm = None;
         self.campaign_contacts = None;
         self.campaign_run_id = None;
@@ -1344,6 +1351,7 @@ impl App {
         let detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
         let brands_generation = self.ugc_catalog.brands_generation.wrapping_add(1);
         let creators_generation = self.ugc_catalog.creators_generation.wrapping_add(1);
+        let working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
         // Pictures are public and keyed by address, so they stay for the next business.
         let covers = std::mem::take(&mut self.ugc_catalog.covers);
         self.ugc_catalog = crate::ugc::CatalogView::default();
@@ -1351,6 +1359,7 @@ impl App {
         self.ugc_catalog.detail_generation = detail_generation;
         self.ugc_catalog.brands_generation = brands_generation;
         self.ugc_catalog.creators_generation = creators_generation;
+        self.ugc_catalog.working_generation = working_generation;
         self.ugc_catalog.covers = covers;
 
         self.ai_search_starting = false;
@@ -1528,8 +1537,15 @@ impl App {
         let mut hosts: Vec<String> = Vec::new();
         if let Some(r) = &page.report {
             hosts.extend(r.citations.top_domains.iter().take(8).map(|d| d.domain.clone()));
-            hosts.extend(r.share_of_voice.iter().filter(|b| !b.is_business)
-                .filter_map(|b| page.competitor_domain(&b.brand).map(str::to_owned)));
+            for b in r.share_of_voice.iter().filter(|b| !b.is_business) {
+                let known = self.businesses.iter().find(|c| c.name.trim().eq_ignore_ascii_case(b.brand.trim()));
+                if known.is_some_and(|c| self.logo(&c.id).is_some()) {
+                    continue;
+                }
+                if let Some(h) = known.and_then(|c| c.website_url.as_deref().and_then(crate::logos::host)).or_else(|| page.official_host(&b.brand)) {
+                    hosts.push(h);
+                }
+            }
         }
         for h in hosts {
             let h = h.trim().trim_start_matches("www.").to_ascii_lowercase();
@@ -2057,11 +2073,42 @@ impl App {
             Section::Posts if matches!(self.ugc_catalog.page, Load::Idle | Load::Failed(_)) => self.load_ugc_catalog(false),
             Section::Brands if matches!(self.ugc_catalog.brands, Load::Idle | Load::Failed(_)) => self.load_ugc_brands(),
             Section::Creators if matches!(self.ugc_catalog.creators, Load::Idle | Load::Failed(_)) => self.load_ugc_creators(0),
+            Section::Working if matches!(self.ugc_catalog.working, Load::Idle | Load::Failed(_)) => self.load_ugc_working(),
             Section::Saved => self.refresh_ugc(),
             _ => {}
         }
     }
 
+    pub fn load_ugc_working(&mut self) {
+        let Some(business) = self.active.clone() else { return; };
+        self.ugc_catalog.working = Load::Loading;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_working(business, self.ugc_catalog.working_generation);
+    }
+    pub fn add_ugc_watch(&mut self) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        let target = self.ugc_catalog.watch_input.text.trim().chars().take(120).collect::<String>();
+        if target.chars().count() < 2 { return; }
+        let kind = crate::ugc::WATCH_KINDS.get(self.ugc_catalog.watch_kind).copied().unwrap_or("tiktok_search");
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, "watches".into(), serde_json::json!({ "kind": kind, "target": target }));
+    }
+    pub fn set_ugc_watch_enabled(&mut self, id: String, enabled: bool) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, format!("watches/{id}/enabled"), serde_json::json!({ "enabled": enabled }));
+    }
+    pub fn pull_ugc_watch(&mut self, id: String) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, format!("watches/{id}/pull"), serde_json::json!({}));
+    }
     pub fn load_ugc_brands(&mut self) {
         let Some(business) = self.active.clone() else { return; };
         self.ugc_catalog.brands = Load::Loading;
@@ -3983,6 +4030,18 @@ impl App {
                     self.load_ugc_covers(urls);
                 }
             }
+            Reply::UgcWorking(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.working_generation => {
+                self.ugc_catalog.watch_busy = false;
+                match self.failed(result) {
+                    Ok(page) => { self.ugc_catalog.watch_input.text.clear(); self.ugc_catalog.working = Load::Ready(page); }
+                    Err(_) => {
+                        if !matches!(self.ugc_catalog.working, Load::Ready(_)) {
+                            self.ugc_catalog.working = Load::Failed("unavailable".into());
+                        }
+                        self.notice = Some("That watch could not be saved or collected. Check the target and the connected social source.".into());
+                    }
+                }
+            }
             Reply::UgcSaved(b, slug, result) if here(self, &b) => {
                 self.ugc_catalog.saving = None;
                 match self.failed(result) {
@@ -3993,7 +4052,7 @@ impl App {
                     Err(_) => self.notice = Some("The post could not be saved. Try again.".into()),
                 }
             }
-            Reply::UgcPost(..) | Reply::UgcBrands(..) | Reply::UgcCreators(..) | Reply::UgcSaved(..) => {}
+            Reply::UgcPost(..) | Reply::UgcBrands(..) | Reply::UgcCreators(..) | Reply::UgcSaved(..) | Reply::UgcWorking(..) => {}
             Reply::UgcCatalog(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.generation => {
                 self.ugc_catalog.page = to_load(self.failed(result));
                 if let Load::Ready(page) = &self.ugc_catalog.page {
@@ -4765,19 +4824,48 @@ impl App {
     /// Steps the calendar a week back or forward; 0 returns to this week.
     pub fn calendar_go(&mut self, week: i64) {
         self.calendar_week = week;
+        self.calendar_day = None;
+        self.calendar_item = None;
         self.calendar = Load::Loading;
         self.load_calendar();
     }
 
-    /// Approves every item planned for a time still ahead, in one request.
-    pub fn approve_planned(&mut self) {
+    /// Opens one day of the week. An item from another day closes.
+    pub fn calendar_pick_day(&mut self, day: String) {
+        self.calendar_day = Some(day.clone());
+        let keep = self.calendar_item.as_ref().is_some_and(|id| {
+            self.calendar.ready().is_some_and(|c| c.items.iter().any(|i| &i.id == id && i.day == day))
+        });
+        if !keep {
+            self.calendar_item = None;
+        }
+    }
+
+    /// Opens one calendar item, and the day it sits on.
+    pub fn calendar_pick_item(&mut self, id: String) {
+        let day = self.calendar.ready().and_then(|c| {
+            c.items.iter().chain(c.unscheduled.iter()).find(|i| i.id == id).map(|i| i.day.clone())
+        });
+        if let Some(day) = day.filter(|d| !d.is_empty()) {
+            self.calendar_day = Some(day);
+        }
+        self.calendar_item = Some(id);
+    }
+
+    /// Approves these planned items. An empty list does nothing.
+    pub fn approve_calendar(&mut self, ids: Vec<String>) {
         let Some(b) = self.active.clone() else { return };
-        let ids = self.calendar.ready().map(|c| c.planned(crate::format::now())).unwrap_or_default();
         if ids.is_empty() || self.calendar_approving {
             return;
         }
         self.calendar_approving = true;
         self.net.approve_planned(b, ids);
+    }
+
+    /// Approves every item planned for a time still ahead, in one request.
+    pub fn approve_planned(&mut self) {
+        let ids = self.calendar.ready().map(|c| c.planned(crate::format::now())).unwrap_or_default();
+        self.approve_calendar(ids);
     }
 
     fn enter_workspace(&mut self) {

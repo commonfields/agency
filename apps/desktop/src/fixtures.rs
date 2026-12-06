@@ -940,11 +940,11 @@ pub fn ugc_catalog(s: &mut App) {
               "durationSec": 24, "viewsPerFollower": 11.67, "saveRatePct": 0.65, "creatorSize": "Micro (10K–100K)", "sound": "original sound",
               "transcript": [{"t":0,"text":"Packing for two days does not need two bags."},{"t":3,"text":"Start with what you will actually use."}],
               "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
-              "coverUrl": "https://ugcformatsmedia.com/covers/example.jpg", "videoUrl": "https://ugcformatsmedia.com/videos/example.mp4",
-              "url": "https://www.ugcformats.com/formats/example-trail" },
+              "coverUrl": "https://www.tiktok.com/@example/video/1/cover.jpg", "videoUrl": null,
+              "url": "https://www.tiktok.com/@example/video/1" },
             { "slug": "example-pack", "title": "Three ways to pack lighter", "brand": "Acme Outdoors",
               "platform": "Instagram", "hook": "Listicle", "style": "Photo carousel", "views": 32000,
-              "url": "https://www.ugcformats.com/formats/example-pack" }
+              "url": "https://www.tiktok.com/@example/video/2" }
         ]
     })).expect("UGC catalog scene"));
 }
@@ -1666,7 +1666,7 @@ pub fn prospects(s: &mut App) {
         "monitors":[{"id":"monitor-1","list_id":"list-1","query":"cafes in Bristol","enabled":false,"next_run_at":"2026-12-05T00:00:00Z","last_status":"OBSERVED","last_error":null}],
         "signals":[{"id":"signal-1","name":"Cedar Coffee","kind":"NO_LISTED_WEBSITE","observation_id":"observation-1","created_at":"2026-12-04T00:00:00Z"}],
         "settings":{"sender":"hello@example.test","postal_address":"10 Example Street"},"emailConnected":true,
-        "messages":[{"id":"message-1","prospect_id":"prospect-1","recipient":"owner@example.test","sender":"hello@example.test","subject":"The details you requested","body":"Hi, here are the details we discussed.\n\n10 Example Street\nUnsubscribe: https://example.test/unsubscribe","status":"DRAFT","failure":null}],
+        "messages":[{"id":"message-1","prospect_id":"prospect-1","prospect_name":"Bright Smile Dental","recipient":"owner@example.test","sender":"hello@example.test","subject":"The details you requested","body":"Hi, here are the details we discussed.\n\n10 Example Street\nUnsubscribe: https://example.test/unsubscribe","status":"DRAFT","failure":null}],
         "coverage":"Sample data."
 }"##).expect("prospecting scene"));
     s.prospects.list=Some("list-1".into());

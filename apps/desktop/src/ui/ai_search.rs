@@ -17,7 +17,7 @@ use crate::ui::widgets::{Variant, badge, button, empty_state_page, empty_viewpor
 /// Visibility and accuracy: the chips between the breadcrumbs and the sheet,
 /// drawn as Analytics draws its section chips.
 fn tabs(s: &App, t: &Theme) -> El {
-    let mut r = row().key("ai-tabs").w_full().min_h(28.0).pb(8.0).gap(4.0).flex_wrap().role("tablist").label("Reach");
+    let mut r = row().key("ai-tabs").w_full().min_h(28.0).pb(8.0).gap(4.0).flex_wrap().role("tablist").label("AI Reach");
     for (page, name) in [(Page::AiSearch, "Visibility"), (Page::AiAnswers, "Accuracy"), (Page::AiDiscovery, "Discovery")] {
         let on = s.page == page;
         let hover_key = format!("ai-tab:{}", page.key());
@@ -98,7 +98,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         };
         return c.child(empty_state_page("ai-search-empty-shell", empty_viewport_room(s), t, "ai-search-empty", title, body, run_button(s, t, page)));
     };
-    c = c.child(headline(t, r)).child(leaderboard(t, r, page)).child(trend(s, t, r));
+    c = c.child(headline(t, r)).child(trend(s, t, r)).child(leaderboard(s, t, r, page));
     c = c.child(kit::responsive_cols(s, vec![engines(t, r), searched(t, r)]));
     c = c.child(questions(t, r));
     c = c.child(sources(t, r));
@@ -228,7 +228,7 @@ fn engines(t: &Theme, r: &Report) -> El {
 
 /// Every brand the answers named, most prominent first: you, the competitors
 /// you track, and those the answers put forward that you had not named.
-fn leaderboard(t: &Theme, r: &Report, page: &AiSearch) -> El {
+fn leaderboard(s: &App, t: &Theme, r: &Report, page: &AiSearch) -> El {
     const COLS: [Column; 6] = [column("#", 28.0, false), column("Brand", 0.0, false), column("Score", 104.0, false), column("Named", 64.0, true), column("Named first", 84.0, true), column("Position", 64.0, true)];
     let found = |name: &str| page.competitors_found.iter().any(|f| f.name == name);
     let rows: Vec<Vec<El>> = r
@@ -238,7 +238,9 @@ fn leaderboard(t: &Theme, r: &Report, page: &AiSearch) -> El {
         .enumerate()
         .map(|(i, b)| {
             let ink = if b.is_business { t.foreground } else { t.foreground.alpha(0.92) };
-            let mut name = row().gap(8.0).center_y().min_w(0.0).child(label(b.brand.clone(), if b.is_business { type_::SM_MEDIUM } else { type_::SM_13 }, ink).truncate());
+            let mut name = row().gap(8.0).center_y().min_w(0.0)
+                .child(crate::ui::agent::brand_logo(s, t, &b.brand, b.is_business, 16.0))
+                .child(label(b.brand.clone(), if b.is_business { type_::SM_MEDIUM } else { type_::SM_13 }, ink).truncate());
             if b.is_business {
                 name = name.child(badge(t, "You", t.supported, t.supported_soft, None));
             } else if found(&b.brand) {

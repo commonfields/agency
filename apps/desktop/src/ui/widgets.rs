@@ -141,7 +141,15 @@ pub fn business_mark(t: &Theme, name: Option<&str>, size: f32, radius: f32) -> E
 /// A business's logo, read from its own website, on a white tile; its lettered
 /// mark until the logo has loaded, or when the site declares none.
 pub fn business_logo(s: &App, t: &Theme, id: &str, name: &str, size: f32, radius: f32) -> El {
-    let Some(px) = s.logo(id) else { return business_mark(t, Some(name), size, radius) };
+    match s.logo(id) {
+        Some(px) => logo_tile(t, px, size, radius),
+        None => business_mark(t, Some(name), size, radius),
+    }
+}
+
+/// A company's own icon on the same white tile the sidebar uses, so a name
+/// looks the same wherever it is written.
+pub fn logo_tile(t: &Theme, px: &rune::Pixels, size: f32, radius: f32) -> El {
     // A glaze over the logo, as the lettered tiles have: light along the top,
     // clear through the middle and only a breath of shade at the foot (more
     // turned a white logo grey), with a hairline edge so a white tile reads as

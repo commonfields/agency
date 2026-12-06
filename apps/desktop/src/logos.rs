@@ -1,6 +1,6 @@
-//! A business's logo: the icon its own website declares, read from the site
-//! itself (never through a third-party icon service), drawn in place of the
-//! lettered tile once it has loaded.
+//! A business's logo: the icon its own website declares, drawn in place of the
+//! lettered tile once it has loaded. When that site will not return an icon,
+//! the icon published for that exact domain is used instead.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -11,6 +11,9 @@ use std::time::Duration;
 const SIDE: u32 = 128;
 /// An icon file larger than this is not an icon.
 const MAX_BYTES: u64 = 1 << 20;
+/// A normal browser. A short custom agent is refused by several company sites,
+/// so their official icon never arrives and the letter tile stays.
+const BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// A logo ready to draw. Decoded through Rune's image cache it carries its
 /// mips, so it shrinks to a 16 pt mark as smoothly as it shows at 36 pt:
@@ -117,17 +120,7 @@ pub fn fetch(urls: &[String]) -> Option<(u32, u32, Vec<u8>)> {
     }
     let mut best: Option<image::RgbaImage> = None;
     for u in &all {
-        let Some(img) = (|| {
-            let r = agent.get(u).call().ok()?;
-            // A path redirected off the site is someone else's image: github.com/icon.png
-            // lands on a user's avatar.
-            if !same_site(u, r.get_url()) {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), MAX_BYTES), &mut bytes).ok()?;
-            decode(&bytes)
-        })() else { continue };
+        let Some(img) = read_icon(&agent, u, true) else { continue };
         let side = |i: &image::RgbaImage| i.width().min(i.height());
         if best.as_ref().is_none_or(|b| side(&img) > side(b)) {
             best = Some(img);
@@ -136,8 +129,36 @@ pub fn fetch(urls: &[String]) -> Option<(u32, u32, Vec<u8>)> {
             break;
         }
     }
+    // The site handed over an icon. Otherwise use the icon published for that
+    // domain: the homepage often answers "Access Denied" and leaves the letter tile.
+    let best = best.or_else(|| urls.iter().find_map(|u| host(u)).and_then(|h| published(&agent, &h)));
     let logo = finish(&best?);
     Some((logo.width(), logo.height(), logo.into_raw()))
+}
+
+/// The icon a browser shows for `host`, from the copy published for that domain.
+fn published(agent: &ureq::Agent, host: &str) -> Option<image::RgbaImage> {
+    if host.is_empty() || host.contains(['/', '?', ' ']) {
+        return None;
+    }
+    let url = format!("https://www.google.com/s2/favicons?domain={host}&sz={SIDE}");
+    read_icon(agent, &url, false)
+}
+
+fn read_icon(agent: &ureq::Agent, url: &str, own_site: bool) -> Option<image::RgbaImage> {
+    let r = agent.get(url).set("User-Agent", BROWSER).call().ok()?;
+    let landed = r.get_url().to_string();
+    // A path redirected off the site is someone else's image: github.com/icon.png
+    // lands on a user's avatar. The published-icon host is the one exception.
+    if own_site && !same_site(url, &landed) {
+        return None;
+    }
+    if !own_site && !landed.contains("google.com/") && !landed.contains("gstatic.com/") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), MAX_BYTES), &mut bytes).ok()?;
+    decode(&bytes)
 }
 
 // Check the addresses used for the connection, including redirects and icon links.
@@ -191,7 +212,7 @@ fn logo_resolution_allows_only_public_addresses() {
 /// apple-touch icons (the large ones) first, as absolute URLs. SVG is left out: it is not
 /// decoded here.
 fn declared(agent: &ureq::Agent, origin: &str) -> Vec<String> {
-    let Ok(r) = agent.get(&format!("{origin}/")).set("User-Agent", "Mozilla/5.0 (Macintosh) OpenRecord").call() else { return Vec::new() };
+    let Ok(r) = agent.get(&format!("{origin}/")).set("User-Agent", BROWSER).set("Accept", "text/html").call() else { return Vec::new() };
     let mut html = String::new();
     if std::io::Read::read_to_string(&mut std::io::Read::take(r.into_reader(), 512 * 1024), &mut html).is_err() {
         return Vec::new();
