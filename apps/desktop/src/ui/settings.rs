@@ -18,7 +18,7 @@ use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 /// The scrim and the dialog, as two layers over the window.
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let settings_groups: [(&str, &[SettingsPage]); 2] = [
-        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Shortcuts]),
+        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts]),
         ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::About]),
     ];
     let workspace: [(&str, Page, &'static rune::Icon); 3] = [
@@ -138,6 +138,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         SettingsPage::Agent => agent(s, t, k),
         SettingsPage::Integrations => integrations(s,t),
         SettingsPage::Shortcuts => shortcuts(s,t),
+        SettingsPage::Tasks => tasks(s,t),
         SettingsPage::Account => account(s, t),
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
@@ -231,6 +232,7 @@ fn page_icon(p: SettingsPage) -> &'static rune::Icon {
         SettingsPage::Agent => &icons::MESSAGES_SQUARE,
         SettingsPage::Integrations => &icons::LINK,
         SettingsPage::Shortcuts => &icons::KEYBOARD,
+        SettingsPage::Tasks => &icons::CALENDAR_CLOCK,
         SettingsPage::Account => &icons::USER_ROUND,
         SettingsPage::Privacy => &icons::SHIELD,
         SettingsPage::About => &icons::INFO,
@@ -683,12 +685,27 @@ fn weekly_brief(s: &App, t: &Theme) -> El {
     )
 }
 
+fn tasks(s: &App, t: &Theme) -> El {
+    let Some(b) = s.active_business().filter(|_| !s.general) else {
+        return col().w_full().child(label("Choose a business in the workspace before setting up its tasks.", type_::SM, t.muted_foreground));
+    };
+    let body = col().w_full().gap(16.0).child(label(format!("For {}", b.name), type_::SM_MEDIUM, t.foreground));
+    match s.channel_setup.as_ref().filter(|p| p.kind == crate::channel_setup::Kind::RecurringTasks) {
+        Some(_) => body.child(crate::ui::channel_setup::view(s, t)),
+        None => body.child(button(t, "open-recurring-tasks-page", "New recurring task", Variant::Primary).on_press(|s: &mut App| s.open_channel("recurring_tasks"))),
+    }
+}
+
 fn integrations(s: &App,t: &Theme)->El {
-    let mut body=col().w_full().gap(16.0).child(label("Connect tools for the selected business. Credentials stay encrypted on the server; account and business access are checked on every call.",type_::XS,t.muted_foreground).wrap());
+    let mut body=col().w_full().gap(16.0);
     if let Some(b)=s.active_business().filter(|_|!s.general) {body=body.child(label(format!("For {}",b.name),type_::SM_MEDIUM,t.foreground));}
     else {return body.child(label("Choose a business in the workspace before connecting its tools.",type_::SM,t.muted_foreground));}
     for (key,name,description) in [("mcp_linear","Linear","Official Linear MCP server, using a restricted API key or OAuth access token."),("mcp_jira","Jira / Atlassian","Official Atlassian MCP server, using your email and an administrator-enabled API token."),("mcp","Other MCP server","A trusted HTTPS server with an optional bearer token.")] {
-        body=body.child(setting(t,name,Some(description.into()),Some(button(t,&format!("connect-{key}"),"Connect or manage",Variant::Outline).on_press(move |s: &mut App|s.open_channel(key)))));
+        let mark = match key { "mcp_linear" => "linear", "mcp_jira" => "jira", _ => "mcp" };
+        body=body.child(row().w_full().gap(12.0).center_y()
+            .child(crate::ui::channels::mark(t,mark,32.0))
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(name,type_::SM_MEDIUM,t.foreground)).child(label(description,type_::XS,t.muted_foreground).wrap()))
+            .child(button(t,&format!("connect-{key}"),"Connect or manage",Variant::Outline).on_press(move |s: &mut App|s.open_channel(key))));
     }
     if s.channel_setup.as_ref().is_some_and(|p|matches!(p.kind,crate::channel_setup::Kind::Mcp|crate::channel_setup::Kind::McpLinear|crate::channel_setup::Kind::McpJira)) {body=body.child(crate::ui::channel_setup::view(s,t));}
     body
@@ -710,10 +727,10 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 Some(choice(t, "response-style", style, &[(Style::Friendly, "Friendly"), (Style::Concise, "Concise"), (Style::Detailed, "Detailed")], |s, v| s.set_pref(|p| p.response_style = v))),
             )],
         ))
-        .child(group(t,"outside-tool-servers","Outside tool servers",Some("Connect a trusted MCP server for read-only tools, with an optional encrypted bearer token."),vec![button(t,"open-mcp-settings","Manage MCP servers",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.show_settings(SettingsPage::Integrations); })]))
+        .child(group(t,"outside-tool-servers","Outside tool servers",Some("Connect a trusted MCP server for read-only tools, with an optional encrypted bearer token."),vec![setting(t,"MCP servers",Some("Linear, Jira and other trusted servers for the selected business.".into()),Some(button(t,"open-mcp-settings","Manage",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.show_settings(SettingsPage::Integrations); })))]))
         .child(group(t,"desktop-notifications","Notifications",Some("While this app is running in the background, notify when a turn finishes or a decision needs you. Notifications contain no client or conversation content."),vec![setting(t,"Mac notifications",Some(crate::notifications::status().into()),Some(switch(t,"pref-notifications","Mac notifications",s.prefs.desktop_notifications,|s| { let enabled=!s.prefs.desktop_notifications; if enabled { crate::notifications::enable(); } s.set_pref(|p|p.desktop_notifications=enabled); })))]))
         .child(weekly_brief(s, t))
-        .child(group(t,"recurring-tasks","Recurring tasks",Some("Create daily or weekly work for the selected business, including competitor and buying-signal watches."),vec![button(t,"open-recurring-tasks","Manage recurring tasks",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.close_settings(); s.show_page(Page::Channels); s.open_channel("recurring_tasks"); })]))
+        .child(group(t,"recurring-tasks","Recurring tasks",Some("Create daily or weekly work for the selected business, including competitor and buying-signal watches."),vec![setting(t,"Recurring tasks",Some("Daily or weekly work for the selected business.".into()),Some(button(t,"open-recurring-tasks","Manage",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| s.show_settings(SettingsPage::Tasks))))]))
         .child(group(
             t,
             "composer-prefs",

@@ -1722,7 +1722,13 @@ fn settings_mcp(s: &mut App,kind:crate::channel_setup::Kind) {
     s.settings=Some(crate::state::SettingsPage::Integrations);
     s.channel_setup.as_mut().unwrap().secret=rune::TextEdit::new("").secure();
 }
+/// Recurring tasks in Settings: a new task being written, one already running.
 pub fn recurring_tasks(s: &mut App) {
-    research_form(s,crate::channel_setup::Kind::RecurringTasks,"Competitor watch","","Read dated competitor evidence and explain what changed.","Each scheduled run appears as its own chat.");
+    research_form(s,crate::channel_setup::Kind::RecurringTasks,"Competitor watch","","Read dated competitor evidence and explain what changed.","");
+    if let Some(p) = &mut s.channel_setup {
+        p.loaded = Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![crate::channel_setup::Choice {
+            connection: "active".into(), id: "t1".into(), title: "Buying signals for CRM switchers, weekdays at 08:00, 12 of 30 runs".into(), bound: true }] });
+    }
+    s.settings = Some(crate::state::SettingsPage::Tasks);
 }
 pub fn settings_shortcuts(s: &mut App) { settings(s,crate::state::SettingsPage::Shortcuts); }

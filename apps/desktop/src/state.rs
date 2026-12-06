@@ -218,6 +218,7 @@ pub enum SettingsPage {
     General,
     Agent,
     Integrations,
+    Tasks,
     Shortcuts,
     Account,
     Privacy,
@@ -230,6 +231,7 @@ impl SettingsPage {
             Self::General => "General",
             Self::Agent => "Agent",
             Self::Integrations => "Connections",
+            Self::Tasks => "Recurring tasks",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Account => "Account",
             Self::Privacy => "Privacy and data",
@@ -241,6 +243,7 @@ impl SettingsPage {
             Self::General => "Appearance, language and how the app opens.",
             Self::Agent => "How the chat box behaves, and which agent it talks to.",
             Self::Integrations => "Connect Linear, Jira and outside MCP tools for the selected business.",
+            Self::Tasks => "Work the agent repeats on a schedule, such as competitor and buying-signal watches.",
             Self::Shortcuts => "Move around OpenRecord without the mouse.",
             Self::Account => "Your sign-in details and current session.",
             Self::Privacy => "What leaves this app, and what is kept.",
@@ -252,6 +255,7 @@ impl SettingsPage {
             Self::General => "general",
             Self::Agent => "agent",
             Self::Integrations => "connections",
+            Self::Tasks => "tasks",
             Self::Shortcuts => "shortcuts",
             Self::Account => "account",
             Self::Privacy => "privacy",
@@ -2419,6 +2423,7 @@ impl App {
         self.device_invitation=None;
         if page==SettingsPage::Account { self.net.remote_devices(); }
         self.settings = Some(page);
+        if page==SettingsPage::Tasks && self.active.is_some() && !self.general { self.open_channel("recurring_tasks"); }
         self.settings_error = None;
         self.load_settings(page);
     }

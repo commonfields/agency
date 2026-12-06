@@ -135,13 +135,13 @@ pub fn view(s: &App, t: &Theme) -> El {
     }
     if p.kind == Kind::RecurringTasks {
         let k = super::kit(t);
-        body = body.child(label("Run a prompt automatically using the currently selected model. Each run opens a separate chat in history. Provider fees and account limits apply. Missed slots are skipped, runs never overlap, and publishing still requires approval. Pause stops future runs; a queued or running turn can be stopped in its chat.",type_::XS,t.muted_foreground).wrap())
+        body = body.child(label("The agent runs this on the days and time you choose, each run in its own chat. Missed runs are skipped and nothing is published without your approval.",type_::XS,t.muted_foreground).wrap())
             .child(label("Task title",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.site).label("Task title").placeholder("Watch competitors").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
             .child(label("What should the agent do?",type_::XS_MEDIUM,t.foreground)).child(TextArea::new(&p.secret).label("What should the agent do?").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full())
             .child(row().gap(8.0)
-                .child(col().grow(1.0).gap(6.0).child(label("Time (24-hour HH:MM)",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_time).label("Time (24-hour HH:MM)").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_time).build(&k).w_full()))
-                .child(col().grow(1.0).gap(6.0).child(label("IANA time zone",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_zone).label("Time zone (such as Asia/Makassar)").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_zone).build(&k).w_full())))
-            .child(label("Number of runs (1–10000)",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_runs).label("Number of runs (1–10000)").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_runs).build(&k).w_full());
+                .child(col().grow(1.0).gap(6.0).child(label("Time",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_time).label("Time, 24-hour").placeholder("09:00").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_time).build(&k).w_full()))
+                .child(col().grow(1.0).gap(6.0).child(label("Time zone",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_zone).label("Time zone").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_zone).build(&k).w_full())))
+            .child(label("Stop after this many runs",type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.task_runs).label("Stop after this many runs").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().task_runs).build(&k).w_full());
         let mut days = row().gap(4.0);
         for (day,name) in ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].iter().enumerate() {
             let day = day as u8;
@@ -149,7 +149,13 @@ pub fn view(s: &App, t: &Theme) -> El {
                 if let Some(p) = &mut s.channel_setup { if p.task_days.contains(&day) { p.task_days.retain(|d| *d != day); } else { p.task_days.push(day); } }
             }));
         }
-        body = body.child(days).child(button(t,"task-permissions",if p.task_assisted {"Assisted: drafts and proposals allowed"} else {"Read only: research observations"},Variant::Outline).help("Research may incur provider fees. Assisted also permits internal drafts and proposals. Sending and publishing always require approval.").on_press(|s: &mut App|{if let Some(p)=&mut s.channel_setup {p.task_assisted=!p.task_assisted;}})).child(button(t,"create-recurring-task","Create recurring task",Variant::Primary).disabled(p.site.text.trim().is_empty() || p.secret.text.trim().is_empty() || p.task_days.is_empty()).on_press(|s: &mut App| s.create_recurring_task()));
+        let mode = |key: &str, text: &str, assisted: bool| button(t, key, text, if p.task_assisted == assisted { Variant::Primary } else { Variant::Outline }).on_press(move |s: &mut App| { if let Some(p) = &mut s.channel_setup { p.task_assisted = assisted; } });
+        body = body.child(label("Days",type_::XS_MEDIUM,t.foreground)).child(days)
+            .child(label("What it may do",type_::XS_MEDIUM,t.foreground))
+            .child(row().gap(4.0).child(mode("task-read-only","Research only",false)).child(mode("task-assisted","Research and draft proposals",true)))
+            .child(label("Research can use provider credit. Sending and publishing always wait for your approval.",type_::XS,t.muted_foreground).wrap())
+            .child(row().w_full().child(rune::el().grow(1.0)).child(button(t,"create-recurring-task","Create task",Variant::Primary).disabled(p.site.text.trim().is_empty() || p.secret.text.trim().is_empty() || p.task_days.is_empty()).on_press(|s: &mut App| s.create_recurring_task())));
+        if !detail.choices.is_empty() { body = body.child(label("Your tasks",type_::SM_MEDIUM,t.foreground).pt(8.0)); }
         for (i,task) in detail.choices.iter().enumerate() {
             let toggle = task.clone(); let delete = task.clone();
             body = body.child(col().w_full().gap(6.0).child(label(task.title.clone(),type_::XS,t.foreground).wrap())
