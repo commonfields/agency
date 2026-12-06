@@ -23,7 +23,7 @@ import { AgentNotInScope } from "../agent-tool-errors.js"
 import type { AgentToolDeps, AgentToolResult } from "../agent-tools.js"
 import type { ToolContext, ToolDeclaration } from "../agent-registry.js"
 import { businessWebsite } from "../agent-web-tools.js"
-import { CAPABILITIES, INDEX, capability, describe, findCapabilities } from "./catalog.js"
+import { CAPABILITIES, capability, describe, findCapabilities } from "./catalog.js"
 import { normalizeDomain, normalizeUrl } from "./inputs.js"
 import { researchNet } from "./net.js"
 import { balanceOf, budgetOf, recentCalls, spendSince, usd } from "./endpoints/metering.js"
@@ -387,7 +387,7 @@ export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
     description: "Find OpenRecord's research capabilities for a need (for example 'how does this competitor advertise', 'pricing history', 'what do AI assistants say about us'), with each one's input schema and whether it is available here. Read-only.",
     parametersJsonSchema: JSONSchema.make(FindInput) },
   { name: "run_research",
-    description: `Run one research capability for a concrete marketing question and save the result as dated evidence. Pass capability (id), question (why it is needed) and input (an object matching the capability's schema; most take {"domain": "example.com"}). Capabilities: ${INDEX}. The same input on the same day reuses the saved result. Results are labelled SEEN, ESTIMATED or INFERRED; NO_DATA and refusals are unknown, never zero.`,
+    description: `Run one research capability for a concrete marketing question and save the result as dated evidence. Pass capability (id), question (why it is needed) and input (an object matching the capability's schema; most take {"domain": "example.com"}). Discover capability IDs and exact schemas with find_research_capabilities before calling; no arbitrary provider paths or model-written schemas are accepted. The same input on the same day reuses the saved result. Results are labelled SEEN, ESTIMATED or INFERRED; NO_DATA and refusals are unknown, never zero.`,
     parametersJsonSchema: JSONSchema.make(RunInput) },
   { name: "read_research_evidence",
     description: "Read research saved for this business from earlier chats: a list (optionally for one company or subject) or one observation by observationId with findings, coverage and date. Use it before running the same research again and to cite earlier findings. Read-only.",

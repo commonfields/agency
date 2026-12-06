@@ -23,8 +23,8 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private items: SDKUserMessage[] = []
   private wake: (() => void) | null = null
   private closed = false
-  push(text: string) {
-    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text }] }, parent_tool_use_id: null })
+  push(text: string,images: ReadonlyArray<import("@openrecord/contracts").AgentImage> = []) {
+    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text },...images.map(image=>({type:"image" as const,source:{type:"base64" as const,media_type:image.mimeType,data:image.data}}))] }, parent_tool_use_id: null })
     this.wake?.()
   }
   close() { this.closed = true; this.wake?.() }
@@ -133,7 +133,7 @@ export async function claudeSdkProcess(opts: {
   }
   return {
     close,
-    step: async (text, signal, onThought) => {
+    step: async (text, signal, onThought,images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       if (signal.aborted) throw stepFailure(signal)
       let stopped: BridgeFailure | null = null
@@ -141,7 +141,7 @@ export async function claudeSdkProcess(opts: {
       signal.addEventListener("abort", onAbort, { once: true })
       let thought = "", bytes = 0
       try {
-        inbox.push(text)
+        inbox.push(text,images)
         for (;;) {
           let next: IteratorResult<SDKMessage>
           try { next = await messages.next() } catch (error) { throw stopped ?? new BridgeFailure(failureReason(String(error))) }

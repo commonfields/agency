@@ -333,7 +333,10 @@ export type CreateReobservationRequest = typeof CreateReobservationRequest.Type
 
 // Conversation identity and history are server-owned. Client history is not trusted.
 /** A text file attached to a message: CSV, Markdown, JSON, plain text or HTML, read in the browser. */
+export const AgentImage = Schema.Struct({ mimeType: Schema.Literal("image/jpeg"), data: Schema.String.pipe(Schema.minLength(4),Schema.maxLength(40000),Schema.pattern(/^[A-Za-z0-9+/]+={0,2}$/)) })
+export type AgentImage = typeof AgentImage.Type
 export const AgentAttachment = Schema.Struct({
+  image: Schema.optional(AgentImage),
   name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(200)),
   type: Schema.String.pipe(Schema.maxLength(100)),
   text: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(40000)),
@@ -354,7 +357,7 @@ export const AgentMessageRequest = Schema.Struct({
   helpers: Schema.optional(Schema.Union(Schema.Literal("chat", "hosted"), HarnessSelection)),
   /** At most three files, 80,000 characters together. */
   attachments: Schema.optional(Schema.Array(AgentAttachment).pipe(Schema.maxItems(3),
-    Schema.filter(files => files.reduce((n, f) => n + f.text.length, 0) <= MAX_ATTACHMENT_CHARS))),
+    Schema.filter(files => files.reduce((n, f) => n + f.text.length + (f.image?.data.length ?? 0), 0) <= MAX_ATTACHMENT_CHARS))),
   /** What the client can draw beyond Markdown and charts: "ui" renders ```ui
    * blocks (generated views from the app's component catalog). The agent is told about
    * them only when the client says it draws them. */

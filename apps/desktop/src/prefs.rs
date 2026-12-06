@@ -69,6 +69,8 @@ impl Style {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub desktop_notifications: bool,
+    pub shortcuts: std::collections::BTreeMap<String, Option<crate::shortcuts::Binding>>,
     pub theme: ThemePref,
     pub chat_width: ChatWidth,
     pub reduce_motion: bool,
@@ -138,6 +140,8 @@ pub const ANSWER_DIALOG_WINDOW_PAD: f32 = 24.0;
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
+            desktop_notifications: false,
+            shortcuts: Default::default(),
             theme: ThemePref::System,
             chat_width: ChatWidth::Comfortable,
             reduce_motion: false,

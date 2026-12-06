@@ -65,17 +65,20 @@ export const buildContext = (history: ReadonlyArray<ContextMessage>, message: st
   }
   const older = history.slice(0, start), recent = history.slice(start)
   // Compacted memory: keep the newest older turns that fit, then restore order.
-  const room = historyBudget - used - MEMORY_HEADER.length
+  const original = older.find(m => m.role === "user")
+  const anchor = original ? `- Original request: ${oneLine(original.text, Math.min(4000, Math.floor(historyBudget / 8)))}` : null
+  const room = historyBudget - used - MEMORY_HEADER.length - (anchor?.length ?? 0) - 100
   const lines: string[] = []
   let memoryChars = 0
   for (let i = older.length - 1; i >= 0; i--) {
+    if (older[i] === original) continue
     const line = compacted(older[i]!)
     if (memoryChars + line.length + 1 > room) break
     lines.unshift(line); memoryChars += line.length + 1
   }
-  let omitted = older.length - lines.length
-  const renderMemory = () => lines.length || omitted
-    ? [MEMORY_HEADER, ...(omitted ? [`- (${omitted} older messages are not shown)`] : []), ...lines].join("\n")
+  let omitted = older.length - lines.length - (anchor ? 1 : 0)
+  const renderMemory = () => lines.length || omitted || anchor
+    ? [MEMORY_HEADER, ...(anchor ? [anchor] : []), ...(omitted ? [`- (${omitted} older messages are not shown)`] : []), ...lines].join("\n")
     : null
   while (lines.length && (renderMemory()?.length ?? 0) > historyBudget - used) { lines.shift(); omitted++ }
   const candidateMemory = renderMemory()
@@ -85,7 +88,7 @@ export const buildContext = (history: ReadonlyArray<ContextMessage>, message: st
   // Memory rides on the first user turn (the current message at the latest).
   const first = contents.findIndex(c => c.role === "user")
   if (memory) contents[first] = { ...contents[first]!, parts: [{ text: memory }, ...contents[first]!.parts] }
-  return { contents, verbatimMessages: recent.length, compactedMessages: memory ? lines.length : 0, omittedMessages: memory ? omitted : older.length, chars: JSON.stringify(contents).length,
+  return { contents, verbatimMessages: recent.length, compactedMessages: memory ? lines.length + (anchor ? 1 : 0) : 0, omittedMessages: memory ? omitted : older.length, chars: JSON.stringify(contents).length,
     historyChars: used + (memory ? memory.length : 0) + resume.length, budgetChars: budget.historyChars }
 }
 

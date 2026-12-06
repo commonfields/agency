@@ -1,3 +1,4 @@
+#import <UserNotifications/UserNotifications.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -662,3 +663,24 @@ void or_words_update(const char *json) {
     [words evaluateJavaScript:js completionHandler:nil];
 }
 
+
+// Only generic progress is sent to Notification Center; client names,
+// prompts, evidence, credentials and model reasoning never leave the app.
+static NSInteger orNotificationPermission = 0;
+void or_notifications_enable(void) {
+    [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{ orNotificationPermission = error ? 3 : (granted ? 1 : 2); });
+    }];
+}
+int or_notifications_status(void) { return (int)orNotificationPermission; }
+void or_notify(const char *identity, int needsInput) {
+    if (NSApp.isActive) return;
+    NSString *identifier = identity ? [NSString stringWithUTF8String:identity] : nil;
+    if (!identifier.length || identifier.length>100) return;
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = @"OpenRecord";
+    content.body = needsInput ? @"The agent needs your review. Open OpenRecord to continue." : @"The agent finished a turn. Open OpenRecord to read the result.";
+    content.sound = [UNNotificationSound defaultSound];
+    UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request withCompletionHandler:^(NSError *error) {}];
+}

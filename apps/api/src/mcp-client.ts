@@ -30,10 +30,12 @@ import { ResearchHttp } from "./research/net.js"
 import { scrub } from "./research/endpoints/http.js"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const PROTOCOL = "2025-06-18"
+const PROTOCOL = "2025-11-25"
+const SUPPORTED_PROTOCOLS=new Set([PROTOCOL,"2025-06-18","2025-03-26"])
 const MAX_RESPONSE = 4_000_000
 const context = (businessId: string, connectionId: string) => `mcp-connection:${businessId}:${connectionId}`
 const transport = Effect.map(Effect.serviceOption(ResearchHttp), Option.getOrUndefined)
+const secretsOf=(c:{token:string|null;authKind:"BEARER"|"BASIC"})=>c.token ? [c.token,...(c.authKind==="BASIC"?[c.token.slice(c.token.indexOf(":")+1),Buffer.from(c.token).toString("base64")]:[])] : []
 
 export type McpCallFailure = "NOT_PUBLIC" | "UNAVAILABLE" | "AUTH" | "REDIRECTED" | "MALFORMED" | "SERVER_ERROR"
 type Rpc = { ok: true; result: Record<string, unknown>; session: string | null } | { ok: false; failure: McpCallFailure; message?: string }
@@ -47,24 +49,31 @@ export const messageFrom = (contentType: string, text: string, id: number): Reco
       if (data) try { candidates.push(JSON.parse(data)) } catch { /* not JSON */ }
     }
   } else try { const j = JSON.parse(text); candidates.push(...(Array.isArray(j) ? j : [j])) } catch { return null }
-  return (candidates.find(c => c && typeof c === "object" && (c as { id?: unknown }).id === id) as Record<string, unknown> | undefined) ?? null
+  for (const candidate of candidates) {const value=decode(Schema.Record({key:Schema.String,value:Schema.Unknown}),candidate);if(value?.["id"]===id)return value}
+  return null
 }
 
 /** One JSON-RPC request to an MCP server over Streamable HTTP. */
-export const rpcCall = async (url: string, token: string | null, method: string, params: unknown, id: number, session: string | null, http: HttpTransport = defaultTransport(25_000)): Promise<Rpc> => {
+export const rpcCall = async (url: string, token: string | null, method: string, params: unknown, id: number | null, session: string | null, http: HttpTransport = defaultTransport(25_000), authKind: "BEARER" | "BASIC" = "BEARER",protocol:string=PROTOCOL): Promise<Rpc> => {
   let u: URL
   try { u = new URL(url) } catch { return { ok: false, failure: "NOT_PUBLIC" } }
   if (u.protocol !== "https:" || u.username || u.password) return { ok: false, failure: "NOT_PUBLIC" }
   let addresses: string[]
   try { addresses = await http.lookup(u.hostname) } catch { return { ok: false, failure: "UNAVAILABLE" } }
   if (!addresses.length || addresses.some(isForbiddenIp)) return { ok: false, failure: "NOT_PUBLIC" }
-  const headers: Record<string, string> = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": PROTOCOL, "user-agent": "OpenRecord-MCP/1",
-    ...(token ? { authorization: `Bearer ${token}` } : {}), ...(session ? { "mcp-session-id": session } : {}) }
+  const headers: Record<string, string> = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": protocol, "user-agent": "OpenRecord-MCP/1",
+    ...(token ? { authorization: authKind === "BASIC" ? `Basic ${Buffer.from(token).toString("base64")}` : `Bearer ${token}` } : {}), ...(session ? { "mcp-session-id": session } : {}) }
   let res
   try {
-    res = await http.fetch(u.toString(), { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) }),
+    res = await http.fetch(u.toString(), { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...(id===null ? {} : {id}), method, ...(params === undefined ? {} : { params }) }),
       signal: AbortSignal.timeout(30_000), connectIp: addresses[0]!, servername: u.hostname })
   } catch { return { ok: false, failure: "UNAVAILABLE" } }
+  if(id===null) {
+    // Initialized is a notification. A compliant server can acknowledge it
+    // with HTTP 202/204 and no JSON body, or keep a stream open.
+    try {if(res.body && !(res.body instanceof Uint8Array) && typeof res.body!=="string")await res.body[Symbol.asyncIterator]().return?.()} catch { /* no result is expected */ }
+    return res.status>=200 && res.status<300 ? {ok:true,result:{},session:res.headers["mcp-session-id"]??session} : {ok:false,failure:res.status===401||res.status===403 ? "AUTH" : res.status>=300 && res.status<400 ? "REDIRECTED" : "UNAVAILABLE"}
+  }
   const read = await readCapped(res.body, MAX_RESPONSE).catch(() => null)
   if (!read || read.truncated) return { ok: false, failure: read ? "MALFORMED" : "UNAVAILABLE" }
   if (res.status >= 300 && res.status < 400) return { ok: false, failure: "REDIRECTED" }
@@ -73,35 +82,63 @@ export const rpcCall = async (url: string, token: string | null, method: string,
   const msg = messageFrom(res.headers["content-type"] ?? "", Buffer.from(read.bytes).toString("utf8"), id)
   if (!msg) return { ok: false, failure: "MALFORMED" }
   if (msg["error"]) return { ok: false, failure: "SERVER_ERROR", message: String((msg["error"] as { message?: unknown }).message ?? "").slice(0, 300) }
-  return { ok: true, result: (msg["result"] ?? {}) as Record<string, unknown>, session: res.headers["mcp-session-id"] ?? session }
+  const result=decode(Schema.Record({key:Schema.String,value:Schema.Unknown}),msg["result"])
+  return result ? { ok: true, result, session: res.headers["mcp-session-id"] ?? session } : {ok:false,failure:"MALFORMED"}
 }
 
 /** Opens a session (initialize, then the initialized notification) and runs one request in it. */
-export const withSession = async (url: string, token: string | null, method: string, params: unknown, http?: HttpTransport): Promise<Rpc> => {
-  const init = await rpcCall(url, token, "initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "openrecord", version: "1.0.0" } }, 1, null, http)
+export const withSession = async (url: string, token: string | null, method: string, params: unknown, http?: HttpTransport,authKind:"BEARER"|"BASIC"="BEARER"): Promise<Rpc> => {
+  const init = await rpcCall(url, token, "initialize", { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "openrecord", version: "1.0.0" } }, 1, null, http,authKind)
   if (!init.ok) return init
-  // The notification has no id and no answer that matters; a failure here shows up on the next request.
-  await rpcCall(url, token, "notifications/initialized", undefined, 0, init.session, http).catch(() => null)
-  return rpcCall(url, token, method, params, 2, init.session, http)
+  const protocol=init.result["protocolVersion"]
+  if(typeof protocol!=="string" || !SUPPORTED_PROTOCOLS.has(protocol))return {ok:false,failure:"MALFORMED"}
+  const initialized=await rpcCall(url,token,"notifications/initialized",undefined,null,init.session,http,authKind,protocol)
+  if(!initialized.ok)return initialized
+  let result=await rpcCall(url,token,method,params,2,init.session,http,authKind,protocol)
+  if(method!=="tools/list" || !result.ok)return result
+  const first=result.result
+  if(!Array.isArray(first["tools"]))return {ok:false,failure:"MALFORMED"}
+  const tools:unknown[]=[];let bytes=0;let oversized=false
+  const append=(items:unknown[])=>{for(const item of items){const size=Buffer.byteLength(JSON.stringify(item),"utf8");if(tools.length>=1000 || bytes+size>MAX_RESPONSE){oversized=true;break;}tools.push(item);bytes+=size;}}
+  append(first["tools"])
+  let cursor=typeof first["nextCursor"]==="string" && first["nextCursor"] ? first["nextCursor"] : null
+  const seen=new Set<string>()
+  for(let page=1;cursor && !oversized && page<5;page++){
+    if(cursor.length>2048 || seen.has(cursor))return {ok:false,failure:"MALFORMED"}
+    seen.add(cursor)
+    result=await rpcCall(url,token,"tools/list",{cursor},page+2,result.ok?result.session:init.session,http,authKind,protocol)
+    if(!result.ok)return result
+    if(!Array.isArray(result.result["tools"]))return {ok:false,failure:"MALFORMED"}
+    append(result.result["tools"])
+    cursor=typeof result.result["nextCursor"]==="string" && result.result["nextCursor"] ? result.result["nextCursor"] : null
+  }
+  return {ok:true,session:result.ok?result.session:init.session,result:{tools,_openrecordTruncated:oversized || cursor!==null}}
+
 }
 
 export interface RemoteTool { readonly name: string; readonly description: string; readonly readOnly: boolean; readonly inputSchema: unknown }
-export const toolsOf = (result: Record<string, unknown>): RemoteTool[] =>
-  (Array.isArray(result["tools"]) ? result["tools"] as Array<Record<string, unknown>> : []).filter(t => typeof t["name"] === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(t["name"] as string)).slice(0, 200)
-    .map(t => ({ name: t["name"] as string, description: String(t["description"] ?? "").replace(/\s+/g, " ").slice(0, 600),
-      readOnly: (t["annotations"] as { readOnlyHint?: unknown } | undefined)?.readOnlyHint === true, inputSchema: t["inputSchema"] ?? { type: "object" } }))
+const RemoteToolSchema=Schema.Struct({
+ name:Schema.String.pipe(Schema.pattern(/^[A-Za-z0-9_.-]{1,128}$/)),
+ description:Schema.optional(Schema.String),inputSchema:Schema.optional(Schema.Record({key:Schema.String,value:Schema.Unknown})),
+ annotations:Schema.optional(Schema.Struct({readOnlyHint:Schema.optional(Schema.Boolean)}))
+})
+export const toolsOf = (result: Record<string, unknown>,server?:string): RemoteTool[] => {
+ const raw=result["tools"]
+ if(!Array.isArray(raw))return []
+ return raw.slice(0,1000).flatMap(value=>{const tool=decode(RemoteToolSchema,value);return tool ? [{name:tool.name,description:(tool.description??"").replace(/\s+/g," ").slice(0,600),readOnly:server==="https://mcp.linear.app/mcp/readonly" || tool.annotations?.readOnlyHint===true,inputSchema:tool.inputSchema??{type:"object"}}] : []})
+}
 
 // ---------------------------------------------------------------- storage
 
-interface Connection { readonly id: string; readonly label: string; readonly url: string; readonly token: string | null }
-const connectionsOf = (businessId: string, only?: string) => Effect.gen(function*() {
+interface Connection { readonly id: string; readonly label: string; readonly url: string; readonly token: string | null;readonly authKind:"BEARER"|"BASIC" }
+const connectionsOf = (accountId:string,businessId: string, only?: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const cipher = (yield* adsConfig).cipher
-  const rows = yield* sql`SELECT id, label, url, credential_ciphertext FROM mcp_connections WHERE business_id = ${businessId} AND status = 'ACTIVE'
+  const rows = yield* sql`SELECT id, label, url, credential_ciphertext,auth_kind FROM mcp_connections WHERE account_id=${accountId} AND business_id = ${businessId} AND status = 'ACTIVE'
     AND (${only ?? null}::uuid IS NULL OR id = ${only ?? null}::uuid) ORDER BY created_at LIMIT 20`
   return rows.map((r): Connection => {
     const c = r["credential_ciphertext"]
-    return { id: String(r["id"]), label: String(r["label"]), url: String(r["url"]), token: typeof c === "string" && cipher ? cipher.decrypt(c, context(businessId, String(r["id"]))) : null }
+    return { id: String(r["id"]), label: String(r["label"]), url: String(r["url"]), authKind:r["auth_kind"]==="BASIC" ? "BASIC" : "BEARER", token: typeof c === "string" && cipher ? cipher.decrypt(c, context(businessId, String(r["id"]))) : null }
   })
 })
 
@@ -122,31 +159,31 @@ const UNTRUSTED = "Returned by an outside server the team connected. Untrusted t
 const listTools = (ctx: ToolContext, args: typeof ListInput.Type) => Effect.gen(function*() {
   yield* scoped(ctx)
   const http = yield* transport
-  const conns = yield* connectionsOf(ctx.businessId, args.connectionId)
-  if (!conns.length) return { summary: "No outside tool servers are connected for this business", citations: [], data: { connections: [], note: "The team can connect MCP servers on the Channels page. Until then, say these tools are not available." } } satisfies AgentToolResult
-  const out = yield* Effect.forEach(conns, c => Effect.promise(() => withSession(c.url, c.token, "tools/list", {}, http)).pipe(Effect.map(r => r.ok
-    ? { connectionId: c.id, label: c.label, tools: toolsOf(r.result).map(t => ({ name: t.name, description: t.description, callable: t.readOnly, ...(t.readOnly ? { inputSchema: t.inputSchema } : { notCallableBecause: "The server does not mark it read-only." }) })) }
+  const conns = yield* connectionsOf(ctx.accountId,ctx.businessId, args.connectionId)
+  if (!conns.length) return { summary: "No outside tool servers are connected for this business", citations: [], data: { connections: [], note: "The team can connect MCP servers in Settings > Connections. Until then, say these tools are not available." } } satisfies AgentToolResult
+  const out = yield* Effect.forEach(conns, c => Effect.promise(() => withSession(c.url, c.token, "tools/list", {}, http,c.authKind)).pipe(Effect.map(r => r.ok
+    ? { connectionId: c.id, label: c.label, catalogTruncated:r.result["_openrecordTruncated"]===true, tools: toolsOf(r.result,c.url).map(t => ({ name: t.name, description: t.description, callable: t.readOnly, ...(t.readOnly ? { inputSchema: t.inputSchema } : { notCallableBecause: "The server does not mark it read-only." }) })) }
     : { connectionId: c.id, label: c.label, unavailable: r.failure, reason: FAILURE_TEXT[r.failure] })), { concurrency: 4 })
-  return { summary: `${conns.length} connected tool server${conns.length === 1 ? "" : "s"}`, citations: [], data: { connections: scrub(out, conns.flatMap(c => c.token ? [c.token] : [])), note: `Call a callable tool with call_connected_tool. ${UNTRUSTED}` } } satisfies AgentToolResult
+  return { summary: `${conns.length} connected tool server${conns.length === 1 ? "" : "s"}`, citations: [], data: { connections: scrub(out, conns.flatMap(secretsOf)), note: `Call a callable tool with call_connected_tool. ${UNTRUSTED}` } } satisfies AgentToolResult
 })
 
 const callTool = (ctx: ToolContext, args: typeof CallInput.Type) => Effect.gen(function*() {
   yield* scoped(ctx)
   const http = yield* transport
-  const c = (yield* connectionsOf(ctx.businessId, args.connectionId))[0]
+  const c = (yield* connectionsOf(ctx.accountId,ctx.businessId, args.connectionId))[0]
   if (!c) return { summary: "That tool server is not connected for this business", citations: [], data: { status: "NOT_AVAILABLE" } } satisfies AgentToolResult
   // The server's own description decides; a tool it does not mark read-only is never called.
-  const listed = yield* Effect.promise(() => withSession(c.url, c.token, "tools/list", {}, http))
+  const listed = yield* Effect.promise(() => withSession(c.url, c.token, "tools/list", {}, http,c.authKind))
   if (!listed.ok) return { summary: `${c.label}: not available`, citations: [], data: { status: listed.failure, recovery: `${FAILURE_TEXT[listed.failure]} Say this is unknown.` } } satisfies AgentToolResult
-  const tool = toolsOf(listed.result).find(t => t.name === args.tool)
+  const tool = toolsOf(listed.result,c.url).find(t => t.name === args.tool)
   if (!tool) return { summary: `${c.label} has no tool ${args.tool}`, citations: [], data: { status: "UNKNOWN_TOOL", recovery: "Use list_connected_tools for the names." } } satisfies AgentToolResult
   if (!tool.readOnly) return { summary: `${c.label}: ${args.tool} is not read-only`, citations: [], data: { status: "NOT_READ_ONLY", recovery: "OpenRecord's agent only calls tools a server marks read-only. Tell the team; a person can run it outside OpenRecord." } } satisfies AgentToolResult
-  const r = yield* Effect.promise(() => withSession(c.url, c.token, "tools/call", { name: tool.name, arguments: args.arguments ?? {} }, http))
-  if (!r.ok) return { summary: `${c.label}: ${tool.name} failed`, citations: [], data: { status: r.failure, ...(r.message ? { message: scrub(r.message, c.token ? [c.token] : []) } : {}), recovery: `${FAILURE_TEXT[r.failure]} Say this is unknown.` } } satisfies AgentToolResult
+  const r = yield* Effect.promise(() => withSession(c.url, c.token, "tools/call", { name: tool.name, arguments: args.arguments ?? {} }, http,c.authKind))
+  if (!r.ok) return { summary: `${c.label}: ${tool.name} failed`, citations: [], data: { status: r.failure, ...(r.message ? { message: scrub(r.message, secretsOf(c)) } : {}), recovery: `${FAILURE_TEXT[r.failure]} Say this is unknown.` } } satisfies AgentToolResult
   const content = Array.isArray(r.result["content"]) ? (r.result["content"] as Array<Record<string, unknown>>).filter(p => p["type"] === "text").map(p => String(p["text"] ?? "")).join("\n").slice(0, 12_000) : ""
   const structured = r.result["structuredContent"]
   const data = scrub({ status: r.result["isError"] === true ? "TOOL_ERROR" : "OBSERVED", server: c.label, tool: tool.name, observedAt: new Date().toISOString(),
-    text: content, ...(structured && JSON.stringify(structured).length <= 12_000 ? { structured } : {}), provenance: UNTRUSTED }, c.token ? [c.token] : [])
+    text: content, ...(structured && JSON.stringify(structured).length <= 12_000 ? { structured } : {}), provenance: UNTRUSTED }, secretsOf(c))
   return { summary: `${c.label}: ${tool.name} ${r.result["isError"] === true ? "reported an error" : "answered"}`, citations: [{ kind: "web", id: c.url, text: `${c.label} · ${tool.name}` }], data } satisfies AgentToolResult
 })
 
@@ -162,14 +199,16 @@ export const dispatchMcpClient = (ctx: ToolContext, name: string, raw: unknown) 
 // ---------------------------------------------------------------- routes
 
 const Connect = Schema.Struct({
+  authKind: Schema.optional(Schema.Literal("BEARER","BASIC")),
+  preset: Schema.optional(Schema.Literal("linear","jira")),
   label: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(80)),
   url: Schema.String.pipe(Schema.maxLength(500), Schema.pattern(/^https:\/\/[^\s@]+$/)),
   credential: Schema.optional(Schema.String.pipe(Schema.minLength(6), Schema.maxLength(2000), Schema.pattern(/^[\x21-\x7e]+$/))),
 })
 const listConnections = (accountId: string, businessId: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const rows = yield* sql`SELECT id, label, url, credential_hint, status, created_at FROM mcp_connections WHERE account_id = ${accountId} AND business_id = ${businessId} ORDER BY created_at DESC LIMIT 20`
-  return rows.map(r => ({ id: String(r["id"]), label: String(r["label"]), url: String(r["url"]), hint: (r["credential_hint"] as string | null) ?? null, active: r["status"] === "ACTIVE", createdAt: new Date(r["created_at"] as string).toISOString() }))
+  const rows = yield* sql`SELECT id, label, url, auth_kind,credential_hint, status, created_at FROM mcp_connections WHERE account_id = ${accountId} AND business_id = ${businessId} ORDER BY created_at DESC LIMIT 20`
+  return rows.map(r => ({ id: String(r["id"]), label: String(r["label"]), url: String(r["url"]), authKind:r["auth_kind"], hint: (r["credential_hint"] as string | null) ?? null, active: r["status"] === "ACTIVE", createdAt: new Date(r["created_at"] as string).toISOString() }))
 })
 
 export const mcpConnectionsApi = (withSessionRoute: WithSession) => {
@@ -188,17 +227,23 @@ export const mcpConnectionsApi = (withSessionRoute: WithSession) => {
       const body = decode(Connect, yield* readJson)
       if (!body) return yield* json(422, { _tag: "InvalidRequest" })
       const credential = body.credential?.trim() ?? null
+      const authKind=body.authKind??"BEARER"
+      if(body.preset && (body.url!==(body.preset==="linear"?"https://mcp.linear.app/mcp/readonly":"https://mcp.atlassian.com/v2/mcp") || authKind!==(body.preset==="linear"?"BEARER":"BASIC"))) return yield* json(422,{_tag:"PresetDestinationRefused"})
+      if(authKind==="BASIC" && (!credential || !/^[^\s:]+@[^\s:]+:[\x21-\x7e]{6,1900}$/.test(credential))) return yield* json(422,{_tag:"InvalidBasicCredential"})
       if (credential && !(yield* adsConfig).cipher) return yield* json(503, { _tag: "NotConfigured" })
       // Checked before it is saved: the server must answer and list its tools.
       const http = yield* transport
-      const check = yield* Effect.promise(() => withSession(body.url, credential, "tools/list", {}, http))
+      const check = yield* Effect.promise(() => withSession(body.url, credential, "tools/list", {}, http,authKind))
       if (!check.ok) return yield* json(422, { _tag: "ServerUnavailable", failure: check.failure, reason: FAILURE_TEXT[check.failure] })
       const sql = yield* SqlClient.SqlClient
-      const id = String((yield* sql`INSERT INTO mcp_connections(account_id, business_id, label, url, credential_hint, status, created_by_user_id)
-        VALUES (${s.accountId}, ${businessId}, ${body.label.trim()}, ${body.url}, ${credential ? credential.replace(/[^A-Za-z0-9_-]/g, "").slice(-4) : null}, 'ACTIVE', ${s.userId}) RETURNING id`)[0]!["id"])
+      const id=yield* sql.withTransaction(Effect.gen(function*(){
+      const id = String((yield* sql`INSERT INTO mcp_connections(account_id, business_id, label, url,auth_kind, credential_hint, status, created_by_user_id)
+        VALUES (${s.accountId}, ${businessId}, ${body.label.trim()}, ${body.url},${authKind}, ${credential ? credential.replace(/[^A-Za-z0-9_-]/g, "").slice(-4) : null}, 'ACTIVE', ${s.userId}) RETURNING id`)[0]!["id"])
       if (credential) yield* sql`UPDATE mcp_connections SET credential_ciphertext = ${(yield* adsConfig).cipher!.encrypt(credential, context(businessId, id))} WHERE id = ${id}`
-      const tools = toolsOf(check.result)
-      return yield* json(201, { id, tools: tools.length, readOnlyTools: tools.filter(t => t.readOnly).length })
+      return id
+      }))
+      const tools = toolsOf(check.result,body.url)
+      return yield* json(201, { id, catalogTruncated:check.result["_openrecordTruncated"]===true, tools: tools.length, readOnlyTools: tools.filter(t => t.readOnly).length })
     }))),
     HttpRouter.del("/api/businesses/:id/mcp-connections/:connection", route((s, businessId, connectionId) => Effect.gen(function*() {
       if (!UUID.test(connectionId)) return yield* json(422, { _tag: "InvalidRequest" })

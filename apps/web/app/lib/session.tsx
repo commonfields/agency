@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { Navigate } from "react-router"
+import { Navigate,useLocation } from "react-router"
 import { ApiError, Auth } from "./api"
 import { Spinner } from "@/components/spinner"
 
@@ -27,6 +27,7 @@ export function useSession(): { loading: boolean; accountId: string | null; erro
 
 export function RequireAuth({ children }: { children: ReactNode }) {
   const s = useSession()
+  const location=useLocation()
   if (s.loading) {
     return (
       <div className="flex min-h-svh items-center justify-center text-muted-foreground">
@@ -41,6 +42,6 @@ export function RequireAuth({ children }: { children: ReactNode }) {
       </div>
     )
   }
-  if (!s.accountId) return <Navigate to="/signin" replace />
+  if (!s.accountId) return <Navigate to={`/signin?next=${encodeURIComponent(location.pathname+location.search)}`} replace />
   return <>{children}</>
 }
