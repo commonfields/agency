@@ -254,11 +254,11 @@ export const recordHarnessProgress = (bridge: BridgeIdentity, id: string, progre
 export const harnessJobMedia = (bridge: BridgeIdentity, id: string, lease: string, upload: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
-    const job = (yield* sql`SELECT account_id, business_id FROM agent_harness_jobs
+    const job = (yield* sql`SELECT account_id, business_id, user_id FROM agent_harness_jobs
       WHERE id = ${id} AND bridge_id = ${bridge.id} AND lease = ${lease} AND status = 'RUNNING' AND deadline > now()
         AND jsonb_path_exists(input, '$.contents[*].parts[*].media.upload ? (@ == $u)', jsonb_build_object('u', ${upload}::text))`)[0]
     if (!job || job["business_id"] === null) return yield* fail("CANCELLED")
-    const bytes = yield* mediaBytes({ accountId: String(job["account_id"]), businessId: String(job["business_id"]) }, [upload])
+    const bytes = yield* mediaBytes({ accountId: String(job["account_id"]), businessId: String(job["business_id"]),userId:String(job["user_id"]) }, [upload])
     const data = bytes.get(upload)
     if (!data) return yield* fail("CANCELLED")
     return data

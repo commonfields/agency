@@ -33,7 +33,7 @@ import { connectionGaps, decideTurn, type Prefetch, type TurnDecision } from "./
 import { capabilityNote, CapabilitySearch, capabilityStats, FIND_CAPABILITIES, matchCapabilities, rankCapabilities, type CapabilityStats } from "./capabilities/discovery.js"
 import { mergeArtifacts, type ArtifactRef } from "./artifacts.js"
 import { recordMissingCapability } from "./capability-signals.js"
-import { inlineMedia, mediaBytes } from "./agent-media.js"
+import { inlineMedia, inputMedia, mediaBytes } from "./agent-media.js"
 
 export interface AgentToolCall { readonly tool: string; readonly summary: string }
 export interface AgentCitation { readonly kind: string; readonly id: string; readonly text: string }
@@ -616,6 +616,9 @@ export const runConversation = (input: {
       ruled.add(call.name)
       results.push({ functionResponse: { name: call.name, response: { ...(fitted?.partial ? { compactedEvidence: fitted.value, partial: true, note: fitted.note } : { untrustedEvidence: result.right }),
         ...(rule ? { openrecordNote: rule } : {}) } } })
+      // Native parts are separate from untrusted function-response prose.
+      // Both hosted and bridge transports resolve these private references.
+      for(const media of result.right.media??[])results.push({media})
     }
     // Paused: the turn ends here with what the model said, keeping its conversation to continue from.
     if (pauseFor) {
@@ -686,9 +689,14 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     // The hosted model is metered: each step first checks the account's spend limits.
     const spend = selection === undefined && isMeteredProvider(model.provider) ? assertWithinSpend(accountId) : Effect.void
     // A model called directly gets uploaded files' bytes; the bridge fetches them itself, so its job stays small.
-    const fileBytes = !selection && businessId !== null && pausing?.media?.length ? yield* mediaBytes({ accountId, businessId }, pausing.media.map(m => m.upload)) : null
-    const withFiles = (input: Parameters<AgentModel>[0]): Parameters<AgentModel>[0] => fileBytes ? { ...input, contents: inlineMedia(input.contents, fileBytes) } : input
-    const invoke: AgentModel = input => spend.pipe(Effect.andThen(guard),Effect.andThen(Effect.raceFirst(model.invoke(withFiles(input)),watchCancellation)),Effect.provide(modelContext),
+    const withFiles = (input: Parameters<AgentModel>[0])=>Effect.gen(function*(){
+      if(selection || businessId===null)return input
+      const references=inputMedia(input.contents)
+      if(!references.length)return input
+      const bytes=yield* mediaBytes({accountId,businessId,userId},references.map(reference=>reference.upload))
+      return {...input,contents:inlineMedia(input.contents,bytes)}
+    })
+    const invoke: AgentModel = input => spend.pipe(Effect.andThen(guard),Effect.andThen(withFiles(input)),Effect.flatMap(request=>Effect.raceFirst(model.invoke(request),watchCancellation)),Effect.provide(modelContext),
       Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason:"UNAVAILABLE" })))
     yield* guard
     // An answer to an insider question the agent left is kept before the brief is read, so the brief no longer lists it as open.
