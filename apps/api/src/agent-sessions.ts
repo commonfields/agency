@@ -27,6 +27,7 @@ import {
   NoInput, READ_ONLY_SESSION_TOOLS, ROLE_BRIEF, ReadSessionInput, ReadSessionMessageInput, SearchSessionsInput, OrganizeSessionInput, SESSION_ROLES, SESSION_TOOL_DECLARATIONS, TaskInput, type SessionRole,
 } from "./agent-session-tools.js"
 import { searchSessions, readSessionHistory, readSessionMessage, organizeSession } from "./agent-session-history.js"
+import { ListScheduledTasksInput, StopScheduledTaskInput, listScheduledTasks, stopScheduledTask } from "./agent-schedule-tools.js"
 
 type BusinessScope = { readonly accountId: string; readonly userId: string; readonly businessId: string }
 type Ctx = Effect.Effect.Context<ReturnType<typeof handleAgentMessage>>
@@ -365,7 +366,7 @@ export const createSessions = (base: BaseResponder = handleAgentMessage) => {
   /** The session tools for one turn, bound to its session, run and limits. */
   const sessionExtension = (scope: BusinessScope, turn: TurnContext, assertActive: Effect.Effect<void, AgentModelError, SqlClient.SqlClient>, context: import("effect").Context.Context<Ctx>): TurnExtension => {
     const readOnly = turn.depth >= MAX_SESSION_DEPTH || turn.origin?.kind === "wake"
-    const tools = SESSION_TOOL_DECLARATIONS.filter(t => (!readOnly || READ_ONLY_SESSION_TOOLS.has(t.name)) && (t.name!=="organize_session" || turn.depth===0))
+    const tools = SESSION_TOOL_DECLARATIONS.filter(t => (!readOnly || READ_ONLY_SESSION_TOOLS.has(t.name)) && (!["organize_session","stop_scheduled_task"].includes(t.name) || turn.depth===0))
     const system = [turn.depth > 0 ? SYSTEM_HELPER : "", readOnly ? "" : SYSTEM_BASE, SYSTEM_HISTORY, SPECIALIST_COORDINATION, INVESTIGATION_MEMORY, turn.origin?.kind === "wake" ? SYSTEM_WAKE : ""].filter(Boolean).join("\n")
     const run = (name: string, args: unknown): Effect.Effect<AgentToolResult, unknown, Ctx> => Effect.gen(function*() {
       switch (name) {
@@ -408,6 +409,8 @@ export const createSessions = (base: BaseResponder = handleAgentMessage) => {
         case "read_session": return yield* readSessionHistory(scope, turn.conversationId, yield* decode(ReadSessionInput, args))
         case "read_session_message": return yield* readSessionMessage(scope, turn.conversationId, yield* decode(ReadSessionMessageInput,args))
         case "organize_session": return turn.depth===0&&!readOnly ? yield* organizeSession(scope,turn.conversationId,yield* decode(OrganizeSessionInput,args)) : refused("Conversation request refused: NOT_ALLOWED","NOT_ALLOWED","Helpers and result continuations cannot organize chats.")
+        case "list_scheduled_tasks": return yield* listScheduledTasks(scope,turn.conversationId,yield* decode(ListScheduledTasksInput,args))
+        case "stop_scheduled_task": return turn.depth===0&&!readOnly ? yield* stopScheduledTask(scope,turn.conversationId,yield* decode(StopScheduledTaskInput,args)) : refused("Recurring task request refused: NOT_ALLOWED","NOT_ALLOWED","Helpers and result continuations cannot change recurring tasks.")
         case "list_models": { yield* decode(NoInput, args); return yield* listModels(scope, turn) }
       }
       return yield* Effect.fail(new AgentModelError({ reason: "MALFORMED" }))

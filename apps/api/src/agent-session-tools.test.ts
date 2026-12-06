@@ -23,6 +23,9 @@ describe("session tool authority and wire contracts", () => {
     }
     expect(runsTogether("organize_session")).toBe(false)
     expect(READ_ONLY_SESSION_TOOLS.has("organize_session")).toBe(false)
+    expect(runsTogether("stop_scheduled_task")).toBe(false)
+    expect(READ_ONLY_SESSION_TOOLS.has("stop_scheduled_task")).toBe(false)
+    expect(READ_ONLY_SESSION_TOOLS.has("list_scheduled_tasks")).toBe(true)
   })
   it("requires a rename title and binds a history cursor to a revision", () => {
     const id = "00000000-0000-4000-8000-000000000001"

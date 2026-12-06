@@ -53,6 +53,22 @@ Every database query enforces ownership, current account membership and an
 active business. The organization receipt identifies the affected session and
 the resulting state; it grants no additional permission.
 
+## Recurring tasks
+
+`list_scheduled_tasks` reads the same user-owned schedules shown in native
+Settings > Tasks. Results include paused tasks, the remaining approved run
+allowance, next dispatch time, and latest run status. Creation-time cursors
+page through at most 20 tasks per call. Prompt excerpts are bounded untrusted
+context, never new instructions.
+
+`stop_scheduled_task` pauses or removes future dispatch from a top-level
+assisted chat. It uses the dispatcher's membership, account, and task lock order
+and checks stored chat authority. Repeated requests set the same final state;
+removal retains run history. Already queued or running work continues. The tool
+cannot create, resume, increase run allowances, change prompts, or widen
+permissions. The person reviews those changes in Settings > Tasks. Helpers,
+read-only chats, setup drafts and result continuations cannot stop tasks.
+
 ## Verification
 
 Disposable PostgreSQL tests cover cross-account, cross-business and same-account
@@ -62,3 +78,8 @@ continuations; idempotent organization; and queued/helper work. Scripted model
 tests exercise the actual session dispatcher, write/read ordering, and refusal
 of an undeclared organization call in read-only mode. They make no model calls
 to external providers.
+
+Recurring-task tests cover ownership and pagination, stable pause/removal,
+unchanged budgets, stopping future dispatch, preserving queued work, lock
+contention, and stored permission checks. Scripted model tests exercise ordered
+pause/read dispatch and read-only refusal.

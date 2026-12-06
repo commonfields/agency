@@ -64,7 +64,9 @@ suite("chat permissions at the HTTP and model-dispatch boundaries",()=>{
     expect(JSON.stringify(input.tools)).toContain('"name":"search_sessions"')
     expect(JSON.stringify(input.tools)).toContain('"name":"read_session_message"')
     expect(JSON.stringify(input.tools)).not.toContain('"name":"organize_session"')
-    return new Response(JSON.stringify({candidates:[{content:{role:"model",parts:[{functionCall:{name:"organize_session",args:{action:"archive",sessionId:randomUUID()}}}]},finishReason:"STOP"}]}))
+    expect(JSON.stringify(input.tools)).toContain('"name":"list_scheduled_tasks"')
+    expect(JSON.stringify(input.tools)).not.toContain('"name":"stop_scheduled_task"')
+    return new Response(JSON.stringify({candidates:[{content:{role:"model",parts:[{functionCall:{name:"organize_session",args:{action:"archive",sessionId:randomUUID()}}},{functionCall:{name:"stop_scheduled_task",args:{action:"pause",taskId:randomUUID()}}}]},finishReason:"STOP"}]}))
    }
    return new Response(JSON.stringify({candidates:[{content:{role:"model",parts:[{text:"No chat was changed."}]},finishReason:"STOP"}]}))
   })
@@ -74,6 +76,7 @@ suite("chat permissions at the HTTP and model-dispatch boundaries",()=>{
     {tools:SESSION_TOOL_DECLARATIONS,system:"",dispatch:()=>Effect.sync(()=>{dispatches++;return {summary:"Must not run",citations:[],data:{}}})},false,undefined,undefined,
     {pausable:false,conversationId:f.conversationId}).pipe(Effect.provide(repos),Effect.withConfigProvider(config)))
    expect(reply.toolCalls).toContainEqual({tool:"organize_session",summary:"Tool not available for this request"})
+   expect(reply.toolCalls).toContainEqual({tool:"stop_scheduled_task",summary:"Tool not available for this request"})
    expect(dispatches).toBe(0)
   }finally{vi.unstubAllGlobals();await pool.query("DELETE FROM accounts WHERE id=$1",[f.accountId])}
  })

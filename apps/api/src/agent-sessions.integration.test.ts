@@ -199,10 +199,32 @@ suite("sessions that work together (disposable PostgreSQL, scripted model, no li
     const turn = { conversationId: randomUUID(), runId: randomUUID(), origin: undefined, selection: undefined, deadline: Date.now() + 60000 }
     const names = (depth: number, origin?: { kind: "wake" }) => createSessions().sessionExtension(scope, { ...turn, depth, origin }, Effect.void, undefined as never).tools.map(t => t.name)
     expect(names(MAX_SESSION_DEPTH - 1)).toContain("delegate_task")
-    expect(names(MAX_SESSION_DEPTH)).toEqual(["read_task", "list_sessions", "search_sessions", "read_session", "read_session_message", "list_models"])
+    expect(names(MAX_SESSION_DEPTH)).toEqual(["read_task", "list_sessions", "search_sessions", "read_session", "read_session_message", "list_models", "list_scheduled_tasks"])
     expect(names(1)).not.toContain("organize_session")
     expect(names(0)).toContain("organize_session")
+    expect(names(1)).not.toContain("stop_scheduled_task")
+    expect(names(0)).toContain("stop_scheduled_task")
+    expect(names(0, { kind: "wake" })).not.toContain("stop_scheduled_task")
     expect(names(0, { kind: "wake" })).not.toContain("delegate_task")
+  })
+  it("pauses a recurring task before a following model-requested list",async()=>{
+    const {scope}=await fixture(),taskId=randomUUID()
+    await pool.query(`INSERT INTO agent_schedules(id,account_id,user_id,business_id,title,prompt,schedule,remaining_runs,approved_runs,next_run_at)
+      VALUES($1,$2,$3,$4,'Watch','TEST','{"kind":"interval","minutes":60}',2,2,now()+interval '1 hour')`,[taskId,scope.accountId,scope.userId,scope.businessId])
+    const Result=Schema.Struct({functionResponse:Schema.Struct({name:Schema.String,response:Schema.Struct({untrustedEvidence:Schema.Struct({data:Schema.Unknown})})})})
+    const sessions=createSessions(base(input=>{
+      if(!answered(input))return Effect.succeed(calls(["stop_scheduled_task",{taskId,action:"pause"}],["list_scheduled_tasks",{}]))
+      const results=input.contents.flatMap(c=>c.parts).flatMap(part=>{
+        const parsed=Schema.decodeUnknownEither(Result)(part)
+        return parsed._tag==="Right"?[parsed.right.functionResponse]:[]
+      })
+      expect(results.find(r=>r.name==="stop_scheduled_task")?.response.untrustedEvidence.data).toMatchObject({taskId,status:"PAUSED",saved:true})
+      expect(results.find(r=>r.name==="list_scheduled_tasks")?.response.untrustedEvidence.data).toMatchObject({tasks:[{taskId,enabled:false,nextRunAt:null}]})
+      return Effect.succeed(text("Future runs paused. Existing work continues."))
+    }))
+    const reply=await run(sessions.sendTurn(scope,{message:"Pause that recurring task and show its status.",requestId:randomUUID(),revision:0}))
+    expect(reply._tag).toBe("Right")
+    expect((await pool.query("SELECT enabled,remaining_runs FROM agent_schedules WHERE id=$1",[taskId])).rows[0]).toEqual({enabled:false,remaining_runs:2})
   })
   it("finds and reads an earlier chat through the model loop, after an ordered organization write",async()=>{
     const {scope}=await fixture()
