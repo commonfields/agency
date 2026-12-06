@@ -40,7 +40,7 @@ fn editor(s:&App,t:&Theme)->El {
     let p=s.channel_setup.as_ref().expect("workflow settings");
     let k=super::kit(t);
     let mut body=col().w_full().gap(12.0)
-        .child(label("Build a sequence of agent tasks and human reviews. Each agent step gets its own chat and the earlier outputs. A review gate permits only the next step; it never approves publication, purchases or other proposed actions.",type_::XS,t.muted_foreground).wrap())
+        .child(label("Agent steps run in separate chats. Review gates let you inspect a result before the next step. Publishing and other proposed actions still need their own approval.",type_::XS,t.muted_foreground).wrap())
         .child(label("Workflow title",type_::XS_MEDIUM,t.foreground))
         .child(TextInput::new(&p.site).label("Workflow title").placeholder("Weekly competitor review").on_edit(|s:&mut App|&mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full())
         .child(label("Steps · separate with a blank line; start a review with Approve:",type_::XS_MEDIUM,t.foreground))
@@ -66,11 +66,14 @@ fn editor(s:&App,t:&Theme)->El {
     }
     body=body.child(label("Run allowance · 1–100; model and provider charges apply",type_::XS_MEDIUM,t.foreground))
         .child(TextInput::new(&p.task_runs).label("Workflow run allowance").on_edit(|s:&mut App|&mut s.channel_setup.as_mut().unwrap().task_runs).build(&k).w_full())
-        .child(button(t,"workflow-permission",if p.task_assisted {"Assisted · can prepare changes for review"}else{"Read only"},Variant::Outline)
-            .on_press(|s:&mut App| {let p=s.channel_setup.as_mut().unwrap();p.task_assisted=!p.task_assisted;}))
-        .child(button(t,"workflow-create","Save workflow and approve its run allowance",Variant::Primary).disabled(p.busy).on_press(|s:&mut App|match definition(s) {
+        .child(label("Permission mode",type_::XS_MEDIUM,t.foreground))
+        .child(row().gap(8.0)
+            .child(button(t,"workflow-permission-read","Read only",if !p.task_assisted {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|s.channel_setup.as_mut().unwrap().task_assisted=false))
+            .child(button(t,"workflow-permission-assisted","Assisted",if p.task_assisted {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|s.channel_setup.as_mut().unwrap().task_assisted=true)))
+        .child(label("Saving approves this run allowance. Assisted steps can prepare changes, which still need your review.",type_::XS,t.muted_foreground).wrap())
+        .child(row().child(button(t,"workflow-create","Save workflow",Variant::Primary).disabled(p.busy).on_press(|s:&mut App|match definition(s) {
             Ok(body)=>s.channel_action(Action::CreateWorkflow(body)),Err(message)=>s.notice=Some(message.into()),
-        }));
+        })));
     body
 }
 
@@ -108,7 +111,7 @@ pub fn view(s:&App,t:&Theme,detail:&Detail)->El {
     let k=super::kit(t);
     let mut body=col().w_full().gap(12.0);
     if p.workflow_form || detail.choices.is_empty() { body=body.child(editor(s,t)); }
-    else { body=body.child(button(t,"workflow-new","New workflow",Variant::Primary).on_press(|s:&mut App|s.channel_setup.as_mut().unwrap().workflow_form=true)); }
+    else { body=body.child(row().child(button(t,"workflow-new","New workflow",Variant::Primary).on_press(|s:&mut App|s.channel_setup.as_mut().unwrap().workflow_form=true))); }
     if !p.workflow_hook.text.is_empty() {
         body=body.child(label(format!("Credential for /api/workflow-hooks/{}",p.workflow_hook_id.as_deref().unwrap_or("")),type_::XS_MEDIUM,t.foreground).wrap())
             .child(label("Shown only here until this setup closes. Send it as Authorization: Bearer <credential>, with an Idempotency-Key header. Treat incoming body text as untrusted context.",type_::XS,t.muted_foreground).wrap())
@@ -117,6 +120,7 @@ pub fn view(s:&App,t:&Theme,detail:&Detail)->El {
                 .child(button(t,"workflow-copy-hook","Copy credential",Variant::Outline).on_press_tx(|s:&mut App,tx|{if let Some(p)=&s.channel_setup {tx.copy(p.workflow_hook.text.clone());}}))
                 .child(button(t,"workflow-clear-hook","Clear",Variant::Ghost).on_press(|s:&mut App|s.channel_setup.as_mut().unwrap().workflow_hook.replace_text(""))));
     }
+    if detail.choices.is_empty() { return body; }
     body=body.child(label("Saved workflows",type_::SM_MEDIUM,t.foreground));
     for c in &detail.choices {
         let Ok(item)=serde_json::from_str::<Value>(&c.connection) else {continue};
@@ -135,7 +139,9 @@ pub fn view(s:&App,t:&Theme,detail:&Detail)->El {
                 let route=format!("/api/workflow-hooks/{id}");
                 body=body.child(row().gap(8.0).child(label(route.clone(),type_::XS,t.muted_foreground).grow(1.0)).child(button(t,&format!("copy-hook-route-{id}"),"Copy hook path",Variant::Ghost).on_press_tx(move |_s:&mut App,tx|tx.copy(route.clone()))));
             }
-            body=body.child(col().w_full().gap(6.0).child(label(title,type_::SM_MEDIUM,t.foreground)).child(label(format!("{} · {} · {} runs left · {} steps",v["trigger"].as_str().unwrap_or(""),v["mode"].as_str().unwrap_or(""),v["remainingRuns"],v["steps"]),type_::XS,t.muted_foreground)).child(actions));
+            let trigger=match v["trigger"].as_str() {Some("SCHEDULE")=>"Scheduled",Some("WEBHOOK")=>"Incoming webhook",_=>"Manual"};
+            let mode=if v["mode"]=="ASSISTED" {"Assisted"}else{"Read only"};
+            body=body.child(col().w_full().gap(6.0).child(label(title,type_::SM_MEDIUM,t.foreground)).child(label(format!("{} · {} · {} runs left · {} steps",trigger,mode,v["remainingRuns"],v["steps"]),type_::XS,t.muted_foreground)).child(actions));
         }
     }
     body=body.child(label("Recent runs · updates every five seconds",type_::SM_MEDIUM,t.foreground))
@@ -147,9 +153,10 @@ pub fn view(s:&App,t:&Theme,detail:&Detail)->El {
         let status=v["status"].as_str().unwrap_or("Unknown"); let version=v["version"].as_u64().unwrap_or(0);
         let selected=p.workflow_run.as_deref()==Some(id.as_str());let target=id.clone();
         let total=v["stepCount"].as_u64().unwrap_or(0);let position=(v["position"].as_u64().unwrap_or(0)+1).min(total);
-        let mut card=col().w_full().gap(8.0).child(button(t,&format!("workflow-result-{id}"),&format!("{} · {} · step {}/{}",c.title,status,position,total),Variant::Ghost).on_press(move |s:&mut App|{
+        let state=match status {"WAITING"=>"Needs your review","RUNNING"=>"Working","PAUSED"=>"Paused","COMPLETED"=>"Completed","FAILED"=>"Needs attention","CANCELLED"=>"Cancelled","SKIPPED"=>"Skipped",_=>"Unknown"};
+        let mut card=col().w_full().gap(8.0).child(row().child(button(t,&format!("workflow-result-{id}"),&format!("{} · {} · step {}/{}",c.title,state,position,total),Variant::Ghost).on_press(move |s:&mut App|{
             let p=s.channel_setup.as_mut().unwrap();p.workflow_run=if p.workflow_run.as_deref()==Some(&target) {None}else{Some(target.clone())};
-        }));
+        })));
         if selected || status=="WAITING" {
             if let Some(output)=v["lastOutput"].as_str() {card=card.child(label(output,type_::SM,t.foreground).wrap());}
             if let Some(message)=v["step"]["message"].as_str() {card=card.child(label(message,type_::SM_MEDIUM,t.foreground).wrap());}
