@@ -80,4 +80,33 @@ describe.skipIf(!testDb)("GET /api/businesses/:id/ugc", () => {
       { id: single.rows[0].id, sampleSize: 1, examples: [{ position: 1, url, views: 100, viewsPerFollower: 2, hook: "TUTORIAL" }] },
     ] })
   })
+  it("keeps the collected library and watch controls scoped to their business", async () => {
+    const owner = await scope(), other = await scope(), sibling = randomUUID()
+    await db.query("INSERT INTO businesses(id,account_id,name) VALUES($1,$2,'TEST sibling library')", [sibling, owner.account])
+    for (const business of [owner.business, sibling, other.business]) {
+      await db.query(`INSERT INTO creator_posts(business_id,slug,platform,source_url,account,brand,caption,kind,views)
+        VALUES($1,'sample','TikTok','https://www.tiktok.com/@example/video/123','example','Example','How to pack','video',100)`, [business])
+    }
+    const call = (path: string, options: { business?: string; token?: string; body?: unknown } = {}) => web.handler(new Request(
+      `http://localhost/api/businesses/${options.business ?? owner.business}/ugc/${path}`, {
+        method: options.body === undefined ? "GET" : "POST",
+        headers: { cookie: `or_session=${options.token ?? owner.token}`, "Content-Type": "application/json" },
+        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      }))
+    expect(await (await call("catalog")).json()).toMatchObject({ count: 1, posts: [{ slug: "sample", views: 100 }] })
+    expect(await (await call("posts/sample")).json()).toMatchObject({ post: { slug: "sample" }, related: [] })
+    expect((await call("catalog", { token: other.token })).status).toBe(404)
+    expect((await call("watches", { token: other.token, body: { kind: "tiktok_account", target: "example" } })).status).toBe(404)
+    expect((await call("watches", { body: { kind: "tiktok_account", target: "example" } })).status).toBe(200)
+    const watch = (await db.query("SELECT id,enabled,enabled_by FROM creator_watches WHERE business_id=$1", [owner.business])).rows[0]
+    expect(watch).toMatchObject({ enabled: false, enabled_by: null })
+    expect((await call(`watches/${watch.id}/enabled`, { business: sibling, body: { enabled: true } })).status).toBe(404)
+    expect((await call(`watches/${watch.id}/enabled`, { body: { enabled: true } })).status).toBe(200)
+    expect((await db.query("SELECT enabled,enabled_by FROM creator_watches WHERE id=$1", [watch.id])).rows[0])
+      .toEqual({ enabled: true, enabled_by: owner.user })
+    expect((await call(`watches/${watch.id}/enabled`, { body: { enabled: false } })).status).toBe(200)
+    expect((await db.query("SELECT enabled,enabled_by FROM creator_watches WHERE id=$1", [watch.id])).rows[0])
+      .toEqual({ enabled: false, enabled_by: null })
+  })
+
 })
