@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 const root = fileURLToPath(new URL("../",import.meta.url))
-const units = ["search-products","statistics","analysis","export","openapi","fallback","registered-cli","seo-playbook","seo-pages","growth-seasonal","buying-signals"].map(n => `src/research/${n}.test.ts`)
+const units = ["search-products","statistics","analysis","export","openapi","fallback","registered-cli","seo-playbook","seo-pages","growth-seasonal","buying-signals","topic-audience"].map(n => `src/research/${n}.test.ts`)
 const steps = [
   ["pnpm",["--filter","@openrecord/api","typecheck"]],
   ["pnpm",["--filter","@openrecord/fs-containment","typecheck"]],

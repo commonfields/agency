@@ -50,6 +50,7 @@ impl Kind {
             "hunter" => Self::Research("hunter"),
             "harvest" => Self::Research("harvest"),
             "aiark" => Self::Research("aiark"),
+            "tikhub" => Self::Research("tikhub"),
             "resend" => Self::Research("resend"),
             "serper" => Self::Research("serper"),
             "scrapecreators" => Self::Research("scrapecreators"),
