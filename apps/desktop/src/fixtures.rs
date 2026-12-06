@@ -293,7 +293,7 @@ pub fn agent_compose(s: &mut App) {
         crate::chat::QueuedItem { id: "q1".into(), text: "Then draft the FAQ from the approved facts.".into() },
         crate::chat::QueuedItem { id: "q2".into(), text: "And send me the weekly brief.".into() },
     ] }));
-    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), image:None, text: "# Pricing\n\nStarter 49\nTeam 149\n".into() }];
+    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), text: "# Pricing\n\nStarter 49\nTeam 149\n".into(), ..Default::default() }];
     s.composer = rune::TextEdit::new("/camp");
 }
 
@@ -1327,6 +1327,7 @@ pub fn usage(s: &mut App) {
         tokens_out: Some(o),
         usd,
         priced: usd.is_some(),
+        cache_hit: if p == "claude" { Some(0.82) } else if usd.is_some() { Some(0.41) } else { None },
     };
     s.usage = Load::Ready(crate::account::Usage {
         days: 30,
@@ -1336,6 +1337,8 @@ pub fn usage(s: &mut App) {
         tokens: Some(18_400_000.0),
         tokens_in: Some(16_900_000.0),
         tokens_out: Some(1_500_000.0),
+        cached: Some(11_200_000.0),
+        cache_hit: Some(0.66),
         without_counts: 0.0,
         usd: Some(41.37),
         unpriced: 12.0,

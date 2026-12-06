@@ -335,8 +335,20 @@ export type CreateReobservationRequest = typeof CreateReobservationRequest.Type
 /** A text file attached to a message: CSV, Markdown, JSON, plain text or HTML, read in the browser. */
 export const AgentImage = Schema.Struct({ mimeType: Schema.Literal("image/jpeg"), data: Schema.String.pipe(Schema.minLength(4),Schema.maxLength(40000),Schema.pattern(/^[A-Za-z0-9+/]+={0,2}$/)) })
 export type AgentImage = typeof AgentImage.Type
+/** File types a model can read natively: photos and screenshots, and PDFs. */
+export const MEDIA_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"] as const
+export const MediaType = Schema.Literal(...MEDIA_TYPES)
+export type MediaType = typeof MediaType.Type
+/** An uploaded file in a model's input, by reference; the bytes are fetched only when the model is called. */
+export const AgentMediaRef = Schema.Struct({ upload: Schema.UUID, mimeType: MediaType, name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(200)) })
+export type AgentMediaRef = typeof AgentMediaRef.Type
+/** A file's bytes, base64, at most 20 MiB. */
+export const AgentMediaData = Schema.Struct({ mimeType: MediaType, data: Schema.String.pipe(Schema.minLength(4), Schema.maxLength(28_000_000), Schema.pattern(/^[A-Za-z0-9+/]+={0,2}$/)) })
+export type AgentMediaData = typeof AgentMediaData.Type
 export const AgentAttachment = Schema.Struct({
   image: Schema.optional(AgentImage),
+  /** An image or PDF uploaded first (POST /api/businesses/:id/agent/uploads); the server fills in what it reads from it. */
+  upload: Schema.optional(Schema.UUID),
   name: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(200)),
   type: Schema.String.pipe(Schema.maxLength(100)),
   text: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(40000)),
@@ -355,8 +367,8 @@ export const AgentMessageRequest = Schema.Struct({
    * for this turn's own model, "hosted", or one connected model. Absent, the
    * agent picks for each helper. */
   helpers: Schema.optional(Schema.Union(Schema.Literal("chat", "hosted"), HarnessSelection)),
-  /** At most three files, 80,000 characters together. */
-  attachments: Schema.optional(Schema.Array(AgentAttachment).pipe(Schema.maxItems(3),
+  /** At most ten files; inline text and images 80,000 characters together, uploads by reference. */
+  attachments: Schema.optional(Schema.Array(AgentAttachment).pipe(Schema.maxItems(10),
     Schema.filter(files => files.reduce((n, f) => n + f.text.length + (f.image?.data.length ?? 0), 0) <= MAX_ATTACHMENT_CHARS))),
   /** What the client can draw beyond Markdown and charts: "ui" renders ```ui
    * blocks (generated views from the app's component catalog). The agent is told about

@@ -36,7 +36,8 @@
     "@openrecord/site-operator": "workspace:*",
     "effect": "3.22.2",
     "pg": "8.13.1",
-    "tsx": "4.19.2"
+    "tsx": "4.19.2",
+    "unpdf": "1.4.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

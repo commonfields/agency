@@ -169,6 +169,9 @@ const schemaAsText = (value: unknown): unknown => {
   return entries.some(([key]) => key.startsWith("$")) ? JSON.stringify(value) : Object.fromEntries(entries.map(([key, v]) => [key, schemaAsText(v)]))
 }
 export const geminiContents = (contents: ReadonlyArray<ModelContent>): ReadonlyArray<ModelContent> => contents.map(content => ({ ...content, parts: content.parts.map(part => {
+  // Gemini's inline data takes only the type and bytes; the file name is for other formats.
+  const inline = (part as { inlineData?: { mimeType: string; data: string; name?: string } } | null)?.inlineData
+  if (inline) return { inlineData: { mimeType: inline.mimeType, data: inline.data } }
   const response = (part as { functionResponse?: { name: string; response: unknown } } | null)?.functionResponse
   return response ? { ...(part as object), functionResponse: { ...response, response: schemaAsText(response.response) } } : part
 }) }))

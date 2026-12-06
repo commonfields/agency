@@ -33,6 +33,7 @@ import { connectionGaps, decideTurn, type Prefetch, type TurnDecision } from "./
 import { capabilityNote, CapabilitySearch, capabilityStats, FIND_CAPABILITIES, matchCapabilities, rankCapabilities, type CapabilityStats } from "./capabilities/discovery.js"
 import { mergeArtifacts, type ArtifactRef } from "./artifacts.js"
 import { recordMissingCapability } from "./capability-signals.js"
+import { inlineMedia, mediaBytes } from "./agent-media.js"
 
 export interface AgentToolCall { readonly tool: string; readonly summary: string }
 export interface AgentCitation { readonly kind: string; readonly id: string; readonly text: string }
@@ -193,6 +194,8 @@ const prefetchResponse = (prefetch: ReadonlyArray<Prefetch>): ModelResponse => (
 
 export const runConversation = (input: {
   readonly images?: ReadonlyArray<import("@openrecord/contracts").AgentImage> | undefined
+  /** Uploaded images and PDFs, by reference; a model called directly gets their bytes just before each step. */
+  readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined
   readonly message: string; readonly history: AgentHistory; readonly model: AgentModel
   readonly tools?: ReadonlyArray<ToolDeclaration>; readonly system?: string
   readonly resumeContext?: string | undefined
@@ -250,10 +253,10 @@ export const runConversation = (input: {
   }
   const prefetch = input.decision?.prefetch.filter(p => tools.some(t => t.name === p.name)) ?? []
   const withImages=(entries:ModelContent[]):ModelContent[]=>{
-    if(!input.images?.length)return entries
+    if(!input.images?.length && !input.media?.length)return entries
     let target=-1
     for(let i=entries.length-1;i>=0;i--) {const c=entries[i]!;if(c.role==="user" && c.parts.some(p=>typeof p==="object" && p!==null && "text" in p && p.text===input.message)){target=i;break;}}
-    return entries.map((c,index)=>index===target ? {...c,parts:[...c.parts,...input.images!.map(image=>({inlineData:image}))]} : c)
+    return entries.map((c,index)=>index===target ? {...c,parts:[...c.parts,...(input.images ?? []).map(image=>({inlineData:image})),...(input.media ?? []).map(media=>({media}))]} : c)
   }
   const contextLimit = (requestTools: ReadonlyArray<ToolDeclaration>) => Math.max(0, Math.min(limits.contextBytes,
     limits.requestBytes - modelRequestBytes({ contents: [], tools: requestTools, system }) - 256))
@@ -656,7 +659,7 @@ export interface TurnExtension {
 export const handleAgentMessage = (accountId: string, userId: string, businessId: string | null, message: string, history: AgentHistory = [], selection?: HarnessSelection,
   assertActive: Effect.Effect<void, AgentModelError, import("@effect/sql").SqlClient.SqlClient> = Effect.void, journal: RunJournal = noJournal, extension?: TurnExtension, generateTitle = false, style?: AgentResponseStyle, surfaces?: ReadonlyArray<"ui">,
   /** A top-level business turn may pause for decisions; a resumed one continues its paused conversation. */
-  pausing?: { readonly images?: ReadonlyArray<import("@openrecord/contracts").AgentImage> | undefined; readonly conversationId?: string; readonly pausable: boolean; readonly resume?: ReadonlyArray<ModelContent> | undefined }) =>
+  pausing?: { readonly images?: ReadonlyArray<import("@openrecord/contracts").AgentImage> | undefined; readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined; readonly conversationId?: string; readonly pausable: boolean; readonly resume?: ReadonlyArray<ModelContent> | undefined }) =>
   Effect.gen(function*() {
     const model = selection ? yield* harnessModel({ accountId,userId,businessId },selection) : yield* configuredAgentModel
     // Capture Effect services in a dispatcher; the pure loop is fixture-testable.
@@ -682,7 +685,10 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     const watchCancellation = Effect.forever(guard.pipe(Effect.andThen(Effect.sleep("500 millis"))))
     // The hosted model is metered: each step first checks the account's spend limits.
     const spend = selection === undefined && isMeteredProvider(model.provider) ? assertWithinSpend(accountId) : Effect.void
-    const invoke: AgentModel = input => spend.pipe(Effect.andThen(guard),Effect.andThen(Effect.raceFirst(model.invoke(input),watchCancellation)),Effect.provide(modelContext),
+    // A model called directly gets uploaded files' bytes; the bridge fetches them itself, so its job stays small.
+    const fileBytes = !selection && businessId !== null && pausing?.media?.length ? yield* mediaBytes({ accountId, businessId }, pausing.media.map(m => m.upload)) : null
+    const withFiles = (input: Parameters<AgentModel>[0]): Parameters<AgentModel>[0] => fileBytes ? { ...input, contents: inlineMedia(input.contents, fileBytes) } : input
+    const invoke: AgentModel = input => spend.pipe(Effect.andThen(guard),Effect.andThen(Effect.raceFirst(model.invoke(withFiles(input)),watchCancellation)),Effect.provide(modelContext),
       Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason:"UNAVAILABLE" })))
     yield* guard
     // An answer to an insider question the agent left is kept before the brief is read, so the brief no longer lists it as open.
@@ -701,7 +707,7 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     const declared = new Set(offered.map(t => t.name))
     const decision = decides && businessId !== null && workflow === null && !message.trim().startsWith("/") ? decideTurn(message, offered) : undefined
     const decidedNote = (readOnly ? "\n\nThis chat is READ ONLY. Research reads may retain immutable observations and incur the connected provider’s fees. Do not save business memory, edit drafts or records, propose actions, delegate new work or ask to publish. Ask the operator to change permissions while idle if their request requires those tools." : "") + (decision?.tools ? "\n\nIf the declared tools do not cover the task, search with find_capabilities and load a match with tool_details." : "") + gaps.note
-    const answer = yield* runConversation({ images: pausing?.images, message, history, model: invoke, dispatch, journal, resumeContext, limits: requestLimits(selection ? HARNESS_REQUEST_BYTES : HOSTED_REQUEST_BYTES), context: TURN_CONTEXT_BUDGET, budget: workflow?.budget ?? DEFAULT_RUN_BUDGET, completion: workflow?.completion, cards: workflow === null, style, surfaces,
+    const answer = yield* runConversation({ images: pausing?.images, media: pausing?.media, message, history, model: invoke, dispatch, journal, resumeContext, limits: requestLimits(selection ? HARNESS_REQUEST_BYTES : HOSTED_REQUEST_BYTES), context: TURN_CONTEXT_BUDGET, budget: workflow?.budget ?? DEFAULT_RUN_BUDGET, completion: workflow?.completion, cards: workflow === null, style, surfaces,
       pausable: pausing?.pausable === true && businessId !== null && workflow === null, resumeContents: businessId !== null && workflow === null ? pausing?.resume : undefined,
       decision, recordMissingCapability: query => businessId ? recordMissingCapability({ accountId, businessId }, query, "SEARCH_MISS").pipe(Effect.provide(modelContext)) : Effect.void,
       capabilityStats: names => capabilityStats(accountId, names).pipe(Effect.provide(modelContext), Effect.timeout("3 seconds"), Effect.orElseSucceed(() => new Map())),

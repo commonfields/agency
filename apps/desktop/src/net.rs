@@ -14,6 +14,9 @@ use crate::api::{
 pub enum PublicationAction { Test, Inquiries, Withdraw }
 pub enum PublicationResult { Test(String), Inquiries(String), Withdrawn, Reported }
 
+/// Where an attachment's bytes come from.
+pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
+
 pub enum Reply {
     Restored(ApiResult<()>),
     SignedIn(ApiResult<()>),
@@ -36,7 +39,7 @@ pub enum Reply {
     ArchivedBusinesses(ApiResult<Vec<Business>>),
     /// A line for the notice strip.
     Notice(String),
-    WindowCaptured(String,Result<Option<crate::chat::Attachment>,String>),
+    WindowCaptured(String,Result<Option<Vec<u8>>,String>),
     RemoteDevices(ApiResult<serde_json::Value>),
     DeviceInvitation(ApiResult<serde_json::Value>),
     ChatPermission(String, ApiResult<serde_json::Value>),
@@ -125,6 +128,8 @@ pub enum Reply {
     /// A connection made from a chat card: a saved key, or the sign-in page to open.
     /// A guest message was sent on or dismissed; Some carries the guest's name and text to run.
     GuestAnswered { business: String, conversation: String, result: ApiResult<Option<(String, String)>> },
+    /// An attached file finished uploading: its ID, what it is, type, name and preview; or why not.
+    Uploaded { local: String, result: Result<(String, String, &'static str, String, Option<Vec<u8>>), String> },
     CardConnect { key: String, channel: String, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
@@ -549,6 +554,22 @@ impl Net {
         });
     }
     pub fn capture_window(&self,scope:String) {self.spawn(move |_c,send|send(Reply::WindowCaptured(scope,crate::capture::window())));}
+    /// Prepares an image or PDF off the interface thread, then uploads it.
+    pub fn upload_file(&self, local: String, business: String, source: UploadSource) {
+        self.spawn(move |c, send| {
+            let prepared = match source {
+                UploadSource::Path(path) => crate::uploads::prepare_file(&path),
+                UploadSource::Image(name, bytes) => crate::uploads::prepare_image(&name, &bytes),
+            };
+            let result = prepared.and_then(|file| c.upload(&business, &file).map(|(id, what)| (id, what, file.mime, file.name, file.thumb)).map_err(|e| match e {
+                crate::api::ApiError::Status(413, _) => "That file is too large. Images can be 10 MB and PDFs 20 MB.".to_string(),
+                crate::api::ApiError::Status(415, _) => "That file type can't be read. Attach a JPEG, PNG, WebP, GIF or PDF.".to_string(),
+                crate::api::ApiError::Offline(_) => "Couldn't reach OpenRecord to upload the file.".to_string(),
+                _ => "The file couldn't be uploaded. Try again.".to_string(),
+            }));
+            send(Reply::Uploaded { local, result });
+        });
+    }
     pub fn remote_devices(&self) { self.spawn(|c,send|send(Reply::RemoteDevices(c.get("/api/devices")))); }
     pub fn device_invitation(&self) { self.spawn(|c,send|send(Reply::DeviceInvitation(c.post("/api/devices/invitations",serde_json::json!({}))))); }
     pub fn revoke_device(&self,id:String,invite:bool) { self.spawn(move |c,send| {

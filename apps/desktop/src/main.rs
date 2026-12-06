@@ -10,6 +10,7 @@ mod prompt_links;
 mod notifications;
 mod shortcuts;
 mod capture;
+mod uploads;
 mod account;
 mod ai_search;
 mod artifacts;

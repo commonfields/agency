@@ -2681,6 +2681,10 @@ impl App {
         if text.is_empty() {
             return;
         }
+        if self.attachments.iter().any(|a| a.pending) {
+            self.notice = Some("Wait a moment: a file is still uploading.".into());
+            return;
+        }
         if !self.can_send_turn() {
             self.send_blocked_notice();
             return;
@@ -3222,7 +3226,7 @@ impl App {
             }
             let n = self.attachments.iter().filter(|a| a.name.starts_with("Pasted text")).count();
             let name = if n == 0 { "Pasted text".to_string() } else { format!("Pasted text {}", n + 1) };
-            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), image:None, text: text.to_string() });
+            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), text: text.to_string(), ..Default::default() });
             self.attach_error = None;
             return true;
         }
@@ -3316,7 +3320,7 @@ impl App {
     pub fn preview_capture(&mut self,payload:&crate::chat::ImagePayload) {
         use base64::Engine;
         let decoded=(||->Result<_,String>{
-            if payload.mime_type!="image/jpeg" || payload.data.len()>40000 {return Err("Invalid image attachment.".into())}
+            if payload.mime_type!="image/jpeg" || payload.data.len()>400000 {return Err("Invalid image attachment.".into())}
             let bytes=base64::engine::general_purpose::STANDARD.decode(&payload.data).map_err(|_|"Invalid image attachment.")?;
             let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_|"Invalid image attachment.")?;
             let mut limits=image::Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(64_000_000);reader.limits(limits);
@@ -3327,9 +3331,26 @@ impl App {
         match decoded {Ok(preview)=>self.capture_preview=Some(preview),Err(e)=>self.attach_error=Some(e)}
     }
     pub fn capture_scope(&self)->String {format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",self.prefs.server,self.account_email,self.chat_scope(),self.chat_id,self.composer_slot,self.side.front)}
+    /// Starts uploading an image or PDF; it shows as uploading until the server has it.
+    pub fn attach_upload(&mut self, name: String, source: crate::net::UploadSource) {
+        let Some(business) = self.chat_scope() else {
+            self.attach_error = Some("Choose a business before attaching files.".into());
+            return;
+        };
+        let local = crate::api::uuid();
+        self.attachments.push(crate::chat::Attachment { name, kind: "upload".into(), local: local.clone(), pending: true, ..Default::default() });
+        self.attach_error = None;
+        self.net.upload_file(local, business, source);
+    }
+
     pub fn attach_path(&mut self, path: &std::path::Path) {
         if self.attachments.len() >= crate::chat::MAX_FILES {
-            self.attach_error = Some("You can attach up to three files.".into());
+            self.attach_error = Some("You can attach up to ten files.".into());
+            return;
+        }
+        if crate::uploads::kind_of(path) != crate::uploads::Kind::Text {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            self.attach_upload(name, crate::net::UploadSource::Path(path.to_path_buf()));
             return;
         }
         let used = self.attachments.iter().map(crate::chat::Attachment::size).sum();
@@ -3345,21 +3366,13 @@ impl App {
     pub fn attach(&mut self, tx: &mut Tx) {
         self.chat_actions = false;
         if self.attachments.len() >= crate::chat::MAX_FILES {
-            self.attach_error = Some("You can attach up to three files.".into());
+            self.attach_error = Some("You can attach up to ten files.".into());
             return;
         }
-        let options = rune::FileDialogOptions { title: "Attach a file".into(), ..Default::default() }.filter("Text", &["txt", "md", "markdown", "csv", "json", "html", "htm", "xml", "yaml", "yml", "log", "tsv"]);
+        let options = rune::FileDialogOptions { title: "Attach a file".into(), ..Default::default() }
+            .filter("Images, PDFs and text", &["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "pdf", "txt", "md", "markdown", "csv", "json", "html", "htm", "xml", "yaml", "yml", "log", "tsv"]);
         tx.open_file(options, |s: &mut App, answer, _tx| match answer {
-            Ok(Some(path)) => {
-                let used = s.attachments.iter().map(|a| a.text.chars().count()).sum();
-                match crate::chat::read_attachment(&path, used) {
-                    Ok(a) => {
-                        s.attachments.push(a);
-                        s.attach_error = None;
-                    }
-                    Err(e) => s.attach_error = Some(e),
-                }
-            }
+            Ok(Some(path)) => s.attach_path(&path),
             Ok(None) => {}
             Err(e) => s.attach_error = Some(e.0),
         });
@@ -3852,11 +3865,29 @@ impl App {
                     });
                 }
             }
-            Reply::WindowCaptured(scope,result) => { self.capturing_window=false;if self.capture_scope()!=scope || self.screen!=Screen::Workspace {return;}match result {Ok(Some(file))=>{
-                let used:usize=self.attachments.iter().map(|a|a.text.len()+a.image.as_ref().map(|i|i.data.len()).unwrap_or(0)).sum();
-                if self.attachments.len()>=crate::chat::MAX_FILES || used+file.text.len()+file.image.as_ref().map(|i|i.data.len()).unwrap_or(0)>crate::chat::MAX_ATTACHMENT_CHARS {self.attach_error=Some("The captured window does not fit. Remove an attachment and try again.".into());}
-                else {if let Some(image)=&file.image {self.preview_capture(image);}self.attachments.push(file);self.notice=Some("Window attached at reduced resolution. Review it before sending; only Send uploads it to your selected model.".into());}
+            Reply::WindowCaptured(scope,result) => { self.capturing_window=false;if self.capture_scope()!=scope || self.screen!=Screen::Workspace {return;}match result {Ok(Some(png))=>{
+                if self.attachments.len()>=crate::chat::MAX_FILES {self.attach_error=Some("You can attach up to ten files. Remove one and try again.".into());}
+                else {self.attach_upload("Captured window.png".into(), crate::net::UploadSource::Image("Captured window.png".into(), png));}
             },Ok(None)=>{},Err(e)=>self.attach_error=Some(e)} },
+            Reply::Uploaded { local, result } => {
+                let Some(i) = self.attachments.iter().position(|a| a.local == local) else { return };
+                match result {
+                    Ok((id, what, mime, name, thumb)) => {
+                        use base64::Engine;
+                        let a = &mut self.attachments[i];
+                        a.upload = Some(id);
+                        a.pending = false;
+                        a.kind = mime.into();
+                        a.name = name;
+                        a.text = what;
+                        a.thumb = thumb.map(|t| crate::chat::ImagePayload { mime_type: "image/jpeg".into(), data: base64::engine::general_purpose::STANDARD.encode(t) });
+                    }
+                    Err(e) => {
+                        self.attachments.remove(i);
+                        self.attach_error = Some(e);
+                    }
+                }
+            },
             Reply::RemoteDevices(result) => self.remote_devices=to_load(self.failed(result)),
             Reply::DeviceInvitation(result) => { match self.failed(result) { Ok(v)=>{self.device_invitation=v.get("url").and_then(serde_json::Value::as_str).map(str::to_string);self.net.remote_devices();},Err(e)=>self.notice=Some(e) } },
             Reply::ChatPermission(conversation,result) => {

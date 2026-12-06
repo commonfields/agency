@@ -1051,9 +1051,32 @@ impl Client {
         // This app draws generated views, so the agent may answer with ```ui blocks.
         body["surfaces"] = json!(["ui"]);
         if !out.attachments.is_empty() {
-            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": a.text });if let Some(image)=&a.image {value["image"]=json!(image);}value}).collect::<Vec<_>>());
+            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": if a.text.trim().is_empty() { a.name.clone() } else { a.text.clone() } });if let Some(image)=&a.image {value["image"]=json!(image);}if let Some(id)=&a.upload {value["upload"]=json!(id);}value}).collect::<Vec<_>>());
         }
         self.post::<Value>(&path, body).map(|_| ())
+    }
+
+    /// Uploads one prepared image or PDF; returns its ID and a line saying what it is.
+    pub fn upload(&self, business: &str, file: &crate::uploads::Prepared) -> ApiResult<(String, String)> {
+        let mut req = self.agent.request("POST", &format!("{}/api/businesses/{}/agent/uploads?name={}", self.base, enc(business), enc(&file.name)))
+            .set("Accept", "application/json").set("X-OpenRecord-Desktop", "1").set("Content-Type", file.mime);
+        if let Some(s) = self.session() {
+            req = req.set("Cookie", &format!("{SESSION_COOKIE}={s}"));
+        }
+        let v: Value = match req.send_bytes(&file.bytes) {
+            Ok(r) => r.into_json().map_err(|e| ApiError::Decode(e.to_string()))?,
+            Err(ureq::Error::Status(401, _)) => { self.forget_session(); return Err(ApiError::Unauthorized); }
+            Err(ureq::Error::Status(code, r)) => return Err(ApiError::Status(code, r.into_string().unwrap_or_default())),
+            Err(ureq::Error::Transport(t)) => return Err(ApiError::Offline(t.to_string())),
+        };
+        let id = v["id"].as_str().ok_or_else(|| ApiError::Decode("upload id".into()))?.to_string();
+        let what = match (v["mimeType"].as_str(), v["pages"].as_i64(), v["readable"].as_bool()) {
+            (Some("application/pdf"), Some(n), Some(false)) => format!("PDF, {n} pages, scanned"),
+            (Some("application/pdf"), Some(n), _) => format!("PDF, {n} pages"),
+            (Some("application/pdf"), _, _) => "PDF".into(),
+            _ => "Image".into(),
+        };
+        Ok((id, what))
     }
 
     pub fn job(&self, request_id: &str) -> ApiResult<AgentJob> {
