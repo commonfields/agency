@@ -1,4 +1,5 @@
 import { scheduledTaskWorker } from "./agent-schedules.js"
+import { workflowWorker } from "./agent-workflows.js"
 import { prospectScheduler } from "./prospecting-worker.js"
 import { HttpServer } from "@effect/platform"
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
@@ -51,8 +52,9 @@ const main = Effect.flatMap(ApiConfig, (config) =>
       ? Effect.all([agentRequestWorker, agentWorkWorker], { concurrency: "unbounded" })
       : Effect.all([agentRequestStandby, agentWorkStandby], { concurrency: "unbounded" }))))
     const ScheduledTasks = Layer.scopedDiscard(Effect.forkScoped(scheduledTaskWorker))
+    const Workflows = Layer.scopedDiscard(Effect.forkScoped(workflowWorker))
     const Prospecting = Layer.scopedDiscard(Effect.forkScoped(prospectScheduler.pipe(Effect.delay("30 seconds"))))
-    const ServerLive = Layer.mergeAll(HttpServer.serve(makeRouter()), ScheduledTasks, Prospecting, LocalBridges, Briefs, Followups, Tracking, AnswerTracking, Setup, ConnectionChecks, AgentRequests).pipe(
+    const ServerLive = Layer.mergeAll(HttpServer.serve(makeRouter()), Workflows, ScheduledTasks, Prospecting, LocalBridges, Briefs, Followups, Tracking, AnswerTracking, Setup, ConnectionChecks, AgentRequests).pipe(
       Layer.provide(ReposProvided),
       Layer.provide(NodeHttpServer.layer(() => createServer(), { port: config.port })),
     )

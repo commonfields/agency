@@ -3487,6 +3487,14 @@ impl App {
         }
         self.sync_open_chat(tx);
         self.poll_working_chats(tx);
+        if self.settings==Some(SettingsPage::Tasks) && let Some(p)=&mut self.channel_setup && p.kind==crate::channel_setup::Kind::Workflows {
+            let every=std::time::Duration::from_secs(5);
+            if !p.busy && !p.workflow_fetching && p.workflow_polled_at.elapsed()>=every {
+                p.workflow_polled_at=std::time::Instant::now(); p.workflow_fetching=true;
+                self.net.channel_detail(p.generation,p.business.clone(),p.kind);
+            }
+            tx.wake_after(every);
+        }
         if let Some(text) = self.notice.clone() {
             let reset = self.notice_track.as_ref().is_none_or(|(prev, _)| prev != &text);
             if reset {
@@ -4228,7 +4236,10 @@ impl App {
             Reply::ChannelDetail { generation, result } => {
                 let result = self.failed(result);
                 if let Some(p) = &mut self.channel_setup {
-                    if p.generation == generation { p.loaded = to_load(result); }
+                    if p.generation == generation {
+                        if p.kind==crate::channel_setup::Kind::Workflows { p.workflow_fetching=false; }
+                        p.loaded = to_load(result);
+                    }
                 }
                 // A chat that asked for this connection goes on once it is made.
                 let made = self.channel_setup.as_ref().filter(|p| p.generation == generation && p.loaded.ready().is_some_and(|d| d.connected)).map(|p| p.kind.key().to_string());
@@ -4275,11 +4286,18 @@ impl App {
                 if self.channel_setup.as_ref().is_some_and(|p| p.generation == generation) {
                     let p = self.channel_setup.as_mut().unwrap();
                     p.busy = false;
-                    if p.kind != crate::channel_setup::Kind::RecurringTasks || matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.secret.replace_text(""); }
+                    if !matches!(p.kind,crate::channel_setup::Kind::RecurringTasks | crate::channel_setup::Kind::Workflows) || matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.secret.replace_text(""); }
                     if matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.task_id = crate::api::uuid(); p.site.replace_text(""); }
                     p.confirming_disconnect = false;
                     match result {
                         Ok(crate::channel_setup::Outcome::TaskCreated) => { self.notice=Some("Recurring task created. Each run appears as a separate chat in history.".into()); self.reload_channel(); },
+                        Ok(crate::channel_setup::Outcome::WorkflowSaved {reset_form,started,hook}) => {
+                            if reset_form { p.task_id=crate::api::uuid(); p.site.replace_text(""); p.secret.replace_text(""); p.workflow_form=false; }
+                            if started { p.workflow_request_key=crate::api::uuid(); }
+                            if let Some((id,secret))=hook { p.workflow_hook_id=Some(id); p.workflow_hook.replace_text(&secret); }
+                            self.notice=Some("Workflow saved. Existing agent work is preserved; review gates control only the next step.".into());
+                            self.reload_channel();
+                        },
                         Ok(crate::channel_setup::Outcome::Authorize(url)) => { p.busy = true; p.authorizing = true; crate::native_preview::authorize(&url); tx.wake_after(std::time::Duration::from_millis(500)); },
                         Ok(crate::channel_setup::Outcome::Notice(note)) => { self.notice = Some(note); self.reload_channel(); self.refresh(); },
                         Ok(crate::channel_setup::Outcome::Refreshed) => { self.reload_channel(); self.refresh(); },

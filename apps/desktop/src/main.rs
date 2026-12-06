@@ -238,6 +238,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-linear", fixtures::settings_linear),
     ("settings-jira", fixtures::settings_jira),
     ("settings-shortcuts", fixtures::settings_shortcuts),
+    ("workflow-builder", ui::workflow_builder_fixture),
+    ("workflow-review", ui::workflow_review_fixture),
     ("recurring-tasks", fixtures::recurring_tasks),
     ("inbox", fixtures::inbox),
     ("inbox-long", fixtures::inbox_long),

@@ -27,6 +27,7 @@ pub fn view(s: &App, t: &Theme) -> El {
                     Kind::McpLinear => "Connect Linear MCP",
                     Kind::McpJira => "Connect Jira MCP",
                     Kind::RecurringTasks => "Recurring tasks",
+                    Kind::Workflows => "Workflows",
                     Kind::NativeTools => "Registered tools",
                     Kind::NativeApi => "Import a direct API",
                     Kind::NativeCredentials => "Connect a provider",
@@ -90,14 +91,14 @@ pub fn view(s: &App, t: &Theme) -> El {
         );
     }
     if p.busy {
-        return body.child(label("Saving connection…", type_::SM, t.foreground));
+        return body.child(label(if p.kind==Kind::Workflows {"Saving workflow…"}else{"Saving connection…"}, type_::SM, t.foreground));
     }
     let detail = match &p.loaded {
         Load::Ready(d) => d,
         Load::Failed(e) => return body.child(label(e.clone(), type_::XS, t.wrong).wrap()),
         _ => {
             return body.child(label(
-                "Loading connection settings…",
+                if p.kind==Kind::Workflows {"Loading workflows…"}else{"Loading connection settings…"},
                 type_::XS,
                 t.muted_foreground,
             ));
@@ -133,6 +134,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         }
         return body;
     }
+    if p.kind == Kind::Workflows { return body.child(super::workflows::view(s,t,&detail)); }
     if p.kind == Kind::RecurringTasks {
         let k = super::kit(t);
         body = body.child(label("The agent runs this on the days and time you choose, each run in its own chat. Missed runs are skipped and nothing is published without your approval.",type_::XS,t.muted_foreground).wrap())
