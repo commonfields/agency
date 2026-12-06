@@ -315,6 +315,13 @@ impl Client {
             None => unknown("webflow", "webflow", "Webflow", WEBFLOW),
         });
         for (key, title, purpose) in [
+            ("github_data", "GitHub research", "Read repository data through a connected token or the restricted GitHub CLI."),
+            ("seo_data", "DataForSEO", "Historical rankings, backlinks, traffic estimates and consumer AI search samples."),
+            ("serpapi", "SerpApi", "Independent Google AI Mode collection and explicit fallback searches."),
+            ("apollo", "Apollo", "Target companies, hiring, technology and decision-maker research."),
+            ("hunter", "Hunter", "Work-email finding and separate deliverability assessments."),
+            ("harvest", "HarvestAPI", "Public LinkedIn posts for a confirmed profile."),
+            ("aiark", "AI Ark", "Phone lookup; identity and permission still need review."),
             (
                 "serper",
                 "Serper",
@@ -353,7 +360,7 @@ impl Client {
                     title,
                     purpose,
                     identity: None,
-                    state: Some(read_research(v, key)),
+                    state: Some(read_research(v, if key == "github_data" { "github" } else { key })),
                 },
                 None => unknown(key, key, title, purpose),
             });
