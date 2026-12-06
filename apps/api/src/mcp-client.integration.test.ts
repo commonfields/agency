@@ -140,4 +140,27 @@ suite("connected MCP servers (disposable PostgreSQL)", () => {
       expect((await tool(f.ctx, "list_connected_tools", {})).right.data.connections).toEqual([])
     } finally { await h.dispose() }
   })
+  it("connects named Jira and Linear presets without exposing credentials or accepting another destination", async () => {
+    const f=await fixture(), h=web()
+    const base=`/api/businesses/${f.businessId}/mcp-connections`
+    const secret="TEST-atlassian-key-12345", credential=`person@example.test:${secret}`
+    try {
+      const before=seen.length
+      expect((await send(h,base,{session:f.session,body:{preset:"jira",label:"Jira",url:"https://untrusted.example.test/mcp",authKind:"BASIC",credential}})).status).toBe(422)
+      expect(seen.length).toBe(before)
+      const created=await send(h,base,{session:f.session,body:{preset:"jira",label:"Jira",url:"https://mcp.atlassian.com/v2/mcp",authKind:"BASIC",credential}})
+      expect(created.status).toBe(201)
+      expect(created.json).toMatchObject({tools:2,readOnlyTools:1,catalogTruncated:false})
+      expect((await pool.query("SELECT auth_kind,credential_ciphertext FROM mcp_connections WHERE id=$1",[created.json.id])).rows[0]).toMatchObject({auth_kind:"BASIC",credential_ciphertext:expect.any(String)})
+      const observed=await tool(f.ctx,"call_connected_tool",{connectionId:created.json.id,tool:"search_reviews",arguments:{q:"issue"}})
+      expect(observed.right.data.status).toBe("OBSERVED")
+      expect(JSON.stringify(observed)).not.toContain(secret)
+      expect(JSON.stringify(observed)).not.toContain(Buffer.from(credential).toString("base64"))
+      expect((await send(h,base,{method:"GET",session:f.session})).text).not.toContain(secret)
+      const linear=await send(h,base,{session:f.session,body:{preset:"linear",label:"Linear",url:"https://mcp.linear.app/mcp/readonly",credential:TOKEN}})
+      expect(linear.status).toBe(201)
+      expect((await send(h,base,{session:f.session,body:{preset:"linear",label:"Linear",url:"https://mcp.linear.app/mcp",credential:TOKEN}})).status).toBe(422)
+    } finally {await h.dispose()}
+  },60000)
+
 })

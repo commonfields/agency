@@ -4,7 +4,7 @@ import { Cause, Data, Effect, Schema } from "effect"
 import { agentWorkflow, DEFAULT_RUN_BUDGET, handleAgentMessage, type AgentHistory, type RunBudget } from "./agent.js"
 import { finishRun, settleRuns, startRun, type RunJournal, type RunOutcome } from "./agent-run.js"
 import type { HarnessSelection } from "@openrecord/contracts"
-import { HarnessReasoningEffort, type AgentAttachment, type AgentMessageRequest, type AgentResponseStyle } from "@openrecord/contracts"
+import { HarnessReasoningEffort, AgentImage, type AgentAttachment, type AgentMessageRequest, type AgentResponseStyle } from "@openrecord/contracts"
 import { AgentModelError } from "./agent-model.js"
 import { ArtifactRefSchema } from "./artifacts.js"
 import { markResumed, savePause } from "./agent-pause.js"
@@ -31,12 +31,12 @@ export type MessageOrigin = typeof MessageOrigin.Type
 const Activity = Schema.Union(
   Schema.Struct({ kind: Schema.Literal("thought"), text: Schema.String.pipe(Schema.maxLength(2000)), ms: Schema.Number }),
   Schema.Struct({ kind: Schema.Literal("tool"), tool: Schema.String, text: Schema.String.pipe(Schema.maxLength(500)), failed: Schema.optional(Schema.Boolean) }))
-const Attachment = Schema.Struct({ name: Schema.String, type: Schema.String, text: Schema.String })
+const Attachment = Schema.Struct({ image: Schema.optional(AgentImage), name: Schema.String, type: Schema.String, text: Schema.String })
 const ContextUse = Schema.Struct({ historyChars: Schema.Number, budgetChars: Schema.Number, verbatim: Schema.Number, compacted: Schema.Number, omitted: Schema.Number })
 const Message = Schema.Struct({ context: Schema.optional(ContextUse), attachments: Schema.optional(Schema.Array(Attachment).pipe(Schema.maxItems(3))), activity: Schema.optional(Schema.Array(Activity).pipe(Schema.maxItems(24))), durationMs: Schema.optional(Schema.Number), role: Schema.Literal("user", "agent"), text: Schema.String, citations: Schema.optional(Schema.Array(Citation)), toolCalls: Schema.optional(Schema.Array(Schema.Struct({ tool: Schema.String, summary: Schema.String }))), run: Schema.optional(RunRef),
   decisions: Schema.optional(Schema.Array(DecisionRef).pipe(Schema.maxItems(10))), tasks: Schema.optional(Schema.Array(TaskRef).pipe(Schema.maxItems(10))), artifacts: Schema.optional(Schema.Array(ArtifactRefSchema).pipe(Schema.maxItems(10))), origin: Schema.optional(MessageOrigin), notes: Schema.optional(Schema.Array(Schema.String).pipe(Schema.maxItems(10))), blanks: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, question: Schema.String, options: Schema.Array(Schema.String), assumed: Schema.String })).pipe(Schema.maxItems(3))), waiting: Schema.optional(Schema.Struct({ itemIds: Schema.Array(Schema.UUID) })), plan: Schema.optional(Schema.Struct({ steps: Schema.Array(Schema.Struct({ step: Schema.String, status: Schema.Literal("pending", "in_progress", "completed") })).pipe(Schema.maxItems(8)), note: Schema.optional(Schema.String) })), inference: Schema.optional(Schema.Struct({ provider: Schema.String, requestedModel: Schema.String, instanceId: Schema.optional(Schema.UUID), reasoningEffort: Schema.optional(HarnessReasoningEffort), usage: Schema.Array(Usage) })) })
 const Session = Schema.Struct({ parentSessionId: Schema.NullOr(Schema.UUID), title: Schema.NullOr(Schema.String), role: Schema.NullOr(Schema.String), depth: Schema.Number })
-const Conversation = Schema.Struct({ id: Schema.UUID, messages: Schema.Array(Message), revision: Schema.Number, session: Schema.optional(Session),
+const Conversation = Schema.Struct({ initialRequest: Schema.optional(Schema.NullOr(Schema.String)), id: Schema.UUID, messages: Schema.Array(Message), revision: Schema.Number, session: Schema.optional(Session),
   title: Schema.optional(Schema.NullOr(Schema.String.pipe(Schema.maxLength(80)))) })
 const parse = Schema.decodeUnknown(Conversation)
 /** Sums a turn's per-step token counts; null when no step reported that count. */
@@ -59,7 +59,7 @@ export type ConversationScope = { readonly accountId: string; readonly userId: s
 export const loadConversation = (scope: ConversationScope, conversationId?: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   yield* settleConversation(scope, conversationId)
-  const rows = yield* sql`SELECT id, messages, revision, last_reply->>'title' AS title, json_build_object('parentSessionId', parent_conversation_id, 'title', task_title, 'role', task_role, 'depth', depth) AS session
+  const rows = yield* sql`SELECT id, messages, revision, initial_request AS "initialRequest", last_reply->>'title' AS title, json_build_object('parentSessionId', parent_conversation_id, 'title', task_title, 'role', task_role, 'depth', depth) AS session
     FROM agent_conversations WHERE account_id = ${scope.accountId}
     AND business_id IS NOT DISTINCT FROM ${scope.businessId}::uuid AND user_id = ${scope.userId} AND expires_at > now()
     AND (${conversationId ?? null}::uuid IS NOT NULL AND id=${conversationId ?? null}::uuid
@@ -208,7 +208,7 @@ export const createConversation = (scope: ConversationScope, id: string, from?: 
     // keeps its lease and can safely save its reply to the original ID.
     yield* sql`UPDATE agent_conversations SET archived_at=now() WHERE account_id=${scope.accountId}
       AND business_id IS NOT DISTINCT FROM ${scope.businessId}::uuid AND user_id=${scope.userId} AND archived_at IS NULL`
-    yield* sql`INSERT INTO agent_conversations(id,account_id,business_id,user_id,messages,last_reply) VALUES(${id},${scope.accountId},${scope.businessId},${scope.userId},${JSON.stringify(copied)}::jsonb,
+    yield* sql`INSERT INTO agent_conversations(id,account_id,business_id,user_id,messages,initial_request,last_reply) VALUES(${id},${scope.accountId},${scope.businessId},${scope.userId},${JSON.stringify(copied)}::jsonb,${from ? sql`(SELECT initial_request FROM agent_conversations WHERE id=${from.conversationId})` : null},
       ${from ? sql`(SELECT jsonb_build_object('title', last_reply->'title') FROM agent_conversations WHERE id=${from.conversationId})` : null})`
     return copied.length ? (yield* loadConversation(scope, id))! : { id, messages: [], revision: 0 }
   }))
@@ -224,6 +224,7 @@ export const deleteConversation = (scope: ConversationScope, conversationId?: st
  * gaps come from the run loop; the journal records the run as it happens. */
 /** Where a turn runs: its session, its run and which session started it. Session tools use it. */
 export interface TurnContext {
+  readonly images?: ReadonlyArray<typeof AgentImage.Type> | undefined;
   readonly conversationId: string; readonly runId: string; readonly depth: number
   readonly origin: MessageOrigin | undefined; readonly selection: HarnessSelection | undefined
   /** When the turn's own time limit runs out (epoch ms). */
@@ -262,7 +263,7 @@ export type Responder<R = Effect.Effect.Context<ReturnType<typeof handleAgentMes
 /** The agent without session tools; the turn context is not passed on. */
 const plainResponder: Responder = (accountId, userId, businessId, message, history, selection, assertActive, journal, turn) =>
   handleAgentMessage(accountId, userId, businessId, message, history, selection, assertActive, journal, undefined, turn.generateTitle === true, turn.style, turn.surfaces,
-    { pausable: turn.pausable === true, resume: turn.resume })
+    { images: turn.images, conversationId: turn.conversationId, pausable: turn.pausable === true, resume: turn.resume })
 const HISTORY_FILE_CHARS = 4000
 /** A message with its attached files, each marked as the person's data rather than instructions. */
 export const withAttachments = (message: string, files: ReadonlyArray<{ readonly name: string; readonly type: string; readonly text: string }> | undefined) =>
@@ -328,10 +329,11 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
   const { current } = conversation
   // Attached files reach the model in full on the turn they came with; later
   // turns see the start of each, so one large file never crowds out the chat.
-  const history: AgentHistory = current.messages.map(m => m.attachments?.length
-    ? { ...m, text: withAttachments(m.text, m.attachments.map(f => f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f)) } : m)
+  const history = current.messages.map(m => m.attachments?.length
+    ? { ...m, text: withAttachments(m.text, m.attachments.map(f => f.image ? { ...f,text: "An image was attached on this earlier turn. Its bytes are not included in this history. Ask the user to attach it again if visual confirmation is needed." } : f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f)) } : m)
     // What the person added while a turn worked belongs to that turn's request.
     .map(m => m.notes?.length ? { ...m, text: `${m.text}\n\nAdded while you were working:\n${m.notes.map(n => `«${n}»`).join("\n")}` } : m)
+  if (current.initialRequest && history[0]?.text !== current.initialRequest) history.unshift({ role: "user",text: current.initialRequest })
   const workflow = agentWorkflow(scope.businessId, body.message)
   const { runId, journal } = yield* startRun(scope, { conversationId: current.id, leaseId: lease, requestId: body.requestId, objective: body.message,
     workflow: workflow ? { id: workflow.id, version: workflow.version } : null, budget: workflow?.budget ?? runBudget })
@@ -348,7 +350,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
       if (!active.length) return yield* Effect.fail(new AgentModelError({ reason:"CANCELLED" }))
     }).pipe(Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason:"UNAVAILABLE" })))
     const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withViewing(withAttachments(body.message, body.attachments), body.viewing), history, body.selection, assertActive, journal,
-      { conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
+      { images: body.attachments?.flatMap(f=>f.image ? [f.image] : []), conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
         // The operator's first turn in a top-level chat also asks for a topic title.
         generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces, helpers: body.helpers,
         // Only a top-level chat pauses: a helper's turn answers the session that started it.
@@ -362,7 +364,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
       // Background grants may be revoked while the model is answering. The
       // caller can lock and recheck its authority in the same commit transaction.
       yield* commitGuard
-      const rows = yield* sql`UPDATE agent_conversations SET messages = ${JSON.stringify(messages)}::jsonb, revision = revision + 1,
+      const rows = yield* sql`UPDATE agent_conversations SET messages = ${JSON.stringify(messages)}::jsonb, initial_request=coalesce(initial_request,${current.messages.find(m => m.role === "user" && !m.origin)?.text.slice(0,4000) ?? body.message.slice(0,4000)}), revision = revision + 1,
       user_revision = CASE WHEN ${body.origin === undefined} THEN revision + 1 ELSE user_revision END,
       -- Writing in an archived chat brings it back to the history; background turns don't.
       user_archived_at = CASE WHEN ${body.origin === undefined} THEN NULL ELSE user_archived_at END,

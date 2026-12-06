@@ -235,7 +235,7 @@ export type AgentToolCall = { tool: string; summary: string }
 export type AgentCitation = { kind: string; id: string; text: string }
 
 /** A text file sent with a message, read in the browser. */
-export type AgentAttachment = { name: string; type: string; text: string }
+export type AgentAttachment = import("@openrecord/contracts").AgentAttachment
 /** How much of the chat's memory the model was sent on a turn: recent messages in full, older ones summarized. */
 export type AgentContextUse = { historyChars: number; budgetChars: number; verbatim: number; compacted: number; omitted: number }
 export type AgentMessage = {

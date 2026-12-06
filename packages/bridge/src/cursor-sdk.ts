@@ -120,7 +120,7 @@ export async function cursorSdkProcess(opts: {
   }
   return {
     close,
-    step: async (text, signal, onThought) => {
+    step: async (text, signal, onThought,images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       if (signal.aborted) throw stepFailure(signal)
       let stopped: BridgeFailure | null = null
@@ -129,7 +129,7 @@ export async function cursorSdkProcess(opts: {
       signal.addEventListener("abort", onAbort, { once: true })
       let thought = "", answer = "", bytes = 0
       try {
-        run = await agent.send(text)
+        run = await agent.send(images.length ? {text,images:images.map(image=>({...image}))} : text)
         for await (const m of run.stream() as AsyncIterable<SDKMessage>) {
           if (stopped) throw stopped
           bytes += JSON.stringify(m).length

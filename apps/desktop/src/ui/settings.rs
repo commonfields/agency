@@ -18,7 +18,7 @@ use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 /// The scrim and the dialog, as two layers over the window.
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let settings_groups: [(&str, &[SettingsPage]); 2] = [
-        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Shortcuts]),
+        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Shortcuts]),
         ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::About]),
     ];
     let workspace: [(&str, Page, &'static rune::Icon); 3] = [
@@ -79,7 +79,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             .motion(CONTROL)
             .on_hover_change(track_hover(hk))
             .on_press(move |s: &mut App| {
-                s.settings = None;
+                s.close_settings();
                 s.show_page(p);
             })
             .child(ico(icon, 14.0, if hovered { t.primary_ink } else { t.muted_foreground }))
@@ -106,7 +106,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .fill(if out_hovered { t.wrong_soft } else { t.wrong_soft.alpha(0.0) })
         .motion(CONTROL)
         .on_press(|s: &mut App| {
-            s.settings = None;
+            s.close_settings();
             s.sign_out();
         })
         .child(ico(&icons::LOG_OUT, 14.0, out_ink))
@@ -136,7 +136,8 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let body = match page {
         SettingsPage::General => general(s, t),
         SettingsPage::Agent => agent(s, t, k),
-        SettingsPage::Shortcuts => shortcuts(t),
+        SettingsPage::Integrations => integrations(s,t),
+        SettingsPage::Shortcuts => shortcuts(s,t),
         SettingsPage::Account => account(s, t),
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
@@ -151,7 +152,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .help("Close")
         .cursor(Cursor::Pointer)
         .hover(t.hover_tint)
-        .on_press(|s: &mut App| s.settings = None)
+        .on_press(|s: &mut App| s.close_settings())
         .child(ico(&icons::X, 16.0, t.muted_foreground));
     let header = row()
         .w_full()
@@ -217,7 +218,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             .child(panel),
         &t.float_shadow,
     )
-    .modal(true, |s: &mut App| s.settings = None);
+    .modal(true, |s: &mut App| s.close_settings());
     vec![
         el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.25)).a11y_hidden(),
         el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(dialog),
@@ -228,6 +229,7 @@ fn page_icon(p: SettingsPage) -> &'static rune::Icon {
     match p {
         SettingsPage::General => &icons::SLIDERS_HORIZONTAL,
         SettingsPage::Agent => &icons::MESSAGES_SQUARE,
+        SettingsPage::Integrations => &icons::LINK,
         SettingsPage::Shortcuts => &icons::KEYBOARD,
         SettingsPage::Account => &icons::USER_ROUND,
         SettingsPage::Privacy => &icons::SHIELD,
@@ -342,9 +344,6 @@ fn small_button(t: &Theme, key: &str, name: &str) -> El {
     button(t, key, name, Variant::Outline).h(28.0).px(10.0)
 }
 
-fn kbd(t: &Theme, k: &str) -> El {
-    row().min_w(20.0).h(20.0).px(5.0).radius(4.0).center().fill(t.accent).border(1.0, t.border).child(label(k.to_string(), type_::XS_MEDIUM, t.muted_foreground))
-}
 
 fn muted(t: &Theme, s: &str) -> El {
     label(s.to_string(), type_::XS, t.muted_foreground)
@@ -684,6 +683,16 @@ fn weekly_brief(s: &App, t: &Theme) -> El {
     )
 }
 
+fn integrations(s: &App,t: &Theme)->El {
+    let mut body=col().w_full().gap(16.0).child(label("Connect tools for the selected business. Credentials stay encrypted on the server; account and business access are checked on every call.",type_::XS,t.muted_foreground).wrap());
+    if let Some(b)=s.active_business().filter(|_|!s.general) {body=body.child(label(format!("For {}",b.name),type_::SM_MEDIUM,t.foreground));}
+    else {return body.child(label("Choose a business in the workspace before connecting its tools.",type_::SM,t.muted_foreground));}
+    for (key,name,description) in [("mcp_linear","Linear","Official Linear MCP server, using a restricted API key or OAuth access token."),("mcp_jira","Jira / Atlassian","Official Atlassian MCP server, using your email and an administrator-enabled API token."),("mcp","Other MCP server","A trusted HTTPS server with an optional bearer token.")] {
+        body=body.child(setting(t,name,Some(description.into()),Some(button(t,&format!("connect-{key}"),"Connect or manage",Variant::Outline).on_press(move |s: &mut App|s.open_channel(key)))));
+    }
+    if s.channel_setup.as_ref().is_some_and(|p|matches!(p.kind,crate::channel_setup::Kind::Mcp|crate::channel_setup::Kind::McpLinear|crate::channel_setup::Kind::McpJira)) {body=body.child(crate::ui::channel_setup::view(s,t));}
+    body
+}
 fn agent(s: &App, t: &Theme, k: &Kit) -> El {
     let style = s.prefs.response_style;
     col()
@@ -701,7 +710,10 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 Some(choice(t, "response-style", style, &[(Style::Friendly, "Friendly"), (Style::Concise, "Concise"), (Style::Detailed, "Detailed")], |s, v| s.set_pref(|p| p.response_style = v))),
             )],
         ))
+        .child(group(t,"outside-tool-servers","Outside tool servers",Some("Connect a trusted MCP server for read-only tools, with an optional encrypted bearer token."),vec![button(t,"open-mcp-settings","Manage MCP servers",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.show_settings(SettingsPage::Integrations); })]))
+        .child(group(t,"desktop-notifications","Notifications",Some("While this app is running in the background, notify when a turn finishes or a decision needs you. Notifications contain no client or conversation content."),vec![setting(t,"Mac notifications",Some(crate::notifications::status().into()),Some(switch(t,"pref-notifications","Mac notifications",s.prefs.desktop_notifications,|s| { let enabled=!s.prefs.desktop_notifications; if enabled { crate::notifications::enable(); } s.set_pref(|p|p.desktop_notifications=enabled); })))]))
         .child(weekly_brief(s, t))
+        .child(group(t,"recurring-tasks","Recurring tasks",Some("Create daily or weekly work for the selected business, including competitor and buying-signal watches."),vec![button(t,"open-recurring-tasks","Manage recurring tasks",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.close_settings(); s.show_page(Page::Channels); s.open_channel("recurring_tasks"); })]))
         .child(group(
             t,
             "composer-prefs",
@@ -1217,34 +1229,44 @@ fn pairing(s: &App, t: &Theme) -> Option<El> {
 
 // ---- Checks, shortcuts, account, privacy, about -----------------------------
 
-fn shortcuts(t: &Theme) -> El {
-    let line = |name: &str, keys: &[&str]| {
-        let mut k = row().gap(4.0).center_y();
-        for key in keys {
-            k = k.child(kbd(t, key));
-        }
-        row().w_full().px(16.0).py(12.0).center_y().child(label(name.to_string(), type_::XS, t.foreground).grow(1.0)).child(k)
-    };
-    col()
-        .w_full()
-        .gap(20.0)
-        .child(group(
-            t,
-            "keys-general",
-            "General",
-            None,
-            vec![
-                line("Open settings", &["⌘", ","]),
-                line("Toggle sidebar", &["⌘", "B"]),
-                line("Agent", &["⌘", "1"]),
-                line("Workspace", &["⌘", "2"]),
-                line("Refresh", &["⌘", "R"]),
-                line("Close a dialog or menu", &["Esc"]),
-            ],
-        ))
-        .child(group(t, "keys-agent", "Agent", None, vec![line("New chat", &["⌘", "N"]), line("Send message", &["Return"]), line("New line", &["Shift", "Return"])]))
+fn shortcuts(s: &App,t: &Theme) -> El {
+    let mut body=col().w_full().gap(8.0).child(label("Choose a shortcut, then press a key with Command, Control, or Option. Escape cancels. Return sends and Shift-Return inserts a new line, according to your Composer setting.",type_::XS,t.muted_foreground).wrap());
+    for command in crate::shortcuts::COMMANDS {
+        let command=*command;
+        let current=if s.shortcut_recording==Some(command) { "Press shortcut…".into() } else { s.prefs.binding(command).map(|b|b.label()).unwrap_or_else(||"Unassigned".into()) };
+        body=body.child(row().w_full().center_y().gap(8.0).py(8.0)
+            .child(label(command.title(),type_::SM,t.foreground).grow(1.0))
+            .child(button(t,&format!("bind-{}",command.key()),&current,Variant::Outline).on_press(move |s: &mut App|s.shortcut_recording=Some(command)))
+            .child(button(t,&format!("unbind-{}",command.key()),"Unassign",Variant::Ghost).on_press(move |s: &mut App|s.set_pref(|p|{p.shortcuts.insert(command.key().into(),None);})))
+            .child(button(t,&format!("reset-{}",command.key()),"Reset",Variant::Ghost).on_press(move |s: &mut App|{if let Err(error)=s.prefs.reset_shortcut(command){s.notice=Some(error);}else{s.set_pref(|_|{});}})));
+    }
+    body
 }
 
+fn remote_devices(s: &App,t: &Theme)->El {
+    let mut rows=vec![label("Create a one-use link for your own phone or other device. It grants your account access for up to 30 days. Keep the link private. It expires in five minutes. The server must already be reachable over HTTPS; this does not expose this Mac or create a tunnel.",type_::XS,t.muted_foreground).wrap(),
+        button(t,"create-device-invite","Create pairing link",Variant::Outline).on_press(|s: &mut App|{s.device_invitation=None;s.net.device_invitation();}),
+        button(t,"refresh-devices","Refresh devices",Variant::Ghost).on_press(|s: &mut App|s.net.remote_devices())];
+    if let Some(link)=&s.device_invitation {rows.push(copy_command(t,"device-link",link));}
+    match &s.remote_devices {
+        Load::Ready(v)=>{
+            if v["remoteReady"]!=true {rows.push(label("This server uses a local address. Configure APP_BASE_URL with your reachable HTTPS server before pairing a phone.",type_::XS,t.partial).wrap());}
+            for d in v["devices"].as_array().into_iter().flatten() {
+                let id=d["id"].as_str().unwrap_or_default().to_string();
+                rows.push(row().w_full().gap(8.0).center_y().child(label(format!("{} · {}",d["label"].as_str().unwrap_or("Device"),if d["active"]==true {"Access enabled"}else{"Access ended"}),type_::XS,t.foreground).grow(1.0).wrap())
+                    .child(button(t,&format!("revoke-device-{id}"),"Revoke",Variant::Outline).disabled(d["active"]!=true).on_press(move |s: &mut App|s.net.revoke_device(id.clone(),false))));
+            }
+            for d in v["invitations"].as_array().into_iter().flatten() {
+                let id=d["id"].as_str().unwrap_or_default().to_string();
+                rows.push(row().w_full().gap(8.0).child(label(format!("Unused link · expires {}",d["expires_at"].as_str().unwrap_or("soon")),type_::XS,t.muted_foreground).grow(1.0).wrap())
+                    .child(button(t,&format!("revoke-invite-{id}"),"Revoke link",Variant::Ghost).on_press(move |s: &mut App|{s.device_invitation=None;s.net.revoke_device(id.clone(),true);})));
+            }
+        },
+        Load::Failed(e)=>rows.push(label(e.clone(),type_::XS,t.wrong).wrap()),
+        _=>rows.push(label("Refresh to load signed-in devices.",type_::XS,t.muted_foreground)),
+    }
+    group(t,"remote-devices","Remote devices",None,rows)
+}
 fn account(s: &App, t: &Theme) -> El {
     let email = s.account_email.clone();
     let id_value = |v: Option<String>| match v {
@@ -1255,6 +1277,7 @@ fn account(s: &App, t: &Theme) -> El {
     col()
         .w_full()
         .gap(20.0)
+        .child(remote_devices(s,t))
         .child(shadows(
             row()
                 .key("account-card")
@@ -1293,7 +1316,7 @@ fn account(s: &App, t: &Theme) -> El {
                 "This Mac",
                 Some("Signed in. The session is kept between launches.".into()),
                 Some(small_button(t, "settings-sign-out", "Sign out").on_press(|s: &mut App| {
-                    s.settings = None;
+                    s.close_settings();
                     s.sign_out();
                 })),
             )],

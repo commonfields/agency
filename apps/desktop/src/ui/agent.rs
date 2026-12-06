@@ -2167,6 +2167,7 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
             let mut files = row().gap(6.0).flex_wrap();
             for (j, a) in m.attachments.iter().enumerate() {
                 files = files.child(attachment_chip(t, &format!("attachment-{i}-{j}"), &a.name, a.lines(), None));
+                if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-sent-{i}-{j}"),"View image",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
             }
             c = c.child(files);
         }
@@ -3531,6 +3532,7 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
         let mut files = row().gap(6.0).flex_wrap().mb(4.0).label("Attached files");
         for (j, a) in s.attachments.iter().enumerate() {
             files = files.child(attachment_chip(t, &format!("pending-{j}"), &a.name, a.lines(), Some(j)));
+            if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-attachment-{j}"),"Preview",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
         }
         stack = stack.child(files);
     }
@@ -4370,6 +4372,12 @@ pub fn command_menu_open(s: &App) -> bool {
 }
 
 pub fn layers(s: &App, t: &Theme, k: &Kit, layer: &mut Vec<El>) {
+    if let Some((image,aspect))=&s.capture_preview {
+        let mut content=col().w_full().gap(12.0).child(label("This is the reduced-resolution image the model will receive. Check for private information before sending. Closing this preview keeps it attached; remove the attachment to discard it.",type_::XS,t.muted_foreground).wrap());
+        if let Some(pixels)=image.pixels() {content=content.child(el().w_full().h((680.0/aspect).min(480.0)).pixels_fit(pixels,rune::SurfaceFit::Fit));}
+        Dialog::new("capture-preview","Captured window").width(740.0).fit().open(true).child(content).on_close(|s: &mut App|s.capture_preview=None).build(k,layer);
+    }
+
     if s.view == View::Agent && !s.chat_actions {
         if let Some(menu) = command_menu(s, t) { layer.push(menu); }
     }
@@ -4463,6 +4471,20 @@ fn chat_actions_menu(s: &App, t: &Theme) -> El {
             }))
             .disabled(s.brief_schedule.saving || !matches!(s.turn, Turn::Idle) || matches!(s.brief_schedule.value, Load::Loading))
             .on_press(|s: &mut App| s.toggle_brief_schedule()));
+    }
+    menu=menu.child(item("capture-window",if s.capturing_window {"Choose a window…"} else {"Capture a window"},&icons::PAPERCLIP).disabled(s.capturing_window || s.attachments.len()>=crate::chat::MAX_FILES).on_press(|s: &mut App| {s.capturing_window=true;s.chat_actions=false;s.net.capture_window(s.capture_scope());}));
+    if s.linked_prompt.is_some() {
+        menu = menu.child(item("use-linked-prompt","Use linked prompt in composer",&icons::LINK).on_press(|s: &mut App| { if let Some(prompt)=s.linked_prompt.take() { s.composer.replace_text(&prompt); s.chat_actions=false; s.notice=Some("Prompt from a link. Read it before sending.".into()); } }));
+    }
+    if !s.composer.text.trim().is_empty() {
+        let link=format!("openrecord://new?prompt={}",crate::api::enc(s.composer.text.trim()));
+        menu=menu.child(item("copy-prompt-link","Copy prompt link",&icons::LINK).on_press_tx(move |s: &mut App,tx| {tx.copy(link.clone());s.notice=Some("Prompt link copied. Anyone with it can read its text.".into());}));
+    }
+    if let Some(chat) = &s.chat_id {
+        let mode = s.chat_permission.as_ref().filter(|(id,_)| id == chat).map(|(_,m)|m.as_str());
+        menu = menu.child(item("chat-action-permissions", if s.chat_permission_busy { "Loading permissions…" } else { match mode { Some("READ_ONLY") => "Read only · switch to Assisted", Some(_) => "Assisted · switch to Read only", None => "Check chat permissions" } }, &icons::SHIELD)
+            .help("Read only: research reads. Assisted: drafts and proposals too. Sending and publishing always need approval. Stop active turns before changing permissions.")
+            .disabled(s.chat_permission_busy || !matches!(s.turn,Turn::Idle)).on_press(|s: &mut App| s.change_chat_permission()));
     }
     let menu = menu
         .anchored_fit(s.composer_slot.key("composer"), Side::Top, Align::Start, 12.0)

@@ -174,9 +174,14 @@ impl Origin {
     }
 }
 
-/// A text file sent with a message.
+#[derive(Debug,Clone,serde::Serialize,Deserialize,PartialEq)]
+#[serde(rename_all="camelCase")]
+pub struct ImagePayload {pub mime_type:String,pub data:String}
+/// A text file or user-selected image sent with a message.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Attachment {
+    #[serde(default)]
+    pub image:Option<ImagePayload>,
     #[serde(default)]
     pub name: String,
     #[serde(default, rename = "type")]
@@ -186,6 +191,7 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    pub fn size(&self)->usize {self.text.chars().count()+self.image.as_ref().map(|i|i.data.len()).unwrap_or(0)}
     pub fn lines(&self) -> usize {
         self.text.split('\n').count()
     }
@@ -214,7 +220,7 @@ pub fn read_attachment(path: &std::path::Path, used: usize) -> Result<Attachment
         "html" | "htm" => "text/html",
         _ => "text/plain",
     };
-    Ok(Attachment { name, kind: kind.into(), text })
+    Ok(Attachment { name, kind: kind.into(), text,image:None })
 }
 
 /// What one turn sends: the message, the model and any files.

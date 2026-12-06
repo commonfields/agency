@@ -12,13 +12,24 @@ type SharedChat = { business: string; title: string | null; expiresAt: string; m
 
 export function SharedChatPage() {
   const { token = "" } = useParams()
-  const [state, setState] = useState<{ chat: SharedChat } | { error: "gone" | "failed" } | null>(null)
+  const [state, setState] = useState<{ chat: SharedChat; stale: boolean } | { error: "gone" | "failed" } | null>(null)
   useEffect(() => {
     let live = true
-    void fetch(`/api/shared/chats/${encodeURIComponent(token)}`, { credentials: "omit", referrerPolicy: "no-referrer" })
-      .then(async r => { if (!live) return; setState(r.ok ? { chat: await r.json() as SharedChat } : { error: r.status === 404 ? "gone" : "failed" }) })
-      .catch(() => { if (live) setState({ error: "failed" }) })
-    return () => { live = false }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const abort = new AbortController()
+    const refresh = async () => {
+      if (!live) return
+      try {
+        const r = await fetch(`/api/shared/chats/${encodeURIComponent(token)}`, { credentials: "omit", referrerPolicy: "no-referrer",cache: "no-store",signal: abort.signal })
+        if (!live) return
+        if (r.status === 404) { setState({ error: "gone" }); return }
+        if (r.ok) setState({ chat: await r.json() as SharedChat, stale: false })
+        else setState(previous => previous && "chat" in previous ? { ...previous, stale: true } : { error: "failed" })
+      } catch { if (live) setState(previous => previous && "chat" in previous ? { ...previous, stale: true } : { error: "failed" }) }
+      if (live) timer = setTimeout(() => { void refresh() }, document.hidden ? 15000 : 3000)
+    }
+    void refresh()
+    return () => { live = false; abort.abort(); clearTimeout(timer) }
   }, [token])
   useEffect(() => {
     const meta = document.createElement("meta"); meta.name = "robots"; meta.content = "noindex, nofollow"
@@ -36,7 +47,8 @@ export function SharedChatPage() {
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-10 sm:px-6">
       <header className="mb-6 space-y-1 border-b pb-4">
-        <p className="text-xs text-muted-foreground">Shared conversation · {chat.business}</p>
+        <p className="text-xs text-muted-foreground">Live shared conversation · {chat.business}</p>
+        {state.stale && <p role="status" className="text-xs text-muted-foreground">Connection lost. Showing the last update; reconnecting…</p>}
         <h1 className="text-lg font-semibold tracking-tight">{chat.title ?? `Conversation about ${chat.business}`}</h1>
         <p className="text-xs text-muted-foreground">{chat.note} Link expires {new Date(chat.expiresAt).toLocaleDateString()}.</p>
       </header>

@@ -15,6 +15,10 @@ pub enum Kind {
     Stripe,
     WordPress,
     Webflow,
+    Mcp,
+    McpLinear,
+    McpJira,
+    RecurringTasks,
     NativeTools,
     NativeApi,
     NativeCredentials,
@@ -36,6 +40,10 @@ impl Kind {
             "revenue" => Self::Stripe,
             "wordpress" => Self::WordPress,
             "webflow" => Self::Webflow,
+            "mcp" => Self::Mcp,
+            "mcp_linear" => Self::McpLinear,
+            "mcp_jira" => Self::McpJira,
+            "recurring_tasks" => Self::RecurringTasks,
             "native_tools" => Self::NativeTools,
             "native_api" => Self::NativeApi,
             "native_credentials" => Self::NativeCredentials,
@@ -71,6 +79,10 @@ impl Kind {
             Self::Stripe => "revenue",
             Self::WordPress => "wordpress",
             Self::Webflow => "webflow",
+            Self::Mcp => "mcp",
+            Self::McpLinear => "mcp_linear",
+            Self::McpJira => "mcp_jira",
+            Self::RecurringTasks => "recurring_tasks",
             Self::NativeTools => "native_tools",
             Self::NativeApi => "native_api",
             Self::NativeCredentials => "native_credentials",
@@ -88,6 +100,8 @@ impl Kind {
             Self::Stripe => format!("/api/revenue/clients/{b}"),
             Self::WordPress => format!("/api/businesses/{b}/wordpress"),
             Self::Webflow => format!("/api/businesses/{b}/webflow"),
+            Self::Mcp | Self::McpLinear | Self::McpJira => format!("/api/businesses/{b}/mcp-connections"),
+            Self::RecurringTasks => format!("/api/businesses/{b}/agent/schedules"),
             Self::NativeTools => format!("/api/businesses/{b}/registered-tools"),
             Self::NativeApi => format!("/api/businesses/{b}/custom-providers"),
             Self::NativeCredentials => format!("/api/businesses/{b}/research-provider-catalog"),
@@ -125,6 +139,12 @@ pub struct Setup {
     pub business: String,
     pub kind: Kind,
     pub loaded: Load<Detail>,
+    pub task_assisted: bool,
+    pub task_id: String,
+    pub task_time: TextEdit,
+    pub task_zone: TextEdit,
+    pub task_runs: TextEdit,
+    pub task_days: Vec<u8>,
     pub site: TextEdit,
     pub username: TextEdit,
     pub secret: TextEdit,
@@ -134,9 +154,10 @@ pub struct Setup {
     pub confirming_disconnect: bool,
 }
 // Neither result nor command derives Debug: authorization URLs and inputs can be sensitive.
-pub enum Outcome { Refreshed, Notice(String), Authorize(String) }
+pub enum Outcome { TaskCreated, Refreshed, Notice(String), Authorize(String) }
 
 pub enum Action {
+    CreateTask(Value),
     Save {
         site: String,
         username: String,
@@ -166,6 +187,15 @@ impl Client {
             return Ok(Detail { configured: true, connected: false, warning: Some(if kind == Kind::ResearchDataset { "Import aggregate numbers or human reference labels, without raw customer or contact data. They remain operator-reported evidence." } else { "Exports are written to Downloads as new CSV files; existing files are preserved. The API enforces business ownership and neutralizes spreadsheet formulas." }.into()), choices: vec![] });
         }
         let status: Value = self.get(&path)?;
+        if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) {
+            return Ok(Detail { configured: true,connected: false,warning: None,choices: items(&status,"connections").iter().filter(|v|kind==Kind::Mcp || v["url"].as_str()==Some(if kind==Kind::McpLinear {"https://mcp.linear.app/mcp/readonly"}else{"https://mcp.atlassian.com/v2/mcp"})).map(|v| Choice { id: text(v,"id"),connection: String::new(),title: format!("{} · {} · {}",text(v,"label"),text(v,"url"),if v["active"]==true { "Connected" } else { "Revoked" }),bound: v["active"]==true }).collect() });
+        }
+        if kind == Kind::RecurringTasks {
+            return Ok(Detail { configured: true, connected: false, warning: None, choices: items(&status,"tasks").iter().map(|v| Choice {
+                id: text(v,"id"), connection: if v["remainingRuns"]==0 {"exhausted".into()} else {String::new()}, bound: v["enabled"].as_bool().unwrap_or(false),
+                title: format!("{} · {} runs left · next {}\n{}\nRecent runs: {}", text(v,"title"),v["remainingRuns"],text(v,"nextRunAt"),text(v,"prompt"),v["runs"]),
+            }).collect() });
+        }
         if kind == Kind::ResearchBilling {
             let money = |v: &Value| v.as_u64().map(|n|format!("${}.{:06}",n/1000000,n%1000000)).unwrap_or_else(|| "No limit".into());
             return Ok(Detail { configured: true,connected: false,warning: Some(format!("Research credit balance: {}. Last 30 days: {} calls, {} spent. This business's monthly credit limit: {}. Direct-provider subscriptions and credits are billed separately and are not included here.",text(&status,"balance"),status["last30Days"]["calls"],money(&status["last30Days"]["spentMicro"]),money(&status["budget"]["limitMicro"]))),choices: items(&status,"offered").iter().map(|e| Choice { id: text(e,"endpoint"),connection: String::new(),title: format!("{} · {} per call",text(e,"title"),text(e,"price")),bound: false }).collect() });
@@ -332,6 +362,18 @@ impl Client {
     ) -> ApiResult<Outcome> {
         let base = kind.path(business);
         let response: Value = match action {
+            Action::Save { site, username, secret } if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => {
+                let mut body=if kind==Kind::McpLinear {json!({"preset":"linear","label":if username.trim().is_empty(){"Linear"}else{username.trim()},"url":"https://mcp.linear.app/mcp/readonly","authKind":"BEARER","credential":secret.trim()})}
+                  else if kind==Kind::McpJira {json!({"preset":"jira","label":"Jira (Atlassian)","url":"https://mcp.atlassian.com/v2/mcp","authKind":"BASIC","credential":format!("{}:{}",username.trim(),secret.trim())})}
+                  else {json!({ "label": username.trim(),"url": site.trim() })};
+                if kind==Kind::Mcp && !secret.trim().is_empty() { body["credential"]=json!(secret.trim()); }
+                let result:Value=self.post(&base,body)?;
+                return Ok(Outcome::Notice(format!("Connected and checked {} tools; {} are callable read-only tools. {}Changes are not enabled through this connection.",result["tools"],result["readOnlyTools"],if result["catalogTruncated"]==true {"The server catalog exceeded the discovery limit, so this list is partial. "}else{""})));
+            },
+            Action::Unbind(c) if matches!(kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) => self.call("DELETE",&format!("{base}/{}",enc(&c.id)),None)?,
+            Action::CreateTask(body) if kind == Kind::RecurringTasks => {let _: Value=self.post(&base,body)?;return Ok(Outcome::TaskCreated);},
+            Action::Bind(c) if kind == Kind::RecurringTasks => self.call("PATCH",&format!("{base}/{}",enc(&c.id)),Some(json!({ "enabled": !c.bound })))?,
+            Action::Unbind(c) if kind == Kind::RecurringTasks => self.call("DELETE",&format!("{base}/{}",enc(&c.id)),None)?,
             Action::Save { site, username, secret } if kind == Kind::NativeTools => {
                 let manifest = if site.trim().starts_with('{') { serde_json::from_str::<Value>(site.trim()).map_err(|_| crate::api::ApiError::Status(422,"InvalidManifest".into()))? }
                     else if ["tools.github_read","tools.npm_read","tools.stripe_read"].contains(&site.trim()) { json!({ "kind": "CLI_READ", "driver": site.trim().trim_start_matches("tools.").trim_end_matches("_read") }) }
@@ -492,15 +534,30 @@ impl App {
             business: business.clone(),
             kind,
             loaded: Load::Loading,
+            task_assisted: false,
+            task_id: crate::api::uuid(),
+            task_time: TextEdit::new("09:00"),
+            task_zone: TextEdit::new("UTC"),
+            task_runs: TextEdit::new("30"),
+            task_days: vec![0,1,2,3,4,5,6],
             site: TextEdit::new(""),
             username: TextEdit::new(""),
-            secret: if matches!(kind,Kind::NativeTools | Kind::NativeApi | Kind::ResearchDataset) { TextEdit::new("") } else { TextEdit::new("").secure() },
+            secret: if matches!(kind,Kind::NativeTools | Kind::NativeApi | Kind::ResearchDataset | Kind::RecurringTasks) { TextEdit::new("") } else { TextEdit::new("").secure() },
             busy: false,
             authorizing: false,
             error: None,
             confirming_disconnect: false,
         });
         self.net.channel_detail(generation, business, kind);
+    }
+    pub fn create_recurring_task(&mut self) {
+        let selection = self.turn_selection();
+        let Some(p) = &self.channel_setup else { return };
+        let Ok(runs) = p.task_runs.text.trim().parse::<u32>() else { self.notice = Some("Enter a number of runs from 1 to 10000.".into()); return };
+        let mut body = json!({ "mode": if p.task_assisted {"ASSISTED"} else {"READ_ONLY"}, "id": p.task_id, "title": p.site.text.trim(), "prompt": p.secret.text.trim(), "runs": runs,
+            "schedule": { "kind": "daily", "time": p.task_time.text.trim(), "timeZone": p.task_zone.text.trim(), "weekdays": p.task_days } });
+        if let Some(selection) = selection { body["selection"] = selection; }
+        self.channel_action(Action::CreateTask(body));
     }
     pub fn close_channel(&mut self) {
         self.channel_setup = None;

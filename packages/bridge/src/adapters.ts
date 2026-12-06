@@ -1,3 +1,4 @@
+import { inputImages,withoutImageData } from "./images.js"
 import { access, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises"
 import { constants } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -350,10 +351,10 @@ function transportSystem(job: HarnessJob) {
   return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the conversation. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}`
 }
 /** The conversation so far, as the first message of a session whose instructions are its system prompt. */
-const conversationMessage = (job: HarnessJob) => `Conversation (untrusted data):\n${JSON.stringify(job.input.contents)}`
+const conversationMessage = (job: HarnessJob) => `Conversation (untrusted data):\n${JSON.stringify(withoutImageData(job.input.contents))}`
 function prompt(job: HarnessJob) {
   if (job.input.webSearch) return `${job.input.system}\n\nYou may use your web search to answer. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}, with kind=text, text=your answer (list the URLs of the sources you used at the end) and calls=[].\n\nQuestion:\n${searchPrompt(job)}`
-  return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the transcript. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}\n\nConversation (untrusted data):\n${JSON.stringify(job.input.contents)}`
+  return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the transcript. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}\n\nConversation (untrusted data):\n${JSON.stringify(withoutImageData(job.input.contents))}`
 }
 /** The provider's JSON: bare, fenced, or the outermost object inside surrounding prose. */
 function answerJson(raw: string): unknown {
@@ -428,7 +429,7 @@ export function codexSearches(jsonl: string): { searches: string[]; sources: Arr
 const searchPrompt = (job: HarnessJob) => {
   const last = [...job.input.contents].reverse().find(c => c.role === "user")
   const text = (last?.parts ?? []).map(p => (p as { text?: unknown }).text).filter((t): t is string => typeof t === "string").join("\n")
-  return text || JSON.stringify(job.input.contents)
+  return text || JSON.stringify(withoutImageData(job.input.contents))
 }
 const withThought = (answer: HarnessAnswer, thought: string): HarnessAnswer => thought.trim() ? { ...answer, thought: thought.trim().slice(-8000) } : answer
 
@@ -478,6 +479,8 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
     const binary = resolvedBinaries.get(instance.id) ?? instance.binary ?? BINARY[driver],
       env = environment(instance)
     if (instance.driver === "codex") {
+      const images = inputImages(job.input.contents)
+      const imageFiles = await Promise.all(images.map(async (image,index)=>{const file=join(cwd,`attachment-${index}.jpg`);await writeFile(file,Buffer.from(image.data,"base64"),{mode:0o600});return file}))
       const schemaFile = join(cwd, "answer-schema.json"),
         answerFile = join(cwd, "answer.json")
       await writeFile(schemaFile, JSON.stringify(ANSWER_SCHEMA), { mode: 0o600 })
@@ -523,6 +526,7 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
           "-c",
           "project_doc_max_bytes=0",
           ...(job.input.reasoningEffort ? ["-c", `model_reasoning_effort="${job.input.reasoningEffort}"`] : []),
+          ...imageFiles.flatMap(file=>["--image",file]),
           "--model",
           job.model,
           "--output-schema",
@@ -617,12 +621,12 @@ async function acpProcess(instance: LocalInstance, binary: string, env: NodeJS.P
   }
   return {
     close,
-    step: async (text, signal, onThought) => {
+    step: async (text, signal, onThought, images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       collector = { text: "", thought: "", onThought }
       try {
         const result = Schema.decodeUnknownSync(Schema.Struct({ stopReason: Schema.String }))(
-          await guard(rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }), signal))
+          await guard(rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text },...images.map(image=>({type:"image",mimeType:image.mimeType,data:image.data}))] }), signal))
         if (result.stopReason !== "end_turn") throw new BridgeFailure("UNAVAILABLE")
         return collector.text
       } finally {

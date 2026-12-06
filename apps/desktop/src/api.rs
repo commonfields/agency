@@ -1035,7 +1035,7 @@ impl Client {
         // This app draws generated views, so the agent may answer with ```ui blocks.
         body["surfaces"] = json!(["ui"]);
         if !out.attachments.is_empty() {
-            body["attachments"] = json!(out.attachments.iter().map(|a| json!({ "name": a.name, "type": a.kind, "text": a.text })).collect::<Vec<_>>());
+            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": a.text });if let Some(image)=&a.image {value["image"]=json!(image);}value}).collect::<Vec<_>>());
         }
         self.post::<Value>(&path, body).map(|_| ())
     }

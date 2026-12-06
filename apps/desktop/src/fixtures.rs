@@ -285,7 +285,7 @@ pub fn agent_compose(s: &mut App) {
         crate::chat::QueuedItem { id: "q1".into(), text: "Then draft the FAQ from the approved facts.".into() },
         crate::chat::QueuedItem { id: "q2".into(), text: "And send me the weekly brief.".into() },
     ] }));
-    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), text: "# Pricing\n\nStarter 49\nTeam 149\n".into() }];
+    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), image:None, text: "# Pricing\n\nStarter 49\nTeam 149\n".into() }];
     s.composer = rune::TextEdit::new("/camp");
 }
 
@@ -1423,7 +1423,7 @@ pub fn agent_artifact(s: &mut App) {
 }
 pub fn channels_wordpress(s: &mut App) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::WordPress,
+    s.channel_setup = Some(crate::channel_setup::Setup { task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::WordPress,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, choices: vec![], warning: None }),
         site: rune::TextEdit::new("https://northstar.test"), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
         busy: false, authorizing: false, error: None, confirming_disconnect: false });
@@ -1431,7 +1431,7 @@ pub fn channels_wordpress(s: &mut App) {
 /// A direct research provider with an explicitly granted account key; no network.
 pub fn channels_registered_tools(s: &mut App) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::NativeTools,
+    s.channel_setup = Some(crate::channel_setup::Setup { task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::NativeTools,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![
             crate::channel_setup::Choice { connection: "fixture-tool".into(), id: "fixture-tool".into(), title: "Company research · revision 2".into(), bound: true },
         ] }), site: rune::TextEdit::new("gtm.accounts"), username: rune::TextEdit::new("Buyer accounts"), secret: rune::TextEdit::new("Find matching company accounts before contact enrichment"),
@@ -1443,7 +1443,7 @@ pub fn channels_shared_research(s: &mut App) {
     if let Load::Ready(status) = &mut s.channel_status {
         status.research.push(crate::channel_status::Row { key: "apollo", mark: "apollo", title: "Apollo", purpose: "Target companies, hiring and decision-maker research.", identity: None, state: Some(crate::channel_status::State::Connected) });
     }
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Research("apollo"),
+    s.channel_setup = Some(crate::channel_setup::Setup { task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Research("apollo"),
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
             crate::channel_setup::Choice { connection: "fixture-shared".into(), id: "fixture-shared".into(), title: "Agency research".into(), bound: true },
         ] }), site: rune::TextEdit::new(""), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
@@ -1452,7 +1452,7 @@ pub fn channels_shared_research(s: &mut App) {
 
 pub fn channels_google(s: &mut App) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,
+    s.channel_setup = Some(crate::channel_setup::Setup { task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
             crate::channel_setup::Choice { connection: "fixture-google".into(), id: "sc-domain:northstar.test".into(), title: "northstar.test (whole domain)".into(), bound: true },
             crate::channel_setup::Choice { connection: "fixture-google".into(), id: "sc-domain:northstar.test".into(), title: "northstar.test · Marketing team".into(), bound: false },
@@ -1680,7 +1680,7 @@ pub fn agent_report_table(s: &mut App) {
 
 fn research_form(s: &mut App, kind: crate::channel_setup::Kind, site: &str, username: &str, content: &str, warning: &str) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup {
+    s.channel_setup = Some(crate::channel_setup::Setup { task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5],
         generation: 1, business: s.active.clone().unwrap(), kind,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: Some(warning.into()), choices: vec![] }),
         site: rune::TextEdit::new(site), username: rune::TextEdit::new(username),
@@ -1711,3 +1711,18 @@ pub fn channels_export(s: &mut App) {
 pub fn channels_billing(s: &mut App) {
     research_form(s, crate::channel_setup::Kind::ResearchBilling, "25.00", "", "", "Fixture: research credit balance $10.00. Monthly limit $25.00. Direct-provider credits and subscriptions are billed separately.");
 }
+
+// Native settings and connection forms, rendered without network or real secrets.
+pub fn settings_connections(s: &mut App) { settings(s,crate::state::SettingsPage::Integrations); }
+pub fn settings_linear(s: &mut App) { settings_mcp(s,crate::channel_setup::Kind::McpLinear); }
+pub fn settings_jira(s: &mut App) { settings_mcp(s,crate::channel_setup::Kind::McpJira); }
+fn settings_mcp(s: &mut App,kind:crate::channel_setup::Kind) {
+    settings_connections(s);
+    research_form(s,kind,"","","","No provider requests or credentials in this fixture.");
+    s.settings=Some(crate::state::SettingsPage::Integrations);
+    s.channel_setup.as_mut().unwrap().secret=rune::TextEdit::new("").secure();
+}
+pub fn recurring_tasks(s: &mut App) {
+    research_form(s,crate::channel_setup::Kind::RecurringTasks,"Competitor watch","","Read dated competitor evidence and explain what changed.","Each scheduled run appears as its own chat.");
+}
+pub fn settings_shortcuts(s: &mut App) { settings(s,crate::state::SettingsPage::Shortcuts); }

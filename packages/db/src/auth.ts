@@ -54,7 +54,7 @@ export const AuthRepositoryLive = Layer.effect(
   AuthRepository,
   Effect.map(PgClient.PgClient, (sql: SqlClient.SqlClient) => ({
     getSession: (token: string) =>
-      sql`SELECT user_id, account_id FROM sessions WHERE token_digest = ${sessionTokenDigest(token)} AND expires_at > now()`.pipe(
+      sql`SELECT s.user_id, s.account_id FROM sessions s JOIN account_users u ON u.account_id=s.account_id AND u.user_id=s.user_id WHERE s.token_digest = ${sessionTokenDigest(token)} AND s.expires_at > now()`.pipe(
         Effect.map((rows) => {
           const r = (rows as Array<Record<string, unknown>>)[0]
           if (!r) return null

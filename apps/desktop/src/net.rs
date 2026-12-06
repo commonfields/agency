@@ -36,6 +36,10 @@ pub enum Reply {
     ArchivedBusinesses(ApiResult<Vec<Business>>),
     /// A line for the notice strip.
     Notice(String),
+    WindowCaptured(String,Result<Option<crate::chat::Attachment>,String>),
+    RemoteDevices(ApiResult<serde_json::Value>),
+    DeviceInvitation(ApiResult<serde_json::Value>),
+    ChatPermission(String, ApiResult<serde_json::Value>),
     Chats(ApiResult<Vec<ChatSummary>>),
     Branched(String, ApiResult<crate::api::Conversation>),
     /// A chat undone from one of the person's messages: the business, that message's text, and the result.
@@ -535,6 +539,21 @@ impl Net {
         });
     }
 
+    pub fn chat_permission(&self, conversation: String, mode: Option<String>) {
+        self.spawn(move |c,send| {
+            let path = format!("/api/agent/conversations/{}/permissions",crate::api::enc(&conversation));
+            let result = if let Some(mode) = mode { c.call("PUT",&path,Some(serde_json::json!({ "mode": mode }))) } else { c.get(&path) };
+            send(Reply::ChatPermission(conversation,result));
+        });
+    }
+    pub fn capture_window(&self,scope:String) {self.spawn(move |_c,send|send(Reply::WindowCaptured(scope,crate::capture::window())));}
+    pub fn remote_devices(&self) { self.spawn(|c,send|send(Reply::RemoteDevices(c.get("/api/devices")))); }
+    pub fn device_invitation(&self) { self.spawn(|c,send|send(Reply::DeviceInvitation(c.post("/api/devices/invitations",serde_json::json!({}))))); }
+    pub fn revoke_device(&self,id:String,invite:bool) { self.spawn(move |c,send| {
+        let path=format!("/api/devices/{}{id}",if invite {"invitations/"}else{""});
+        let result:ApiResult<serde_json::Value>=c.call("DELETE",&path,None);
+        match result {Ok(_)=>send(Reply::RemoteDevices(c.get("/api/devices"))),Err(e)=>send(Reply::RemoteDevices(Err(e)))}
+    }); }
     pub fn usage(&self, days: u32) {
         self.spawn(move |c, send| send(Reply::Usage(days, c.usage(days))));
     }
