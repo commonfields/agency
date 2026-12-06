@@ -155,16 +155,29 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
                 }
             }
             if own {
+                let input_busy = busy || tab.dialog.is_some();
+                let prompt = tab
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.kind == "prompt");
                 content = content
                     .child(label(
-                        "Type into the focused field (kept private)",
+                        if prompt {
+                            "Reply to the prompt, then accept the dialog (kept private)"
+                        } else {
+                            "Type into the focused field (kept private)"
+                        },
                         type_::XS_MEDIUM,
                         t.foreground,
                     ))
                     .child(
                         TextInput::new(&b.private_input)
                             .label("Private browser input")
-                            .placeholder("Click a field in the page, then type here")
+                            .placeholder(if prompt {
+                                "Enter the prompt reply"
+                            } else {
+                                "Click a field in the page, then type here"
+                            })
                             .on_edit(|s: &mut App| &mut s.agent_browser.private_input)
                             .build(k)
                             .w_full(),
@@ -174,19 +187,19 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
                             .gap(8.0)
                             .child(
                                 button(t, "browser-type", "Type", Variant::Outline)
-                                    .disabled(busy || b.private_input.text.is_empty())
+                                    .disabled(input_busy || b.private_input.text.is_empty())
                                     .on_press(|s: &mut App| s.browser_type_private()),
                             )
                             .child(
                                 button(t, "browser-enter", "Enter", Variant::Outline)
-                                    .disabled(busy)
+                                    .disabled(input_busy)
                                     .on_press(|s: &mut App| {
                                         s.browser_input(json!({"kind":"key","key":"Enter"}))
                                     }),
                             )
                             .child(
                                 button(t, "browser-tab-key", "Tab", Variant::Outline)
-                                    .disabled(busy)
+                                    .disabled(input_busy)
                                     .on_press(|s: &mut App| {
                                         s.browser_input(json!({"kind":"key","key":"Tab"}))
                                     }),
@@ -194,7 +207,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
                             .child(
                                 button(t, "browser-scroll-up", "↑", Variant::Ghost)
                                     .help("Scroll up")
-                                    .disabled(busy)
+                                    .disabled(input_busy)
                                     .on_press(|s: &mut App| {
                                         s.browser_input(json!({"kind":"scroll","dy":-500}))
                                     }),
@@ -202,7 +215,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
                             .child(
                                 button(t, "browser-scroll-down", "↓", Variant::Ghost)
                                     .help("Scroll down")
-                                    .disabled(busy)
+                                    .disabled(input_busy)
                                     .on_press(|s: &mut App| {
                                         s.browser_input(json!({"kind":"scroll","dy":500}))
                                     }),

@@ -231,14 +231,14 @@ export const browserHostTick = (hostId: string, execute: BrowserExecutor) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
     const pending =
-      (yield* sql`SELECT 1 FROM browser_commands WHERE status='QUEUED' OR (status='RUNNING' AND host_id<>${hostId}) LIMIT 1`)[0]
+      (yield* sql`SELECT 1 FROM browser_commands WHERE status='QUEUED' OR (status='RUNNING' AND (host_id<>${hostId} OR created_at<now()-interval '60 seconds')) LIMIT 1`)[0]
     if (!pending) return false
     const lease =
       (yield* sql`INSERT INTO browser_host(id,owner,lease_until) VALUES(1,${hostId},now()+interval '15 seconds')
   ON CONFLICT(id) DO UPDATE SET owner=EXCLUDED.owner,lease_until=EXCLUDED.lease_until
   WHERE browser_host.lease_until<now() OR browser_host.owner=EXCLUDED.owner RETURNING owner`)[0]
     if (!lease) return false
-    yield* sql`UPDATE browser_commands SET status='INTERRUPTED',finished_at=now() WHERE status='RUNNING' AND host_id<>${hostId}`
+    yield* sql`UPDATE browser_commands SET status='INTERRUPTED',finished_at=now() WHERE status='RUNNING' AND (host_id<>${hostId} OR created_at<now()-interval '60 seconds')`
     yield* sql`UPDATE browser_commands SET status='EXPIRED',finished_at=now() WHERE status='QUEUED' AND start_before<=now()`
     yield* sql`UPDATE browser_actions SET status='UNKNOWN',finished_at=now() WHERE status IN ('QUEUED','RUNNING') AND id IN
   (SELECT id FROM browser_commands WHERE status IN ('INTERRUPTED','FAILED','CANCELLED','EXPIRED'))`

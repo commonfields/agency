@@ -123,7 +123,15 @@ suite("browser worker/API queue (real PostgreSQL)", () => {
       expired = await run(
         enqueueBrowser(scope, { operation: "input", text: "late" }),
       )
-    const old = randomUUID()
+    const old = randomUUID(),
+      host = randomUUID(),
+      own = await run(
+        enqueueBrowser(scope, { operation: "input", text: "lost lease" }),
+      )
+    await pool.query(
+      "UPDATE browser_commands SET status='RUNNING',host_id=$2,created_at=now()-interval '61 seconds' WHERE id=$1",
+      [own, host],
+    )
     await pool.query(
       "UPDATE browser_commands SET status='RUNNING',host_id=$2 WHERE id=$1",
       [id, old],
@@ -134,7 +142,7 @@ suite("browser worker/API queue (real PostgreSQL)", () => {
     )
     let calls = 0
     await run(
-      browserHostTick(randomUUID(), () =>
+      browserHostTick(host, () =>
         Effect.sync(() => {
           calls++
           return { ok: true }
@@ -142,6 +150,9 @@ suite("browser worker/API queue (real PostgreSQL)", () => {
       ),
     )
     expect(calls).toBe(0)
+    await expect(run(readBrowserResult(scope, own))).rejects.toThrow(
+      "INTERRUPTED",
+    )
     await expect(run(readBrowserResult(scope, id))).rejects.toThrow(
       "INTERRUPTED",
     )

@@ -1327,6 +1327,7 @@ export const browserHostInput = async (
 ) => {
   const tab = existingTab(ctx, sessionId, tabId)
   return tab.control.run("person", async () => {
+    if (tab.dialog) throw new Error("DIALOG_OPEN")
     if (tab.generation !== generation) throw new Error("STALE_BROWSER")
     tab.generation++
     tab.frame = null

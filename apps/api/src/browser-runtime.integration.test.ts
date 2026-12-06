@@ -3,7 +3,7 @@ import { fork, type ChildProcess } from "node:child_process"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { resolve, join } from "node:path"
-import { describe, it, expect } from "vitest"
+import { describe, it, expect, onTestFailed } from "vitest"
 import { ConfigProvider, Effect, Redacted, Schema } from "effect"
 import { PgClient } from "@effect/sql-pg"
 import { SqlClient } from "@effect/sql"
@@ -19,6 +19,10 @@ suite(
   "browser across separate worker/API processes (Chromium, no model calls)",
   () => {
     it("streams real frames and executes only the owner's approved action once", async () => {
+      let phase = "host setup"
+      onTestFailed(() => {
+        process.stderr.write(`Browser proof stopped at: ${phase}\n`)
+      })
       const pool = new pg.Pool({ connectionString: url }),
         db = PgClient.layer({ url: Redacted.make(url) })
       const secret = "TEST-cross-process-browser-secret-123456789012345"
@@ -85,8 +89,10 @@ suite(
             reject(new Error("Browser test host exited before startup"))
           })
         })
-        const tool = (name: string, input: Record<string, unknown> = {}) =>
-          run(browserCommand(scope, { kind: "TOOL", name, input }))
+        const tool = (name: string, input: Record<string, unknown> = {}) => {
+          phase = name
+          return run(browserCommand(scope, { kind: "TOOL", name, input }))
+        }
         const opened = await tool("browser_open", {
           url: "https://example.com",
           newTab: true,
@@ -104,6 +110,10 @@ suite(
           sessionId: Schema.UUID,
           tabId: Schema.String,
           title: Schema.String,
+          generation: Schema.NonNegativeInt,
+          dialog: Schema.NullOr(
+            Schema.Struct({ type: Schema.String, message: Schema.String }),
+          ),
         })
         const readStatus = (value: unknown) =>
           Schema.decodeUnknownSync(
@@ -191,6 +201,61 @@ suite(
         expect(readStatus((await tool("browser_status"))["tool"]).title).toBe(
           "Approved 1",
         )
+        await run(
+          browserCommand(scope, {
+            kind: "CONTROL",
+            sessionId: tab.sessionId,
+            tabId: tab.tabId,
+            owner: "agent",
+          }),
+        )
+        const modal = getProposal(
+          (
+            await tool("browser_evaluate", {
+              expression:
+                '(() => { setTimeout(() => window.prompt("Test private reply"), 10); return "ready" })()',
+            })
+          )["tool"],
+        )
+        await run(decideBrowserAction(scope, modal.id, modal.hash, true))
+        await run(awaitBrowserResult(scope, modal.id))
+        await run(
+          browserCommand(scope, {
+            kind: "CONTROL",
+            sessionId: tab.sessionId,
+            tabId: tab.tabId,
+            owner: "person",
+          }),
+        )
+        const withDialog = readStatus((await tool("browser_status"))["tool"])
+        phase = "reject page input during dialog"
+        expect(withDialog.dialog).toMatchObject({
+          type: "prompt",
+          message: "Test private reply",
+        })
+        await expect(
+          run(
+            browserCommand(scope, {
+              kind: "INPUT",
+              sessionId: tab.sessionId,
+              tabId: tab.tabId,
+              generation: withDialog.generation,
+              input: { kind: "key", key: "Enter" },
+            }),
+          ),
+        ).rejects.toThrow("UNAVAILABLE")
+        await run(
+          browserCommand(scope, {
+            kind: "DIALOG",
+            sessionId: tab.sessionId,
+            tabId: tab.tabId,
+            accept: true,
+            promptText: "TEST reply",
+          }),
+        )
+        expect(
+          readStatus((await tool("browser_status"))["tool"]).dialog,
+        ).toBeNull()
       } finally {
         if (child && child.exitCode === null) {
           const host = child
