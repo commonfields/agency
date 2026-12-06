@@ -34,7 +34,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
   .child(label("Open a public website",type_::XS_MEDIUM,t.foreground))
   .child(row().w_full().gap(8.0).child(TextInput::new(&b.address).label("Website address").placeholder("https://example.com").on_edit(|s:&mut App|&mut s.agent_browser.address).build(k).grow(1.0))
    .child(button(t,"agent-browser-open","Open",Variant::Outline).disabled(busy||b.address.text.trim().is_empty()).on_press(|s:&mut App|s.send_browser_command(json!({"kind":"OPEN","url":s.agent_browser.address.text.trim()})))))
-  .child(button(t,"agent-browser-refresh","Refresh",Variant::Ghost).disabled(busy).on_press(|s:&mut App|s.refresh_agent_browser()));
+  .child(row().child(button(t,"agent-browser-refresh","Refresh",Variant::Ghost).disabled(busy).on_press(|s:&mut App|s.refresh_agent_browser())));
     if let Some(error) = &b.error {
         content = content.child(
             label(error.clone(), type_::XS, t.wrong)

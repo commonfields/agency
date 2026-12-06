@@ -17,7 +17,7 @@ The local reader uses fixed browser roots, a closed-browser check and a private
 snapshot, never an arbitrary remote path or shell command. Snapshots are 0700
 directories with 0600 files and are deleted on normal completion or failure. A
 crash can leave a private temporary snapshot; the source browser remains untouched.
-The reader refuses symlinks, oversized databases and a nonempty WAL. Keychain
+The reader refuses symlinks, oversized databases and a nonempty, unreadable or linked transaction journals. Keychain
 passwords and derived keys are cleared after use. Cookies never enter chat or logs.
 
 The server receives cookies only through authenticated owner commands. Transport

@@ -190,6 +190,20 @@ fn source_metadata(path: &Path) -> Option<std::fs::Metadata> {
         .ok()
         .filter(|m| m.is_file() && !m.file_type().is_symlink())
 }
+fn quiet_journals(path: &Path) -> bool {
+    ["-wal", "-journal"].iter().all(|suffix| {
+        let journal = path.with_file_name(format!(
+            "{}{suffix}",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        match std::fs::symlink_metadata(journal) {
+            Ok(metadata) => {
+                metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == 0
+            }
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
+}
 fn snapshot(path: &Path) -> ApiResult<Snapshot> {
     #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -198,12 +212,7 @@ fn snapshot(path: &Path) -> ApiResult<Snapshot> {
             "Close the source browser and try again. Its cookie database could not be copied safely.",
         )
     };
-    if std::fs::metadata(path.with_file_name(format!(
-        "{}-wal",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    )))
-    .is_ok_and(|m| m.len() > 0)
-    {
+    if !quiet_journals(path) {
         return Err(error());
     }
     let dir =
@@ -234,11 +243,7 @@ fn snapshot(path: &Path) -> ApiResult<Snapshot> {
     let after = source_metadata(path).ok_or_else(error)?;
     if after.len() != metadata.len()
         || after.modified().ok() != metadata.modified().ok()
-        || std::fs::metadata(path.with_file_name(format!(
-            "{}-wal",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        )))
-        .is_ok_and(|m| m.len() > 0)
+        || !quiet_journals(path)
     {
         return Err(error());
     }
@@ -450,6 +455,13 @@ mod tests {
         drop(copied);
         assert!(!temporary.exists());
         std::fs::write(dir.join("cookies.sqlite-wal"), b"pending").unwrap();
+        assert!(snapshot(&source).is_err());
+        std::fs::remove_file(dir.join("cookies.sqlite-wal")).unwrap();
+        std::fs::write(dir.join("cookies.sqlite-journal"), b"pending rollback").unwrap();
+        assert!(snapshot(&source).is_err());
+        std::fs::remove_file(dir.join("cookies.sqlite-journal")).unwrap();
+        std::fs::write(dir.join("empty-wal"), b"").unwrap();
+        std::os::unix::fs::symlink(dir.join("empty-wal"), dir.join("cookies.sqlite-wal")).unwrap();
         assert!(snapshot(&source).is_err());
         std::fs::remove_file(dir.join("cookies.sqlite-wal")).unwrap();
         std::os::unix::fs::symlink(&source, dir.join("linked.sqlite")).unwrap();
