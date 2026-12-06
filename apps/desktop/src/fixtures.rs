@@ -153,7 +153,7 @@ pub fn agent(s: &mut App) {
     s.chat_id = Some("c1".into());
     s.catalog = Load::Ready(models());
     s.agent_model = Some("i1:claude-sonnet-5-5".into());
-    s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
 }
 
 /// The models the composer offers in scenes.
@@ -170,6 +170,14 @@ fn models() -> Vec<crate::chat::ModelOption> {
 }
 
 /// The reasoning effort picker open, "High" picked.
+/// A guest sent a message from the shared link; it waits for Send or Dismiss.
+pub fn agent_guest(s: &mut App) {
+    agent(s);
+    if let Load::Ready(c) = &mut s.conversation {
+        c.guest_messages.push(crate::api::GuestMessage { id: "g1".into(), name: "Dana from Northstar".into(), text: "Before we publish, can you check what our Google reviews say about pricing?".into() });
+    }
+}
+
 /// The agent asks to connect what it needs: a sign-in and a key, each in its own card.
 pub fn agent_connect(s: &mut App) {
     agent(s);
@@ -179,7 +187,7 @@ pub fn agent_connect(s: &mut App) {
         json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr2", "channel": "revenue", "name": "Stripe", "purpose": "To pull last month's revenue and paying customers", "key": null } }),
         json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr3", "channel": "apollo", "name": "Apollo", "purpose": "To find decision makers at the accounts showing buying signals", "key": { "how": "Create an API key", "url": "https://developer.apollo.io/keys", "example": "Your Apollo API key" } } }),
     ].iter().filter_map(crate::decisions::parse));
-    s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Our metrics".into()), revision: 3, session: None, messages: vec![
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Our metrics".into()), revision: 3, session: None, messages: vec![
         serde_json::from_value(json!({ "role": "user", "text": "What's our metrics?" })).unwrap(),
         serde_json::from_value(json!({ "role": "agent", "text": "Could you connect these first? Then I can look into it.",
             "decisions": [{ "type": "CONNECTION_REQUEST", "id": "cr1" }, { "type": "CONNECTION_REQUEST", "id": "cr2" }, { "type": "CONNECTION_REQUEST", "id": "cr3" }] })).unwrap(),
@@ -495,6 +503,7 @@ pub fn agent_ui_invalid(s: &mut App) {
 pub fn agent_helper(s: &mut App) {
     agent(s);
     let helper = Conversation {
+        guest_messages: Vec::new(),
         id: "s2".into(),
         title: Some("How others explain onboarding".into()),
         revision: 1,
@@ -598,7 +607,7 @@ pub fn overview_agent(s: &mut App) {
     s.chat_id = Some("c1".into());
     s.catalog = Load::Ready(models());
     s.agent_model = Some("i1:claude-sonnet-5-5".into());
-    s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
     s.ask_agent("Why did visits from AI assistants dip last week?");
 }
 

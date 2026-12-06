@@ -166,7 +166,7 @@ import { mcpApi, mcpGrantsApi } from "./mcp-server.js"
 import { aiTrafficFeedApi } from "./research/traffic-feed.js"
 import { mcpConnectionsApi } from "./mcp-client.js"
 import { playbooksApi } from "./playbooks.js"
-import { chatSharesApi } from "./chat-shares.js"
+import { chatSharesApi, pendingGuestMessages } from "./chat-shares.js"
 import { usageApi } from "./usage.js"
 import { decisionFeedbackApi } from "./decision-feedback.js"
 import { agentRollbackApi } from "./agent-rollback.js"
@@ -1441,7 +1441,10 @@ export const makeRoutes = () => {
       const req = yield* HttpServerRequest.HttpServerRequest
       const conversationId = new URL(req.url, "http://localhost").searchParams.get("conversationId") ?? undefined
       if (conversationId !== undefined && !isRouteId(conversationId)) return yield* json(422, malformed)
-      return yield* json(200, { conversation: yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId) }, { "cache-control": "no-store" })
+      const conversation = yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId)
+      // Messages guests sent from a shared link, waiting for the owner's Send or Dismiss.
+      const guestMessages = conversation ? yield* pendingGuestMessages(conversation.id) : []
+      return yield* json(200, { conversation: conversation ? { ...conversation, guestMessages } : conversation }, { "cache-control": "no-store" })
     })).pipe(Effect.catchAll(e => json(typeof e === "object" && e !== null && "_tag" in e && e._tag === "NotAuthenticated" ? 401 : 500, { _tag: "ConversationUnavailable" })))),
     HttpRouter.del("/api/businesses/:id/agent/conversation", withSession(session => Effect.gen(function*() {
       const { params } = yield* HttpRouter.RouteContext

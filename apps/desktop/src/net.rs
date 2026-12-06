@@ -123,6 +123,8 @@ pub enum Reply {
     ChannelDetail { generation: u64, result: ApiResult<crate::channel_setup::Detail> },
     ChannelAction { generation: u64, result: ApiResult<crate::channel_setup::Outcome> },
     /// A connection made from a chat card: a saved key, or the sign-in page to open.
+    /// A guest message was sent on or dismissed; Some carries the guest's name and text to run.
+    GuestAnswered { business: String, conversation: String, result: ApiResult<Option<(String, String)>> },
     CardConnect { key: String, channel: String, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
@@ -726,6 +728,9 @@ impl Net {
         self.spawn(move |c, send| send(Reply::PanelConversation(key, c.conversation(&business, Some(&id)))));
     }
 
+    pub fn guest_message(&self, business: String, conversation: String, id: String, send: bool) {
+        self.spawn(move |c, send_reply| send_reply(Reply::GuestAnswered { business: business.clone(), conversation: conversation.clone(), result: c.guest_message(&business, &conversation, &id, send) }));
+    }
     pub fn conversation(&self, business: String, id: String) {
         self.spawn(move |c, send| {
             let r = c.conversation(&business, Some(&id));

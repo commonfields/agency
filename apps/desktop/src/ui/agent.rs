@@ -1342,6 +1342,7 @@ fn chat_session(s: &App, t: &Theme, k: &Kit, layout: ChatLayout) -> El {
         .min_h(0.0)
         .children(if lit { window_light(s, t) } else { None })
         .child(body)
+        .children(if side { None } else { guest_messages(s, t, &business) })
         .child(composer(s, t, &business, slot, false))
 }
 
@@ -1386,7 +1387,48 @@ fn words_webview(s: &App, t: &Theme, k: &Kit, column: f32, business: &str) -> El
         .children(if lit { window_light(s, t) } else { None })
         .child(body)
         .children(words_working_status(s, t, k, column))
+        .children(guest_messages(s, t, business))
         .child(composer(s, t, business, ComposerSlot::Main, false))
+}
+
+/// Messages a guest sent from a shared link: nothing reaches the agent until Send.
+fn guest_messages(s: &App, t: &Theme, business: &str) -> Option<El> {
+    use crate::ui::widgets::{Variant, button};
+    let c = s.conversation.ready()?;
+    if c.guest_messages.is_empty() || s.chat_id.as_deref() != Some(c.id.as_str()) {
+        return None;
+    }
+    let mut list = col().w_full().max_w(s.prefs.chat_width.max()).gap(8.0).pb(8.0);
+    for m in &c.guest_messages {
+        let busy = s.guest_busy.as_deref() == Some(m.id.as_str()) || !matches!(s.turn, crate::state::Turn::Idle);
+        let (b1, c1, i1, b2, c2, i2) = (business.to_string(), c.id.clone(), m.id.clone(), business.to_string(), c.id.clone(), m.id.clone());
+        let dismiss = button(t, &format!("guest-dismiss-{}", m.id), "Dismiss", Variant::Outline);
+        let send = button(t, &format!("guest-send-{}", m.id), "Send to agent", Variant::Primary);
+        list = list.child(shadows(
+            col()
+                .key(format!("guest-{}", m.id))
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(12.0)
+                .border(1.0, t.border)
+                .fill(t.card)
+                .role("group")
+                .label("Message from a guest")
+                .child(label(format!("{} sent this from your shared link", m.name), type_::XS, t.muted_foreground))
+                .child(label(m.text.clone(), type_::SM, t.foreground).wrap().max_lines(8))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(el().grow(1.0))
+                        .child(if busy { dismiss.opacity(0.5) } else { dismiss.on_press(move |s: &mut App| { s.guest_busy = Some(i1.clone()); s.net.guest_message(b1.clone(), c1.clone(), i1.clone(), false); }) })
+                        .child(if busy { send.opacity(0.5) } else { send.on_press(move |s: &mut App| { s.guest_busy = Some(i2.clone()); s.net.guest_message(b2.clone(), c2.clone(), i2.clone(), true); }) }),
+                ),
+            &t.card_shadow,
+        ));
+    }
+    Some(row().w_full().justify_center().child(list))
 }
 
 /// Home's backdrop while idle: the chosen picture (or the built-in scene for

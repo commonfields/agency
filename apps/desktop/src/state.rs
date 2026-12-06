@@ -760,6 +760,8 @@ pub struct App {
     pub connect_signin: Option<(String, String)>,
     /// Why a card's connection failed, for that card.
     pub connect_error: Option<(String, String)>,
+    /// The guest message being answered.
+    pub guest_busy: Option<String>,
     /// Re-check measurement models, loaded when a re-check is opened.
     pub models: Load<Vec<String>>,
     pub model: Option<String>,
@@ -1007,6 +1009,7 @@ impl App {
             connecting: None,
             connect_signin: None,
             connect_error: None,
+            guest_busy: None,
             decision_error: None,
             models: Load::Idle,
             model: None,
@@ -4196,6 +4199,19 @@ impl App {
                 if let Some(channel) = made {
                     self.settle_connection(&channel);
                 }
+            },
+            Reply::GuestAnswered { business, conversation, result } => {
+                self.guest_busy = None;
+                match self.failed(result) {
+                    // The guest's words reach the agent as data, in this chat's own permission mode.
+                    Ok(Some((name, text))) if self.chat_id.as_deref() == Some(conversation.as_str()) => {
+                        self.composer.replace_text(&format!("A guest, {name}, asked through the shared link:\n\n{text}"));
+                        self.send_message(tx);
+                    }
+                    Ok(_) => {}
+                    Err(e) => if !e.is_empty() { self.notice = Some("Couldn't answer the guest's message. Try again.".into()); },
+                }
+                self.net.conversation(business, conversation);
             },
             Reply::CardConnect { key, channel, result } => {
                 let safe_error = result.as_ref().err().map(crate::channel_setup::error_message);

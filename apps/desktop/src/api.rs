@@ -240,6 +240,16 @@ pub struct Conversation {
     /// Set on a helper session: the session that started it.
     #[serde(default)]
     pub session: Option<crate::chat::SessionInfo>,
+    /// Messages a guest sent from a shared link, waiting for Send or Dismiss.
+    #[serde(default, rename = "guestMessages")]
+    pub guest_messages: Vec<GuestMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct GuestMessage {
+    pub id: String,
+    pub name: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
@@ -967,6 +977,12 @@ impl Client {
         // Helper sessions open from the chat that started them, so the history
         // lists only the person's own chats, as the web sidebar does.
         Ok(all.into_iter().filter(|c| c.parent_session_id.is_none()).collect())
+    }
+
+    /// Answers a guest's message: Send returns its name and text to run as a turn; Dismiss drops it.
+    pub fn guest_message(&self, business: &str, conversation: &str, id: &str, send: bool) -> ApiResult<Option<(String, String)>> {
+        let v: Value = self.post(&format!("/api/businesses/{}/agent/conversations/{}/guest-messages/{}/{}", enc(business), enc(conversation), enc(id), if send { "send" } else { "dismiss" }), json!({}))?;
+        Ok(send.then(|| (v["name"].as_str().unwrap_or("Guest").to_string(), v["text"].as_str().unwrap_or_default().to_string())))
     }
 
     pub fn conversation(&self, business: &str, id: Option<&str>) -> ApiResult<Option<Conversation>> {
