@@ -606,6 +606,7 @@ pub struct App {
     pub command_index: usize,
     pub timeline: crate::timeline::State,
     /// The composer's "+" menu and the dialogs it opens.
+    pub agent_browser: crate::agent_browser::Browser,
     pub capture_preview: Option<(crate::logos::Logo,f32)>,
     pub capturing_window: bool,
     pub remote_devices: Load<serde_json::Value>,
@@ -942,6 +943,7 @@ impl App {
             followup_error: None,
             command_index: 0,
             timeline: crate::timeline::State::default(),
+            agent_browser: crate::agent_browser::Browser::default(),
             capture_preview: None,
             capturing_window: false,
             remote_devices: Load::Idle,
@@ -3401,6 +3403,7 @@ impl App {
 
     /// Applies the replies that have landed; true when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        self.poll_agent_browser(tx);
         if let Some((key, channel)) = self.connect_signin.clone() {
             match crate::native_preview::authorization_result() {
                 0 => tx.wake_after(std::time::Duration::from_millis(500)),
@@ -3699,6 +3702,8 @@ impl App {
     fn apply(&mut self, reply: Reply, tx: &mut Tx) {
         let here = |s: &App, b: &str| s.active.as_deref() == Some(b);
         match reply {
+            Reply::AgentBrowser(business,id,result)=>self.apply_browser_snapshot(business,id,result),
+            Reply::BrowserRecordingSaved(result)=>{match self.failed(result){Ok(())=>self.notice=Some("Private browser recording saved.".into()),Err(error)=>{if !error.is_empty(){self.notice=Some(error);}}}},
             Reply::Restored(r) => match r {
                 Ok(()) => self.enter_workspace(),
                 Err(ApiError::Offline(_)) => {

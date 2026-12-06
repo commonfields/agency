@@ -1845,3 +1845,16 @@ mod rollback_tests {
         assert!(!r.summary().contains('·'));
     }
 }
+
+impl Client {
+    pub(crate) fn browser_recording_bytes(&self,business:&str,recording:&str)->ApiResult<Vec<u8>> {
+        use std::io::Read;
+        let path=format!("/api/businesses/{}/browser/recordings/{}",enc(business),enc(recording));
+        let mut request=self.agent.get(&format!("{}{}",self.base,path));
+        if let Some(session)=self.session(){request=request.set("Cookie",&format!("{SESSION_COOKIE}={session}"));}
+        let response=match request.call(){Ok(value)=>value,Err(ureq::Error::Status(401,_))=>{self.forget_session();return Err(ApiError::Unauthorized)},Err(ureq::Error::Status(code,_))=>return Err(ApiError::Status(code,"Recording unavailable".into())),Err(_)=>return Err(ApiError::Offline("Recording download failed".into()))};
+        if response.content_type()!="video/webm"{return Err(ApiError::Decode("Invalid recording format".into()))}
+        let mut bytes=Vec::new();response.into_reader().take(33_554_433).read_to_end(&mut bytes).map_err(|_|ApiError::Decode("Recording download failed".into()))?;
+        if bytes.len()>33_554_432 || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]){return Err(ApiError::Decode("Invalid or oversized recording".into()))}Ok(bytes)
+    }
+}

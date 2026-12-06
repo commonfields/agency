@@ -18,6 +18,7 @@ pub enum SideTab {
     #[default]
     Launcher,
     Browser,
+    AgentBrowser,
     Artifact(String),
     Helper(String),
     Analytics,
@@ -35,6 +36,7 @@ pub enum SideTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
     Browser,
+    AgentBrowser,
     Changes,
     Files,
     Analytics,
@@ -43,7 +45,7 @@ pub enum Launch {
 }
 
 impl Launch {
-    pub const ALL: [Launch; 6] = [Launch::Browser, Launch::Changes, Launch::Files, Launch::Analytics, Launch::Campaigns, Launch::Chat];
+    pub const ALL: [Launch; 7] = [Launch::Browser,Launch::AgentBrowser, Launch::Changes, Launch::Files, Launch::Analytics, Launch::Campaigns, Launch::Chat];
 }
 
 /// One chat's panel while another chat is on screen.
@@ -280,6 +282,7 @@ impl App {
     /// one already shows a page; the others are one tab each.
     pub fn launch(&mut self, what: Launch) {
         let tab = match what {
+            Launch::AgentBrowser=>{if self.general || self.active.is_none(){self.notice=Some("Choose a business before opening its agent browser.".into());return} self.refresh_agent_browser();SideTab::AgentBrowser},
             Launch::Browser => {
                 if self.side.browser.shown && self.side.browser.url.is_some() {
                     self.new_web_tab();

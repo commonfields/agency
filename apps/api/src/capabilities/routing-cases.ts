@@ -7,6 +7,19 @@
 export interface RoutingCaseDef { readonly id: string; readonly task: string; readonly expect: ReadonlyArray<string>; readonly avoid?: ReadonlyArray<string> }
 
 export const ROUTING_CASES: ReadonlyArray<RoutingCaseDef> = [
+  {"id": "browser_open-route", "task": "Open an interactive browser tab to inspect the signup flow", "expect": ["browser_open"]},
+  {"id": "browser_navigate-route", "task": "Navigate the interactive browser tab to another URL", "expect": ["browser_navigate"]},
+  {"id": "browser_snapshot-route", "task": "Inspect the current browser view with element references and a screenshot", "expect": ["browser_snapshot"]},
+  {"id": "browser_act-route", "task": "Prepare a browser click or typing interaction for owner approval", "expect": ["browser_act"]},
+  {"id": "browser_wait_for-route", "task": "Wait for text to appear in the browser tab", "expect": ["browser_wait_for"]},
+  {"id": "browser_evaluate-route", "task": "Prepare a JavaScript expression in the browser for owner approval", "expect": ["browser_evaluate"]},
+  {"id": "browser_resize-route", "task": "Resize the browser viewport to tablet dimensions", "expect": ["browser_resize"]},
+  {"id": "browser_set_appearance-route", "task": "Set the browser appearance to dark mode", "expect": ["browser_set_appearance"]},
+  {"id": "browser_dialog-route", "task": "Prepare accepting a browser confirmation dialog for owner approval", "expect": ["browser_dialog"]},
+  {"id": "browser_status-route", "task": "List the browser tabs and their pending actions", "expect": ["browser_status"]},
+  {"id": "browser_close-route", "task": "Close an unused agent controlled browser tab", "expect": ["browser_close"]},
+  {"id": "browser_record_start-route", "task": "Start recording the browser signup flow privately", "expect": ["browser_record_start"]},
+  {"id": "browser_record_stop-route", "task": "Stop recording and save the private browser video", "expect": ["browser_record_stop"]},
   { id: "campaign-new", task: "Create a campaign to get more trial signups from small agencies", expect: ["record_campaign_draft"] },
   { id: "campaign-edit", task: "Change the audience of the existing onboarding campaign draft to ops teams", expect: ["record_campaign_revision"] },
   { id: "campaign-run", task: "Start the campaign run for the approved campaign and show the next moves", expect: ["record_campaign_run"] },

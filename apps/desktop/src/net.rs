@@ -18,6 +18,8 @@ pub enum PublicationResult { Test(String), Inquiries(String), Withdrawn, Reporte
 pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
 
 pub enum Reply {
+    AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
+    BrowserRecordingSaved(ApiResult<()>),
     Restored(ApiResult<()>),
     SignedIn(ApiResult<()>),
     SignedOut,
@@ -1087,4 +1089,13 @@ fn follow_poll(c: &Client, request: &str, mut seq: i64, started: Instant, send: 
         }
         std::thread::sleep(Duration::from_millis(900));
     }
+}
+
+impl Net {
+ pub fn agent_browser_snapshot(&self,business:String,id:String,selected:Option<String>){self.spawn(move |c,send|{let result=c.agent_browser_snapshot(&business,selected.as_deref());send(Reply::AgentBrowser(business,id,result));});}
+ pub fn agent_browser_command(&self,business:String,id:String,selected:Option<String>,command:serde_json::Value){self.spawn(move |c,send|{let result=c.agent_browser_command(&business,command).and_then(|_|c.agent_browser_snapshot(&business,selected.as_deref()));send(Reply::AgentBrowser(business,id,result));});}
+}
+
+impl Net {
+ pub fn save_browser_recording(&self,business:String,recording:String,path:std::path::PathBuf){self.spawn(move |client,send|{let result=client.browser_recording_bytes(&business,&recording).and_then(|bytes|crate::agent_browser::write_recording(&path,&bytes));send(Reply::BrowserRecordingSaved(result));});}
 }

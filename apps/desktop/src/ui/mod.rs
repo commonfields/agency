@@ -3,6 +3,7 @@
 mod account_pages;
 mod ai_search;
 mod agent;
+mod agent_browser;
 /// The model-switch note between replies, for the web-view transcript too.
 pub(crate) use agent::handover as agent_handover;
 mod artifacts;
