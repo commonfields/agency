@@ -16,7 +16,7 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, row};
 use crate::icons;
 use crate::state::{App, Load};
 use crate::theme::{Theme, shadows, type_};
-use crate::ugc::{CatalogPost, Facet, FacetCount, Section, Sort, Example, Report, UgcResearch, compact};
+use crate::ugc::{CatalogPost, Facet, FacetCount, Section, Sort, Example, Report, UgcResearch, compact, watch_kind_title, WATCH_KINDS};
 use crate::ui::widgets::{
     Variant, button, empty_state_page, empty_viewport_room, failure, field_input, ico, icon_button, label,
     nav_highlight, page_header, skeleton, track_hover,
@@ -40,6 +40,7 @@ pub fn view(s: &App, t: &Theme) -> El {
             Section::Posts => posts_view(s, t),
             Section::Brands => brands_view(s, t),
             Section::Creators => creators_view(s, t),
+            Section::Working => working_view(s, t),
             Section::Saved => research_view(s, t),
         }))
         .scroll(ScrollSpec { stick_bottom: false });
@@ -61,6 +62,7 @@ fn post_filters(s: &App, t: &Theme) -> El {
         (Section::Posts, &icons::LAYOUT_GRID, "Posts", if v.query.is_filtered() { None } else { total }),
         (Section::Brands, &icons::BUILDING, "Brands", brands),
         (Section::Creators, &icons::USERS, "Creators", creators),
+        (Section::Working, &icons::GAUGE, "Working", s.ugc_catalog.working.ready().map(|w| w.outliers.len() as f64)),
         (Section::Saved, &icons::BOOKMARK_PLUS, "Saved research", saved),
     ] {
         let key = format!("ugc-nav-{section:?}");
@@ -239,21 +241,21 @@ fn posts_view(s: &App, t: &Theme) -> El {
         status = status.child(button(t, "ugc-clear-filters", "Clear all", Variant::Ghost).on_press(App::clear_ugc_filters));
     }
     if loading {
-        status = status.child(label("Loading… a filter the library has not answered before can take up to a minute.", type_::XS, t.muted_foreground));
+        status = status.child(label("Loading collected posts…", type_::XS, t.muted_foreground));
     } else if page.is_some_and(|p| p.stale) {
         status = status.child(label("The library did not answer, so this is the last copy OpenRecord kept.", type_::XS, t.muted_foreground));
     }
 
     let body = match (&v.page, page) {
         (_, Some(p)) if !p.posts.is_empty() => grid(s, t, &p.posts).opacity(if loading { 0.55 } else { 1.0 }),
-        (_, Some(_)) => empty_state_page("ugc-none-shell", 280.0, t, "ugc-none", "No posts match", "Try another search, or clear a filter.", None),
+        (_, Some(_)) => empty_state_page("ugc-none-shell", 280.0, t, "ugc-none", "No posts match", "Try another search, or collect posts under Working.", None),
         (Load::Failed(_), None) => failure(t, "ugc-library-unavailable", "The post library did not answer. OpenRecord has no earlier copy of this search yet.", |s: &mut App| s.load_ugc_catalog(false)),
         _ => grid_skeleton(t),
     };
     let ask = button(t, "ugc-what-to-make", "What UGC should we make?", Variant::Primary).on_press(|s: &mut App| s.ask_agent(
         "What UGC should we make for this business? Find posts from brands like ours with ugc.catalog_search (filter by our industry or topic, and by brands we compete with), look at which hooks and styles reach furthest for the creator's size, read the three strongest with ugc.catalog_post, and check anything I saved under Saved research with read_research_evidence. Recommend three formats to test, each with a hook line, a shot list and the posts it is based on, cited."));
     let header = row().w_full().gap(16.0).items_start().justify_between().flex_wrap()
-        .child(col().grow(1.0).min_w(280.0).child(page_header(t, "Creator posts", "Real TikTok and Instagram posts by brand, hook and style. Open one to see why it worked, save it for your research, or ask the agent to adapt it.")))
+        .child(col().grow(1.0).min_w(280.0).child(page_header(t, "Creator posts", "TikTok and Instagram posts collected for this business. Open one, save it, or ask for an original test based on it.")))
         .child(ask);
     col().key("ugc-posts").w_full().gap(14.0)
         .child(header)
@@ -261,6 +263,103 @@ fn posts_view(s: &App, t: &Theme) -> El {
         .child(industries)
         .child(status)
         .child(body)
+}
+
+fn watch_placeholder(kind: usize) -> &'static str {
+    match WATCH_KINDS.get(kind).copied() {
+        Some("tiktok_account" | "instagram_account") => "@handle",
+        Some("tiktok_search") => "A product or topic",
+        Some("meta_page") => "Meta page id",
+        Some("google_domain") => "domain.com",
+        _ => "What to collect",
+    }
+}
+
+fn working_heading(t: &Theme, title: &str) -> El {
+    label(title, type_::SM_MEDIUM, t.foreground).mt(8.0)
+}
+
+fn working_view(s: &App, t: &Theme) -> El {
+    let v = &s.ugc_catalog;
+    let ask = button(t, "ugc-draft-tests", "Draft three tests", Variant::Primary).on_press(|s: &mut App| s.ask_agent(
+        "Using ugc.outliers, ugc.format_stage and ugc.long_running_ads, recommend three original creator tests for this business. For each one give the hook to test, a shot list, the caption, and how we will measure it. Cite the collected posts or ads by their source link. Keep inspiration separate from evidence of sales."));
+    let header = row().w_full().gap(16.0).items_start().justify_between().flex_wrap()
+        .child(col().grow(1.0).min_w(280.0).child(page_header(t, "What is working", "Accounts, searches and ad pages you collect. Outlier hooks, format stage, and ads that have run 60 days.")))
+        .child(ask);
+    let mut kinds = row().gap(2.0).padding(2.0).radius(8.0).fill(t.accent).flex_wrap();
+    for (index, kind) in WATCH_KINDS.iter().enumerate() {
+        let on = v.watch_kind == index;
+        kinds = kinds.child(button(t, &format!("ugc-kind-{kind}"), watch_kind_title(kind), if on { Variant::Outline } else { Variant::Ghost }).checked(on)
+            .on_press(move |s: &mut App| s.ugc_catalog.watch_kind = index));
+    }
+    let input = field_input(&v.watch_input, type_::SM, t)
+        .key("ugc-watch-target")
+        .w_full()
+        .placeholder(watch_placeholder(v.watch_kind), t.muted_foreground)
+        .label("What to collect")
+        .on_edit(|s: &mut App| &mut s.ugc_catalog.watch_input)
+        .on_submit(|s: &mut App, _| s.add_ugc_watch());
+    let field = row().key("ugc-watch-field").h(32.0).grow(1.0).min_w(220.0).px(10.0).center_y().radius(8.0).border(1.0, t.border).child(input);
+    let add = button(t, "ugc-watch-add", "Add", Variant::Outline).on_press(App::add_ugc_watch);
+    let mut body = col().key("ugc-working").w_full().gap(14.0)
+        .child(header)
+        .child(kinds)
+        .child(row().w_full().gap(8.0).center_y().child(field).child(add));
+    match &v.working {
+        Load::Failed(_) => {
+            body = body.child(row().gap(10.0).center_y()
+                .child(label("The collected posts could not be read.", type_::SM, t.muted_foreground))
+                .child(button(t, "ugc-working-retry", "Try again", Variant::Outline).on_press(App::load_ugc_working)));
+        }
+        Load::Ready(page) => {
+            body = body.child(working_heading(t, "Watches"));
+            if page.watches.is_empty() {
+                body = body.child(label("None yet. Add an account, a search, or an ad page, then collect.", type_::SM, t.muted_foreground));
+            }
+            for watch in &page.watches {
+                let id = watch.id.clone();
+                let pull_id = id.clone();
+                let enabled = watch.enabled;
+                let status = watch.last_error.clone().filter(|e| !e.is_empty()).or(watch.last_status.clone()).unwrap_or_else(|| "Not collected".into());
+                body = body.child(row().w_full().gap(12.0).center_y()
+                    .child(col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(label(format!("{} · {}", watch_kind_title(&watch.kind), watch.target), type_::SM, t.foreground).truncate())
+                        .child(label(status, type_::XS, t.muted_foreground).truncate()))
+                    .child(button(t, &format!("ugc-watch-pull-{id}"), "Collect", Variant::Ghost).on_press(move |s: &mut App| s.pull_ugc_watch(pull_id.clone())))
+                    .child(button(t, &format!("ugc-watch-on-{id}"), if enabled { "On" } else { "Off" }, if enabled { Variant::Outline } else { Variant::Ghost })
+                        .on_press(move |s: &mut App| s.set_ugc_watch_enabled(id.clone(), !enabled))));
+            }
+            body = body.child(working_heading(t, "Outlier hooks"));
+            if page.outliers.is_empty() {
+                body = body.child(label("None yet. A multiple needs three counted posts from the same account.", type_::SM, t.muted_foreground));
+            }
+            for post in &page.outliers {
+                let open = post.clone();
+                let multiple = post.view_multiple.map(|n| format!("{n:.1}× usual")).unwrap_or_else(|| "Reach unknown".into());
+                body = body.child(row().w_full().gap(12.0).center_y()
+                    .child(label(format!("{} · {} · {multiple}", post.hook.as_deref().unwrap_or("Hook"), post.creator.as_deref().unwrap_or("account")), type_::SM, t.foreground).truncate().grow(1.0).min_w(0.0))
+                    .child(button(t, &format!("ugc-outlier-{}", post.slug), "Open", Variant::Ghost).on_press(move |s: &mut App| s.open_ugc_post(open.clone()))));
+            }
+            body = body.child(working_heading(t, "Format stage"));
+            if page.stages.is_empty() {
+                body = body.child(label("Not enough collected posts to call a stage.", type_::SM, t.muted_foreground));
+            }
+            for stage in &page.stages {
+                let multiple = stage.median_multiple.map(|n| format!(" · {n:.1}×")).unwrap_or_default();
+                body = body.child(label(format!("{} · {} · {:.0} accounts · {:.0} posts{multiple}", stage.hook, stage.stage, stage.accounts, stage.posts), type_::SM, t.foreground));
+            }
+            body = body.child(working_heading(t, "Long-running ads"));
+            if page.ads.is_empty() {
+                body = body.child(label("None collected that have run 60 days.", type_::SM, t.muted_foreground));
+            }
+            for ad in &page.ads {
+                let running = if ad.running { "still running" } else { "ended" };
+                body = body.child(label(format!("{} · {:.0} days · {running} · {}", ad.network, ad.days, ad.text.as_deref().unwrap_or("No copy")), type_::SM, t.foreground).wrap());
+            }
+        }
+        _ => body = body.child(label("Loading…", type_::SM, t.muted_foreground)),
+    }
+    body
 }
 
 fn chip(t: &Theme, key: &str, name: &str, count: Option<f64>, on: bool) -> El {

@@ -14,7 +14,12 @@ use crate::api::{
 pub enum PublicationAction { Test, Inquiries, Withdraw }
 pub enum PublicationResult { Test(String), Inquiries(String), Withdrawn, Reported }
 
+/// Where an attachment's bytes come from.
+pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
+
 pub enum Reply {
+    AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
+    BrowserRecordingSaved(ApiResult<()>),
     Restored(ApiResult<()>),
     SignedIn(ApiResult<()>),
     SignedOut,
@@ -30,13 +35,14 @@ pub enum Reply {
     UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
     UgcCreators(String, u64, ApiResult<crate::ugc::CreatorPage>),
     UgcSaved(String, String, ApiResult<crate::ugc::Saved>),
+    UgcWorking(String, u64, ApiResult<crate::ugc::Working>),
     AiSearchStarted(String, ApiResult<()>),
     /// A business's logo as RGBA, or None when its site declares none that reads.
     Logo(String, Option<(u32, u32, Vec<u8>)>),
     ArchivedBusinesses(ApiResult<Vec<Business>>),
     /// A line for the notice strip.
     Notice(String),
-    WindowCaptured(String,Result<Option<crate::chat::Attachment>,String>),
+    WindowCaptured(String,Result<Option<Vec<u8>>,String>),
     RemoteDevices(ApiResult<serde_json::Value>),
     DeviceInvitation(ApiResult<serde_json::Value>),
     ChatPermission(String, ApiResult<serde_json::Value>),
@@ -125,6 +131,8 @@ pub enum Reply {
     /// A connection made from a chat card: a saved key, or the sign-in page to open.
     /// A guest message was sent on or dismissed; Some carries the guest's name and text to run.
     GuestAnswered { business: String, conversation: String, result: ApiResult<Option<(String, String)>> },
+    /// An attached file finished uploading: its ID, what it is, type, name and preview; or why not.
+    Uploaded { local: String, result: Result<(String, String, &'static str, String, Option<Vec<u8>>), String> },
     CardConnect { key: String, channel: String, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
@@ -501,6 +509,12 @@ impl Net {
     /// One page of the library. While the library is still answering a new
     /// filter for the first time, it asks again every three seconds, for up to
     /// two minutes, and only then reports the page.
+    pub fn ugc_working(&self, business: String, generation: u64) {
+        self.spawn(move |c, send| { let result = c.ugc_working(&business); send(Reply::UgcWorking(business, generation, result)); });
+    }
+    pub fn ugc_watch(&self, business: String, generation: u64, path: String, body: serde_json::Value) {
+        self.spawn(move |c, send| { let result = c.ugc_watch(&business, &path, body); send(Reply::UgcWorking(business, generation, result)); });
+    }
     pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery, refresh: bool) {
         self.spawn(move |c, send| {
             let mut result = c.ugc_catalog(&business, &query, refresh);
@@ -549,6 +563,22 @@ impl Net {
         });
     }
     pub fn capture_window(&self,scope:String) {self.spawn(move |_c,send|send(Reply::WindowCaptured(scope,crate::capture::window())));}
+    /// Prepares an image or PDF off the interface thread, then uploads it.
+    pub fn upload_file(&self, local: String, business: String, source: UploadSource) {
+        self.spawn(move |c, send| {
+            let prepared = match source {
+                UploadSource::Path(path) => crate::uploads::prepare_file(&path),
+                UploadSource::Image(name, bytes) => crate::uploads::prepare_image(&name, &bytes),
+            };
+            let result = prepared.and_then(|file| c.upload(&business, &file).map(|(id, what)| (id, what, file.mime, file.name, file.thumb)).map_err(|e| match e {
+                crate::api::ApiError::Status(413, _) => "That file is too large. Images can be 10 MB and PDFs 20 MB.".to_string(),
+                crate::api::ApiError::Status(415, _) => "That file type can't be read. Attach a JPEG, PNG, WebP, GIF or PDF.".to_string(),
+                crate::api::ApiError::Offline(_) => "Couldn't reach OpenRecord to upload the file.".to_string(),
+                _ => "The file couldn't be uploaded. Try again.".to_string(),
+            }));
+            send(Reply::Uploaded { local, result });
+        });
+    }
     pub fn remote_devices(&self) { self.spawn(|c,send|send(Reply::RemoteDevices(c.get("/api/devices")))); }
     pub fn device_invitation(&self) { self.spawn(|c,send|send(Reply::DeviceInvitation(c.post("/api/devices/invitations",serde_json::json!({}))))); }
     pub fn revoke_device(&self,id:String,invite:bool) { self.spawn(move |c,send| {
@@ -1066,4 +1096,13 @@ fn follow_poll(c: &Client, request: &str, mut seq: i64, started: Instant, send: 
         }
         std::thread::sleep(Duration::from_millis(900));
     }
+}
+
+impl Net {
+ pub fn agent_browser_snapshot(&self,business:String,id:String,selected:Option<String>){self.spawn(move |c,send|{let result=c.agent_browser_snapshot(&business,selected.as_deref());send(Reply::AgentBrowser(business,id,result));});}
+ pub fn agent_browser_command(&self,business:String,id:String,selected:Option<String>,command:serde_json::Value){self.spawn(move |c,send|{let result=c.agent_browser_command(&business,command).and_then(|_|c.agent_browser_snapshot(&business,selected.as_deref()));send(Reply::AgentBrowser(business,id,result));});}
+}
+
+impl Net {
+ pub fn save_browser_recording(&self,business:String,recording:String,path:std::path::PathBuf){self.spawn(move |client,send|{let result=client.browser_recording_bytes(&business,&recording).and_then(|bytes|crate::agent_browser::write_recording(&path,&bytes));send(Reply::BrowserRecordingSaved(result));});}
 }

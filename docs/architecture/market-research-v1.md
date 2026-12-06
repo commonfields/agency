@@ -28,7 +28,7 @@ OpenRecord's agent researches other companies and AI answers with its own code. 
 | Company | `domain.registration`, `domain.dns`, `company.jobs` |
 | Social and community | `social.youtube`, `social.bluesky`, `community.hackernews` |
 | Short-form formats | `social.tiktok_post` (one public TikTok post: figures, followers, hook and style), `formats.compare` (TikTok posts, accounts found through search, and team figures for Instagram and others, grouped by hook and style with views per follower and save rate) |
-| UGC library | `ugc.catalog_search`, `ugc.catalog_post` read UGC Formats metadata and media links with attribution. Public searches expose at most 24 results. The desktop renders portrait covers and opens playback in the side panel. |
+| UGC library | `ugc.catalog_search`, `ugc.catalog_post`, `ugc.catalog_brands`, `ugc.catalog_creators`, `ugc.outliers`, `ugc.format_stage` and `ugc.long_running_ads` read posts and ads this business collected. Searches return at most 24 posts. Hooks are OpenRecord's reading of the caption. A view multiple needs three counted posts from that account. |
 | Local business | `local_business.plan`, `local_business.read`, `local_business.job` cover Maps search, public contacts and socials, reviews, Meta and Google ads, website research, geographic Maps rank, bulk discovery and TypeSafe Jev classification. Direct provider credentials are managed in desktop Channels → Research sources. |
 | Advertising and search | `ads.meta_library` (business's own Meta connection), `search.results` (the server's configured web search) |
 | AI visibility | `ai.answers` (the team's own subscriptions), `ai.visibility`, `ai.citations`, `ai.fact_check`, `ai.traffic` (uploaded logs) |

@@ -25,6 +25,7 @@ import {
   authenticateBridge,
   cancelHarnessConversation,
   completeHarnessJob,
+  harnessJobMedia,
   createPair,
   harnessCatalog,
   pollHarnessJobs,
@@ -79,7 +80,21 @@ export const harnessApi = (withSession: WithSession) => {
     conversationId: Schema.UUID,
     from: Schema.optional(Schema.Struct({ conversationId: Schema.UUID, through: Schema.Int.pipe(Schema.between(0, 199)) })),
   })
-  return HttpRouter.empty.pipe(
+  const media = HttpRouter.empty.pipe(
+    // A file a running job refers to; the job's own lease and input bound what is served.
+    HttpRouter.post(
+      "/api/bridge/jobs/:id/media",
+      bridge((identity) =>
+        Effect.gen(function* () {
+          const id = yield* routeId
+          const body = decode(Schema.Struct({ lease: Schema.String.pipe(Schema.maxLength(200)), upload: Schema.UUID }), yield* readJson)
+          if (!id || !body) return yield* invalid()
+          return yield* json(200, yield* harnessJobMedia(identity, id, body.lease, body.upload), { "cache-control": "no-store" })
+        })
+      )
+    )
+  )
+  return HttpRouter.concat(media, HttpRouter.empty.pipe(
     HttpRouter.get("/api/agent/conversation", operator(session => Effect.gen(function*() {
       const req = yield* HttpServerRequest.HttpServerRequest
       const id = new URL(req.url, "http://localhost").searchParams.get("conversationId") ?? undefined
@@ -285,5 +300,5 @@ export const harnessApi = (withSession: WithSession) => {
         })
       )
     )
-  )
+  ))
 }

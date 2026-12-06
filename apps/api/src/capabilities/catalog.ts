@@ -14,6 +14,21 @@ interface Meta {
  * whenNotToUse names the near-miss and the capability to use instead.
  */
 const META: Readonly<Record<string, Meta>> = {
+  prepare_connected_action:{ns:"work",title:"Prepare an exact connected-server action for human review",not:"Cannot approve, execute or replay an MCP action. Read-only tools use call_connected_tool.",cost:"metered",evidence:["proposal"]},
+  read_connected_action:{ns:"work",title:"Read an owned connected-server action receipt",not:"A server acknowledgement is not verification of the external outcome.",evidence:["none"]},
+  browser_open: {ns:"web",title:"Open an interactive browser tab",not:"Not needed for ordinary text reading; use read_web_page.",evidence:["observation"]},
+  browser_navigate: {ns:"web",title:"Navigate an interactive browser tab",not:"Not for a broad web search or for submitting a form.",evidence:["observation"]},
+  browser_snapshot: {ns:"web",title:"Inspect the current browser view",not:"Not permission to act; use browser_act to prepare a reviewed action.",evidence:["observation"]},
+  browser_act: {ns:"web",title:"Prepare a browser interaction for approval",not:"Never executes a click, typing or form action until the owner approves it.",evidence:["proposal"]},
+  browser_wait_for: {ns:"web",title:"Wait for browser content",not:"Not a polling loop or permission to submit something.",evidence:["observation"]},
+  browser_evaluate: {ns:"web",title:"Prepare a browser script for approval",not:"Never runs arbitrary page JavaScript without exact owner approval.",evidence:["proposal"]},
+  browser_resize: {ns:"web",title:"Resize the browser viewport",not:"Not a phone app or permission to change the website.",evidence:["none"]},
+  browser_set_appearance: {ns:"web",title:"Change browser light or dark appearance",not:"Not the application theme or a website code change.",evidence:["none"]},
+  browser_dialog: {ns:"web",title:"Prepare a browser dialog decision",not:"Not permission to accept or dismiss a site dialog without approval.",evidence:["proposal"]},
+  browser_status: {ns:"web",title:"Read browser tabs and pending actions",not:"Not proof that a pending or uncertain action ran.",evidence:["observation"]},
+  browser_close: {ns:"web",title:"Close an agent-controlled browser tab",not:"Never closes a tab controlled by the person.",evidence:["none"]},
+  browser_record_start: {ns:"web",title:"Start a private browser recording",not:"Not permission to record another user or expose private sessions.",evidence:["observation"]},
+  browser_record_stop: {ns:"web",title:"Save a private browser recording",not:"Not a public share link; recordings require the owner session.",evidence:["receipt"]},
   read_prospects: { ns:"work",title:"Read prospect lists, signals and email delivery",not:"Not proof of verified contacts, opt-in, customers or revenue.",evidence:["observation"] },
   create_prospect_list: { ns:"work",title:"Save a prospect list",not:"Not for contacting businesses.",evidence:["receipt"] },
   import_prospects: { ns:"work",title:"Import scoped Maps research into a prospect list",not:"Not an opt-in or contact verification.",evidence:["receipt"] },

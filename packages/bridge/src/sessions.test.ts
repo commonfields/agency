@@ -34,8 +34,8 @@ describe("warm session pool", () => {
 
   it("continues the same turn on one process, sending only the entries after its answer", async () => {
     const pool = new SessionPool(), f = fake()
-    expect(await pool.run("a", job(first), f.start, "FULL PROMPT", signal)).toEqual({ answer: "answer 1", warm: false })
-    expect(await pool.run("a", job(second), f.start, "FULL PROMPT", signal)).toEqual({ answer: "answer 2", warm: true })
+    expect(await pool.run("a", job(first), f.start, "FULL PROMPT", signal)).toMatchObject({ answer: "answer 1", warm: false })
+    expect(await pool.run("a", job(second), f.start, "FULL PROMPT", signal)).toMatchObject({ answer: "answer 2", warm: true })
     expect(f.started).toHaveLength(1)
     expect(f.started[0]!.sent[0]).toBe("FULL PROMPT")
     expect(f.started[0]!.sent[1]).toBe(continuationPrompt([result("TEST tool result")]))

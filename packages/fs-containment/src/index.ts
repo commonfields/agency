@@ -518,3 +518,5 @@ export { localVendorCliEnabled, runLocalGithubRead } from "./local-bridge-proces
 
 export { runLocalNpmRead, runLocalStripeRead, NpmPackagePattern } from "./local-bridge-process.js"
 export { vendorCliAvailable } from "./cli-home.js"
+
+export { prepareBrowserProfile } from "./browser-profile.js"

@@ -10,6 +10,7 @@ mod prompt_links;
 mod notifications;
 mod shortcuts;
 mod capture;
+mod uploads;
 mod account;
 mod ai_search;
 mod artifacts;
@@ -43,6 +44,7 @@ mod prefs;
 mod settings;
 mod setup;
 mod side;
+mod agent_browser;
 mod state;
 mod surface;
 mod theme;
@@ -178,6 +180,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-artifact", fixtures::agent_artifact),
     ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),
+    ("agent-browser", agent_browser::fixture),
+    ("agent-browser-human", agent_browser::fixture_human),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),
@@ -232,8 +236,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-account", fixtures::settings_account),
     ("settings-connections", fixtures::settings_connections),
     ("settings-linear", fixtures::settings_linear),
+    ("settings-external-actions", fixtures::settings_external_actions),
     ("settings-jira", fixtures::settings_jira),
     ("settings-shortcuts", fixtures::settings_shortcuts),
+    ("workflow-builder", ui::workflow_builder_fixture),
+    ("workflow-review", ui::workflow_review_fixture),
     ("recurring-tasks", fixtures::recurring_tasks),
     ("inbox", fixtures::inbox),
     ("inbox-long", fixtures::inbox_long),

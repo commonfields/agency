@@ -1051,9 +1051,32 @@ impl Client {
         // This app draws generated views, so the agent may answer with ```ui blocks.
         body["surfaces"] = json!(["ui"]);
         if !out.attachments.is_empty() {
-            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": a.text });if let Some(image)=&a.image {value["image"]=json!(image);}value}).collect::<Vec<_>>());
+            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": if a.text.trim().is_empty() { a.name.clone() } else { a.text.clone() } });if let Some(image)=&a.image {value["image"]=json!(image);}if let Some(id)=&a.upload {value["upload"]=json!(id);}value}).collect::<Vec<_>>());
         }
         self.post::<Value>(&path, body).map(|_| ())
+    }
+
+    /// Uploads one prepared image or PDF; returns its ID and a line saying what it is.
+    pub fn upload(&self, business: &str, file: &crate::uploads::Prepared) -> ApiResult<(String, String)> {
+        let mut req = self.agent.request("POST", &format!("{}/api/businesses/{}/agent/uploads?name={}", self.base, enc(business), enc(&file.name)))
+            .set("Accept", "application/json").set("X-OpenRecord-Desktop", "1").set("Content-Type", file.mime);
+        if let Some(s) = self.session() {
+            req = req.set("Cookie", &format!("{SESSION_COOKIE}={s}"));
+        }
+        let v: Value = match req.send_bytes(&file.bytes) {
+            Ok(r) => r.into_json().map_err(|e| ApiError::Decode(e.to_string()))?,
+            Err(ureq::Error::Status(401, _)) => { self.forget_session(); return Err(ApiError::Unauthorized); }
+            Err(ureq::Error::Status(code, r)) => return Err(ApiError::Status(code, r.into_string().unwrap_or_default())),
+            Err(ureq::Error::Transport(t)) => return Err(ApiError::Offline(t.to_string())),
+        };
+        let id = v["id"].as_str().ok_or_else(|| ApiError::Decode("upload id".into()))?.to_string();
+        let what = match (v["mimeType"].as_str(), v["pages"].as_i64(), v["readable"].as_bool()) {
+            (Some("application/pdf"), Some(n), Some(false)) => format!("PDF, {n} pages, scanned"),
+            (Some("application/pdf"), Some(n), _) => format!("PDF, {n} pages"),
+            (Some("application/pdf"), _, _) => "PDF".into(),
+            _ => "Image".into(),
+        };
+        Ok((id, what))
     }
 
     pub fn job(&self, request_id: &str) -> ApiResult<AgentJob> {
@@ -1820,5 +1843,18 @@ mod rollback_tests {
         assert_eq!(r.removed_messages, 4);
         assert_eq!(r.summary(), "Undone. OpenRecord withdrew 2 pending items, put 1 piece back as it was and stopped 1 helper. 1 item stayed because it was already decided or edited since.");
         assert!(!r.summary().contains('·'));
+    }
+}
+
+impl Client {
+    pub(crate) fn browser_recording_bytes(&self,business:&str,recording:&str)->ApiResult<Vec<u8>> {
+        use std::io::Read;
+        let path=format!("/api/businesses/{}/browser/recordings/{}",enc(business),enc(recording));
+        let mut request=self.agent.get(&format!("{}{}",self.base,path));
+        if let Some(session)=self.session(){request=request.set("Cookie",&format!("{SESSION_COOKIE}={session}"));}
+        let response=match request.call(){Ok(value)=>value,Err(ureq::Error::Status(401,_))=>{self.forget_session();return Err(ApiError::Unauthorized)},Err(ureq::Error::Status(code,_))=>return Err(ApiError::Status(code,"Recording unavailable".into())),Err(_)=>return Err(ApiError::Offline("Recording download failed".into()))};
+        if response.content_type()!="video/webm"{return Err(ApiError::Decode("Invalid recording format".into()))}
+        let mut bytes=Vec::new();response.into_reader().take(33_554_433).read_to_end(&mut bytes).map_err(|_|ApiError::Decode("Recording download failed".into()))?;
+        if bytes.len()>33_554_432 || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]){return Err(ApiError::Decode("Invalid or oversized recording".into()))}Ok(bytes)
     }
 }

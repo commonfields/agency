@@ -177,11 +177,24 @@ impl Origin {
 #[derive(Debug,Clone,serde::Serialize,Deserialize,PartialEq)]
 #[serde(rename_all="camelCase")]
 pub struct ImagePayload {pub mime_type:String,pub data:String}
-/// A text file or user-selected image sent with a message.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+/// A text file, image or PDF sent with a message. Images and PDFs are uploaded
+/// first and sent by `upload`; text files travel in `text`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct Attachment {
     #[serde(default)]
     pub image:Option<ImagePayload>,
+    /// The server's ID for an uploaded image or PDF.
+    #[serde(default)]
+    pub upload: Option<String>,
+    /// This app's own key while the file uploads; never sent.
+    #[serde(skip)]
+    pub local: String,
+    /// Still uploading: the message cannot be sent yet.
+    #[serde(skip)]
+    pub pending: bool,
+    /// A small preview of an uploaded image, never sent.
+    #[serde(skip)]
+    pub thumb: Option<ImagePayload>,
     #[serde(default)]
     pub name: String,
     #[serde(default, rename = "type")]
@@ -195,10 +208,27 @@ impl Attachment {
     pub fn lines(&self) -> usize {
         self.text.split('\n').count()
     }
+    /// What the chip says beside the name.
+    pub fn detail(&self) -> String {
+        if self.pending {
+            return "Uploading…".into();
+        }
+        match self.kind.as_str() {
+            "application/pdf" => {
+                let pages = self.text.split(", ").nth(1).and_then(|p| p.split(' ').next()).and_then(|n| n.parse::<usize>().ok());
+                pages.map_or_else(|| "PDF".into(), |n| format!("PDF, {n} page{}", if n == 1 { "" } else { "s" }))
+            }
+            k if k.starts_with("image/") => "Image".into(),
+            _ => {
+                let n = self.lines();
+                format!("{} line{}", crate::insights::int(n as f64), if n == 1 { "" } else { "s" })
+            }
+        }
+    }
 }
 
-/// At most three files, 80,000 characters together (`AgentMessageRequest`).
-pub const MAX_FILES: usize = 3;
+/// At most ten files; text files 80,000 characters together (`AgentMessageRequest`).
+pub const MAX_FILES: usize = 10;
 /// Pasted text longer than this becomes an attachment instead of filling the composer.
 pub const PASTE_AS_FILE_CHARS: usize = 1_500;
 pub const PASTE_AS_FILE_LINES: usize = 30;
@@ -220,7 +250,7 @@ pub fn read_attachment(path: &std::path::Path, used: usize) -> Result<Attachment
         "html" | "htm" => "text/html",
         _ => "text/plain",
     };
-    Ok(Attachment { name, kind: kind.into(), text,image:None })
+    Ok(Attachment { name, kind: kind.into(), text, ..Default::default() })
 }
 
 /// What one turn sends: the message, the model and any files.

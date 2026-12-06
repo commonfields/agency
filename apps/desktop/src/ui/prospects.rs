@@ -14,8 +14,24 @@ use crate::prospects::{Prospect, Workspace, parse_find};
 use crate::state::{App, Load};
 use crate::theme::{Theme, shadows, type_};
 
-/// Name, category, city, website, email, phone, flags, stage: fixed widths, the table scrolls sideways when narrow.
-const COLUMNS: [(&str, f32); 8] = [("Name", 248.0), ("Category", 140.0), ("City", 140.0), ("Website", 196.0), ("Email", 220.0), ("Phone", 150.0), ("Flags", 260.0), ("Stage", 112.0)];
+/// A tick, then name, category, city, website, email, phone, flags, stage.
+/// `width` is the fixed size, or the minimum when `grow` is set. Growing columns share the page.
+struct Col {
+    name: &'static str,
+    width: f32,
+    grow: bool,
+}
+const COLUMNS: [Col; 9] = [
+    Col { name: "", width: 44.0, grow: false },
+    Col { name: "Name", width: 160.0, grow: true },
+    Col { name: "Category", width: 120.0, grow: false },
+    Col { name: "City", width: 120.0, grow: false },
+    Col { name: "Website", width: 140.0, grow: true },
+    Col { name: "Email", width: 160.0, grow: true },
+    Col { name: "Phone", width: 130.0, grow: false },
+    Col { name: "Flags", width: 160.0, grow: true },
+    Col { name: "Stage", width: 100.0, grow: false },
+];
 const ROW_H: f32 = 40.0;
 
 fn action(t: &Theme, key: &str, title: &str, op: &str, body: serde_json::Value, busy: bool, variant: Variant) -> El {
@@ -48,7 +64,7 @@ fn segmented(t: &Theme, key: &str, items: &[(&str, bool)], pick: impl Fn(&mut Ap
     r
 }
 
-pub fn view(s: &App, t: &Theme) -> El {
+pub fn view(s: &App, t: &Theme, fill: bool) -> El {
     let v = &s.prospects;
     let tabs = segmented(t, "prospect-tabs", &[("Lists", v.tab == 0), ("Monitoring", v.tab == 1), ("Outreach", v.tab == 2)], |s: &mut App, i| s.prospects.tab = i);
     let header = row().w_full().gap(16.0).items_start().justify_between().flex_wrap()
@@ -58,9 +74,21 @@ pub fn view(s: &App, t: &Theme) -> El {
         .child(row().gap(8.0).center_y().child(tabs)
             .child(icon_button(t, "prospects-refresh", &icons::REFRESH_CW, "Refresh", false).on_press(App::refresh_prospects)));
     let mut page = col().key("prospects").w_full().gap(20.0).child(header);
+    if fill {
+        page = page.h_full().grow(1.0).min_h(0.0);
+    }
     match &v.data {
         Load::Ready(data) => {
-            page = page.child(match v.tab { 1 => monitors(s, t, data), 2 => outreach(s, t, data), _ => lists(s, t, data) });
+            let body = match v.tab {
+                1 => monitors(s, t, data),
+                2 => outreach(s, t, data),
+                _ => lists(s, t, data, fill),
+            };
+            page = if fill && v.tab != 0 {
+                page.child(col().key("prospect-rest").w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: false }))
+            } else {
+                page.child(body)
+            };
         }
         Load::Failed(error) => page = page.child(label(error, type_::SM, t.wrong).wrap()),
         _ => page = page.child(skeleton(t, 4)),
@@ -77,7 +105,7 @@ fn list_tabs(s: &App, t: &Theme, data: &Workspace, current: Option<&String>) -> 
         let on = current == Some(&l.id);
         let id = l.id.clone();
         tabs = tabs.child(col().key(format!("prospect-list-{}", l.id)).role("tab").checked(on).label(l.name.clone()).focusable(true).cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut App| { s.prospects.list = Some(id.clone()); s.prospects.offset = 0; s.prospects.selected = None; s.refresh_prospects(); })
+            .on_press(move |s: &mut App| { s.prospects.list = Some(id.clone()); s.prospects.offset = 0; s.prospects.selected = None; s.prospects.checked.clear(); s.refresh_prospects(); })
             .child(row().h(36.0).gap(6.0).center_y()
                 .child(label(&l.name, if on { type_::SM_MEDIUM } else { type_::SM }, if on { t.foreground } else { t.muted_foreground }))
                 .child(label(l.count.to_string(), type_::XS, t.muted_foreground)))
@@ -97,10 +125,13 @@ fn list_tabs(s: &App, t: &Theme, data: &Workspace, current: Option<&String>) -> 
     tabs
 }
 
-fn lists(s: &App, t: &Theme, data: &Workspace) -> El {
+fn lists(s: &App, t: &Theme, data: &Workspace, fill: bool) -> El {
     let v = &s.prospects;
     let current = v.list.as_ref().or_else(|| data.lists.first().map(|l| &l.id));
     let mut page = col().w_full().gap(14.0).child(list_tabs(s, t, data, current));
+    if fill {
+        page = page.grow(1.0).min_h(0.0);
+    }
     let Some(list) = current.cloned() else {
         return page.child(empty(t, "No lists yet", "Create a list with +, then find businesses for it, for example \"dentist in Austin, US\". OpenRecord searches open map data worldwide, with no account needed."));
     };
@@ -147,7 +178,30 @@ fn lists(s: &App, t: &Theme, data: &Workspace) -> El {
         return page.child(empty(t, if q.is_empty() { "This list is empty" } else { "No matches" },
             if q.is_empty() { "Find businesses above, for example \"cafe in Lisbon, PT\". Each one comes with its address, phone, website and social accounts where the map has them." } else { "Try another word, or clear the search." }));
     }
-    page = page.child(table(s, t, &rows));
+    let chosen: Vec<(String, String)> = rows.iter().filter(|p| v.checked.contains(&p.id)).map(|p| (p.id.clone(), p.name.clone())).collect();
+    if !chosen.is_empty() {
+        let n = chosen.len();
+        let ask_about = chosen.clone();
+        page = page.child(row().key("prospect-picked").w_full().gap(8.0).center_y()
+            .child(label(format!("{n} selected"), type_::SM_MEDIUM, t.foreground))
+            .child(el().grow(1.0))
+            .child(button(t, "prospect-ask-picked", "Ask the agent", Variant::Outline).on_press(move |s: &mut App| {
+                let lines = ask_about.iter().map(|(id, name)| format!("- {name} ({id})")).collect::<Vec<_>>().join("\n");
+                s.ask_agent(&format!("Read these prospects with read_prospects. Rank which to contact first, and say why for each:\n{lines}"));
+            }))
+            .child(button(t, "prospect-clear-picked", "Clear", Variant::Ghost).on_press(|s: &mut App| s.prospects.checked.clear())));
+    }
+    let table = table(s, t, &rows);
+    let scrolled = if fill {
+        col().key("prospect-table-scroll").w_full().grow(1.0).min_h(0.0).child(table).scroll_xy()
+    } else {
+        col().key("prospect-table-x").w_full().child(table).scroll_x()
+    };
+    let mut frame = col().key("prospect-table-frame").w_full().radius(10.0).clip_rounded(10.0).border(1.0, t.border).child(scrolled);
+    if fill {
+        frame = frame.grow(1.0).min_h(0.0);
+    }
+    page = page.child(frame);
     let first = data.offset + 1;
     page.child(row().w_full().gap(8.0).center_y().justify_between()
         .child(label(format!("{}–{} of this list. Map data © OpenStreetMap contributors.", first, data.offset + rows.len()), type_::XS, t.muted_foreground))
@@ -168,8 +222,9 @@ fn hairline(t: &Theme, k: f32) -> Color {
     t.border.alpha(t.border.a * k)
 }
 
-fn cell(t: &Theme, width: f32, last: bool, content: El) -> El {
-    let c = row().w(width).h_full().px(12.0).gap(8.0).center_y().min_w(0.0).child(content);
+fn cell(t: &Theme, col: &Col, last: bool, content: El) -> El {
+    let mut c = row().h_full().px(if col.width <= 44.0 { 4.0 } else { 12.0 }).gap(8.0).center_y().min_w(0.0).child(content);
+    c = if col.grow { c.w(0.0).grow(1.0).min_w(col.width) } else { c.w(col.width).shrink() };
     if last { c } else { c.border_sides([0.0, 1.0, 0.0, 0.0], hairline(t, 0.35)) }
 }
 
@@ -184,18 +239,51 @@ fn host(url: &str) -> String {
     url.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").trim_end_matches('/').to_string()
 }
 
-fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
-    let width: f32 = COLUMNS.iter().map(|(_, w)| w).sum();
-    let mut head = row().key("prospect-table-head").role("row").w(width).h(36.0).border_sides([0.0, 0.0, 1.0, 0.0], hairline(t, 0.6));
-    for (i, (name, w)) in COLUMNS.iter().enumerate() {
-        head = head.child(cell(t, *w, i + 1 == COLUMNS.len(), label(*name, type_::XS_MEDIUM, t.muted_foreground).role("columnheader")));
+fn tick(t: &Theme, on: bool) -> El {
+    let mut box_ = row().size(16.0, 16.0).radius(4.0).center().border(1.0, if on { t.primary } else { t.border });
+    if on {
+        box_ = box_.fill(t.primary).child(ico(&icons::CHECK, 12.0, t.primary_foreground));
     }
-    let mut body = col().w(width).child(head);
+    box_
+}
+
+fn checkbox(t: &Theme, key: &str, on: bool, name: String, toggle: impl Fn(&mut App) + 'static) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .h_full()
+        .center()
+        .role("checkbox")
+        .checked(on)
+        .label(name)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(toggle)
+        .child(tick(t, on))
+}
+
+fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
+    let ids: Vec<String> = rows.iter().map(|p| p.id.clone()).collect();
+    let all = !ids.is_empty() && ids.iter().all(|id| s.prospects.checked.contains(id));
+    let pick_all = ids.clone();
+    let mut head = row().key("prospect-table-head").role("row").w_full().h(36.0).border_sides([0.0, 0.0, 1.0, 0.0], t.border);
+    head = head.child(cell(t, &COLUMNS[0], false, checkbox(t, "prospect-check-all", all, "Select every business on this page".into(), move |s: &mut App| {
+        let on = pick_all.iter().all(|id| s.prospects.checked.contains(id));
+        if on {
+            for id in &pick_all { s.prospects.checked.remove(id); }
+        } else {
+            for id in &pick_all { s.prospects.checked.insert(id.clone()); }
+        }
+    })));
+    for (i, col) in COLUMNS.iter().enumerate().skip(1) {
+        head = head.child(cell(t, col, i + 1 == COLUMNS.len(), label(col.name, type_::XS_MEDIUM, t.muted_foreground).role("columnheader")));
+    }
+    let mut body = col().w_full().child(head);
     for (k, p) in rows.iter().enumerate() {
         let id = p.id.clone();
+        let id_tick = id.clone();
+        let on = s.prospects.checked.contains(&p.id);
         let hovered = s.row_hover.as_deref() == Some(format!("prospect:{}", p.id).as_str());
-        let mark = row().w(22.0).h(22.0).radius(11.0).center().border(1.0, hairline(t, 0.6))
-            .child(label(p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), type_::XS_MEDIUM, t.foreground));
         let email = p.public_email.clone().or_else(|| p.email.clone());
         let mut flags = row().gap(4.0).min_w(0.0);
         let mut kinds: Vec<&String> = p.signal_kinds.iter().filter(|k| k.as_str() != "EMAIL_FOUND").collect();
@@ -210,7 +298,10 @@ fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
             flags = flags.child(label(if p.checked_at.is_some() || p.website.is_none() { "—" } else { "Not checked" }, type_::XS, t.muted_foreground.alpha(0.7)));
         }
         let cells = [
-            row().gap(8.0).center_y().min_w(0.0).child(mark).child(label(&p.name, type_::SM_MEDIUM, t.foreground).truncate().min_w(0.0)),
+            checkbox(t, &format!("prospect-check-{}", p.id), on, format!("Select {}", p.name), move |s: &mut App| {
+                if !s.prospects.checked.remove(&id_tick) { s.prospects.checked.insert(id_tick.clone()); }
+            }),
+            label(&p.name, type_::SM_MEDIUM, t.foreground).truncate().min_w(0.0),
             faint(t, p.category.as_deref()),
             faint(t, p.city.as_deref()),
             faint(t, p.website.as_deref().map(host).as_deref()),
@@ -219,7 +310,7 @@ fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
             flags,
             label(stage_name(&p.stage), type_::SM_13, t.muted_foreground),
         ];
-        let mut line = row().key(format!("prospect-row-{}", p.id)).role("row").w(width).h(ROW_H)
+        let mut line = row().key(format!("prospect-row-{}", p.id)).role("row").w_full().h(ROW_H)
             .fill(if hovered { t.hover_tint } else { t.hover_tint.alpha(0.0) })
             .cursor(rune::Cursor::Pointer).focusable(true).label(p.name.clone())
             .on_hover_change(super::widgets::track_hover(format!("prospect:{}", p.id)))
@@ -227,12 +318,12 @@ fn table(s: &App, t: &Theme, rows: &[&Prospect]) -> El {
         if k + 1 < rows.len() {
             line = line.border_sides([0.0, 0.0, 1.0, 0.0], hairline(t, 0.4));
         }
-        for (i, ((_, w), content)) in COLUMNS.iter().zip(cells).enumerate() {
-            line = line.child(cell(t, *w, i + 1 == COLUMNS.len(), content));
+        for (i, (col, content)) in COLUMNS.iter().zip(cells).enumerate() {
+            line = line.child(cell(t, col, i + 1 == COLUMNS.len(), content));
         }
         body = body.child(line);
     }
-    col().key("prospect-table").w_full().child(body).scroll_x()
+    col().key("prospect-table").w_full().child(body)
 }
 
 fn flag_rank(kind: &str) -> u8 {
@@ -429,27 +520,50 @@ fn monitors(s: &App, t: &Theme, data: &Workspace) -> El {
 
 fn outreach(s: &App, t: &Theme, data: &Workspace) -> El {
     let v = &s.prospects;
+    let company = s.active_business().map(|b| b.name.clone()).unwrap_or_else(|| "This company".into());
+    let sending = if data.email_connected {
+        format!("Each card below is one email from {company} to one prospect. Approving queues those exact words. It sends only after that prospect has opted in, at most 20 a day. It is not a newsletter and it does not go to every business on a list.")
+    } else {
+        format!("Each card below is one email from {company} to one prospect. You can write and approve it before sending is connected. It sends only after that prospect has opted in. It is not a newsletter and it does not go to every business on a list.")
+    };
     let mut page = col().w_full().gap(16.0)
         .child(panel(t, "outreach-setup")
-            .child(label("Sending", type_::SM_MEDIUM, t.foreground))
-            .child(label(if data.email_connected { "Email sending is connected. Each email goes to one business, only after they opted in and you approved that exact email. At most 20 a day." }
-                else { "Connect email sending to send approved emails. You can draft and approve before that. This is one-to-one outreach, not a newsletter." }, type_::SM, t.muted_foreground).wrap())
+            .child(label("Emails to prospects", type_::SM_MEDIUM, t.foreground))
+            .child(label(sending, type_::SM, t.muted_foreground).wrap())
             .child(row().gap(12.0).flex_wrap().items_end()
                 .child(field(t, "outreach-sender", "Sender email", &v.sender, 260.0, |s| &mut s.prospects.sender))
                 .child(field(t, "outreach-postal", "Postal address (required in emails)", &v.address, 300.0, |s| &mut s.prospects.address)))
             .child(row().gap(8.0)
                 .child(action(t, "outreach-save-sender", "Save sender", "sender", json!({ "sender": v.sender.text.trim(), "postalAddress": v.address.text.trim() }), v.busy, Variant::Outline))
                 .child(button(t, "outreach-connect", "Connect email sending", Variant::Ghost).on_press(|s: &mut App| s.open_channel("resend")))));
-    if s.channel_setup.is_some() { page = page.child(super::channel_setup::view(s, t)); }
+    if s.channel_setup.is_some() {
+        page = page.child(col().key("outreach-connect-setup").w_full().max_w(760.0).child(super::channel_setup::view(s, t)));
+    }
+    if data.messages.is_empty() {
+        page = page.child(panel(t, "outreach-empty")
+            .child(label("No emails yet", type_::SM_MEDIUM, t.foreground))
+            .child(label("Open one business on Lists and save a draft for that business, or ask the agent to write one. A draft always belongs to that one prospect.", type_::SM, t.muted_foreground).wrap()));
+    }
     for m in &data.messages {
+        let known = data.prospects.iter().find(|p| p.id == m.prospect_id);
+        let name = if !m.prospect_name.is_empty() { m.prospect_name.clone() } else { known.map(|p| p.name.clone()).unwrap_or_else(|| m.recipient.clone()) };
         let mut card = panel(t, &format!("outreach-message-{}", m.id))
             .child(row().w_full().gap(8.0).center_y()
-                .child(label(&m.subject, type_::SM_MEDIUM, t.foreground).grow(1.0).min_w(0.0).truncate())
+                .child(label(format!("To {name}"), type_::SM_MEDIUM, t.foreground).grow(1.0).min_w(0.0).truncate())
                 .child(badge(t, state_name(&m.status), t.muted_foreground, t.accent, None)))
-            .child(label(format!("To {} from {}", m.recipient, m.sender), type_::XS, t.muted_foreground))
-            .child(label(&m.body, type_::SM_13, t.foreground).wrap().selectable(true));
-        if let Some(error) = &m.failure { card = card.child(label(error, type_::XS, t.wrong)); }
+            .child(label(format!("One email from {company} to {name}. The subject is the email's subject, not a report."), type_::XS, t.muted_foreground).wrap())
+            .child(label(format!("Subject: {}", m.subject), type_::SM_13, t.foreground).wrap())
+            .child(label(format!("To {} · from {}", m.recipient, m.sender), type_::XS, t.muted_foreground).wrap());
+        if let Some(p) = known {
+            card = card.child(label(format!("Their permission: {}. An address on their website is not permission to send.", state_name(&p.contact_state)), type_::XS, t.muted_foreground).wrap());
+        }
+        card = card.child(label(&m.body, type_::SM_13, t.foreground).wrap().selectable(true));
+        if let Some(error) = &m.failure { card = card.child(label(error, type_::XS, t.wrong).wrap()); }
         let mut buttons = row().gap(6.0);
+        if let Some(p) = known {
+            let id = p.id.clone();
+            buttons = buttons.child(button(t, &format!("outreach-open-{}", m.id), "Open this business", Variant::Outline).on_press(move |s: &mut App| s.open_prospect(&id)));
+        }
         if m.status == "DRAFT" { buttons = buttons.child(action(t, &format!("outreach-approve-{}", m.id), "Approve this email", "approve", json!({ "id": m.id }), v.busy, Variant::Primary)); }
         if ["DRAFT", "APPROVED"].contains(&m.status.as_str()) { buttons = buttons.child(action(t, &format!("outreach-cancel-{}", m.id), "Cancel", "cancel", json!({ "id": m.id }), v.busy, Variant::Ghost)); }
         page = page.child(card.child(buttons));

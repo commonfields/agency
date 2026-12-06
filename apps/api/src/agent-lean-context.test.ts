@@ -30,10 +30,28 @@ describe("what a general business turn costs before any conversation", () => {
     expect(modelRequestBytes({ contents: [], tools, system })).toBeLessThanOrEqual(EXECUTION_LIMITS.requestBytes / 2)
   })
 
+  it("loads reviewed connections only when relevant and retains them on follow-ups", () => {
+    expect(turnPlan(null, "What should we focus on this week?").tools.map(t=>t.name)).not.toContain("prepare_connected_action")
+    for(const message of ["Create an issue in Linear", "Comment on this Jira issue", "Use our connected server"])
+      expect(turnPlan(null,message).tools.map(t=>t.name)).toContain("prepare_connected_action")
+    expect(turnPlan(null,"Continue",[{role:"agent",text:"prepare_connected_action saved a request"}]).tools.map(t=>t.name)).toContain("read_connected_action")
+  })
+
   it("offers the crawler only on turns about websites, competitors or what pages say", () => {
     const names = (m: string) => turnPlan(null, m).tools.map(t => t.name)
     expect(names("Crawl our competitor's website and list their prices")).toContain("crawl_website")
     expect(names("What should we focus on this week?")).not.toContain("crawl_website")
+  })
+
+  it("loads browser tools for interactive work and keeps them on follow-ups", () => {
+    const names = (message: string) => turnPlan(null, message).tools.map(t => t.name)
+    expect(names("What should we focus on this week?")).not.toContain("browser_act")
+    for (const message of ["Use the browser to check the signup flow", "Click the pricing link", "Take a screenshot of the page", "Check this login form"])
+      expect(names(message)).toContain("browser_act")
+    const history = [{ role: "user" as const, text: "Use the browser to check the signup flow" }]
+    expect(turnPlan(null, "Continue", history).tools.map(t => t.name)).toContain("browser_snapshot")
+    expect(turnPlan(null, "Continue", [{ role: "agent", text: "browser_snapshot returned a public page" }]).tools.map(t => t.name)).toContain("browser_act")
+    expect(turnPlan(null, "Inspect this live page").system).toContain("Never claim a prepared action executed")
   })
 
   it("offers market research tools only on turns about competitors, growth, search or campaigns", () => {

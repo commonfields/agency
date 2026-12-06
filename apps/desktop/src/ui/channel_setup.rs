@@ -27,10 +27,11 @@ pub fn view(s: &App, t: &Theme) -> El {
                     Kind::McpLinear => "Connect Linear MCP",
                     Kind::McpJira => "Connect Jira MCP",
                     Kind::RecurringTasks => "Recurring tasks",
+                    Kind::Workflows => "Workflows",
                     Kind::NativeTools => "Registered tools",
                     Kind::NativeApi => "Import a direct API",
                     Kind::NativeCredentials => "Connect a provider",
-                    Kind::NativeActions => "Review exact API requests",
+                    Kind::NativeActions => "Review external actions",
                     Kind::ResearchDataset => "Import research data",
                     Kind::ResearchExport => "Export research CSV",
                     Kind::ResearchBilling => "Research credits and budget",
@@ -90,14 +91,14 @@ pub fn view(s: &App, t: &Theme) -> El {
         );
     }
     if p.busy {
-        return body.child(label("Saving connection…", type_::SM, t.foreground));
+        return body.child(label(if p.kind==Kind::Workflows {"Saving workflow…"}else{"Saving connection…"}, type_::SM, t.foreground));
     }
     let detail = match &p.loaded {
         Load::Ready(d) => d,
         Load::Failed(e) => return body.child(label(e.clone(), type_::XS, t.wrong).wrap()),
         _ => {
             return body.child(label(
-                "Loading connection settings…",
+                if p.kind==Kind::Workflows {"Loading workflows…"}else{"Loading connection settings…"},
                 type_::XS,
                 t.muted_foreground,
             ));
@@ -112,13 +113,17 @@ pub fn view(s: &App, t: &Theme) -> El {
     if matches!(p.kind,Kind::Mcp | Kind::McpLinear | Kind::McpJira) {
         let k=super::kit(t);
         let (help,name,credential,key_url)=match p.kind {
-            Kind::McpLinear=>("Connect Linear’s official read-only MCP endpoint. Use a restricted Linear API key or an OAuth access token. Limit its teams and scopes in Linear. The key stays encrypted for this business and is never sent to the agent.","Connection name","Linear API key or OAuth access token",Some("https://linear.app/settings/account/security")),
-            Kind::McpJira=>("Connect Atlassian’s official MCP server for Jira and Confluence. Enter your account email and an API token. Your organization administrator must enable API-token authentication and the token needs the required read scopes. Atlassian permissions still apply. Only read-only tools are callable here.","Atlassian account email","Atlassian API token",Some("https://id.atlassian.com/manage-profile/security/api-tokens")),
-            _=>("Connect a trusted Streamable HTTP MCP server at a public HTTPS URL. Its tools are listed before saving. Only tools it declares read-only can be used. Bearer tokens are encrypted. Revoke access here at any time.","Server name","Bearer token (optional)",None),
+            Kind::McpLinear=>("Connect Linear’s official MCP server. Use a restricted Linear API key or an OAuth access token. Limit its teams and scopes in Linear. The key stays encrypted for this business and is never sent to the agent.","Connection name","Linear API key or OAuth access token",Some("https://linear.app/settings/account/security")),
+            Kind::McpJira=>("Connect Atlassian’s official MCP server for Jira and Confluence. Enter your account email and an API token. Your organization administrator must enable API-token authentication and the token needs the required read scopes. Atlassian permissions still apply. Read-only access is the default; changes require your explicit approval.","Atlassian account email","Atlassian API token",Some("https://id.atlassian.com/manage-profile/security/api-tokens")),
+            _=>("Connect a trusted Streamable HTTP MCP server at a public HTTPS URL. Its tools are listed before saving. Read-only access is the default. Enable reviewed changes only for a trusted server. Bearer tokens are encrypted. Revoke access here at any time.","Server name","Bearer token (optional)",None),
         };
-        body=body.child(label(help,type_::XS,t.muted_foreground).wrap());
+        body=body.child(label(help,type_::XS,t.muted_foreground).wrap())
+            .child(row().gap(8.0)
+                .child(button(t,"mcp-read-only","Read only",if !p.mcp_reviewed_actions {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|{if let Some(p)=s.channel_setup.as_mut(){p.mcp_reviewed_actions=false;}}))
+                .child(button(t,"mcp-reviewed","Review each change",if p.mcp_reviewed_actions {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|{if let Some(p)=s.channel_setup.as_mut(){p.mcp_reviewed_actions=true;}})))
+            .child(label("Changes are saved for your review. The agent cannot approve or send them. Your provider’s scopes and permissions still apply.",type_::XS,t.muted_foreground).wrap());
         if p.kind==Kind::Mcp {body=body.child(TextInput::new(&p.site).label("HTTPS MCP endpoint").placeholder("https://tools.example.com/mcp").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().site).build(&k).w_full());}
-        else {body=body.child(label(if p.kind==Kind::McpLinear {"https://mcp.linear.app/mcp/readonly"}else{"https://mcp.atlassian.com/v2/mcp"},type_::XS,t.muted_foreground).wrap());}
+        else {body=body.child(label(if p.kind==Kind::McpLinear {if p.mcp_reviewed_actions {"https://mcp.linear.app/mcp"}else{"https://mcp.linear.app/mcp/readonly"}}else{"https://mcp.atlassian.com/v2/mcp"},type_::XS,t.muted_foreground).wrap());}
         body=body.child(label(name,type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.username).label(name).placeholder(if p.kind==Kind::McpJira {"you@company.com"} else {"Connection name"}).on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().username).build(&k).w_full())
             .child(label(credential,type_::XS_MEDIUM,t.foreground)).child(TextInput::new(&p.secret).label(credential).placeholder("Paste token securely").on_edit(|s: &mut App| &mut s.channel_setup.as_mut().unwrap().secret).build(&k).w_full());
         let mut actions=row().gap(8.0);
@@ -133,6 +138,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         }
         return body;
     }
+    if p.kind == Kind::Workflows { return body.child(super::workflows::view(s,t,&detail)); }
     if p.kind == Kind::RecurringTasks {
         let k = super::kit(t);
         body = body.child(label("The agent runs this on the days and time you choose, each run in its own chat. Missed runs are skipped and nothing is published without your approval.",type_::XS,t.muted_foreground).wrap())
@@ -177,6 +183,10 @@ pub fn view(s: &App, t: &Theme) -> El {
     }
     if p.kind == Kind::NativeActions {
         for (i, action) in detail.choices.iter().enumerate() {
+            let open=p.expanded_action.as_deref()==Some(action.id.as_str());
+            let action_id=action.id.clone();
+            body=body.child(row().child(button(t,&format!("review-external-request-{i}"),if open {"Hide request"}else{"Review request"},Variant::Outline).on_press(move |s:&mut App|{if let Some(p)=s.channel_setup.as_mut(){p.expanded_action=if open {None}else{Some(action_id.clone())};}})));
+            if !open {body=body.child(label(action.title.lines().next().unwrap_or("External request"),type_::XS,t.foreground).wrap());continue;}
             let approve = action.clone();
             let cancel = action.clone();
             body = body.child(col().w_full().gap(8.0)
@@ -185,7 +195,7 @@ pub fn view(s: &App, t: &Theme) -> El {
                     .child(button(t,&format!("approve-native-request-{i}"),"Approve and send once",Variant::Primary).disabled(!action.bound).on_press(move |s: &mut App| s.channel_action(Action::Bind(approve.clone()))))
                     .child(button(t,&format!("cancel-native-request-{i}"),"Cancel request",Variant::Outline).disabled(!action.bound).on_press(move |s: &mut App| s.channel_action(Action::Unbind(cancel.clone()))))));
         }
-        if detail.choices.is_empty() { body = body.child(label("No API requests have been prepared for this business.",type_::SM,t.muted_foreground)); }
+        if detail.choices.is_empty() { body = body.child(label("No external actions have been prepared for this business.",type_::SM,t.muted_foreground)); }
         return body;
     }
     if matches!(p.kind, Kind::NativeApi | Kind::NativeCredentials | Kind::ResearchDataset | Kind::ResearchExport) {
@@ -293,13 +303,16 @@ pub fn view(s: &App, t: &Theme) -> El {
                     _ => "https://openrouter.ai/keys",
                 };
                 body = body.child(
-                    button(
-                        t,
-                        "research-provider-dashboard",
-                        "Open provider dashboard",
-                        Variant::Outline,
-                    )
-                    .on_press_tx(move |s: &mut App, tx| s.open_source(url, tx)),
+                    row().child(
+                        button(
+                            t,
+                            "research-provider-dashboard",
+                            "Open provider dashboard",
+                            Variant::Outline,
+                        )
+                        .self_start()
+                        .on_press_tx(move |s: &mut App, tx| s.open_source(url, tx)),
+                    ),
                 );
             }
         } else {

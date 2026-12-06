@@ -30,6 +30,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
             None => browser(s, t, k),
         },
         SideTab::Browser => browser(s, t, k),
+        SideTab::AgentBrowser=>super::agent_browser::view(s,t,k),
         SideTab::Launcher => launcher(s, t),
         SideTab::Analytics | SideTab::Page(crate::state::Page::Overview) => col().key("side-analytics").w_full().grow(1.0).min_h(0.0).child(super::overview::view(s, t, true)),
         SideTab::CampaignBrief => match s.campaign_editor {
@@ -64,6 +65,15 @@ pub fn view(s: &App, t: &Theme, k: &Kit, lead: f32) -> El {
                     .fill(t.background)
                     .child(super::agent::side_session(s, t, k)),
             ),
+        SideTab::Page(crate::state::Page::Prospects) => col()
+            .key("side-prospects")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(16.0)
+            .pt(12.0)
+            .pb(12.0)
+            .child(super::prospects::view(s, t, true)),
         SideTab::Page(page) => scrolled("side-workspace-page", col().w_full().px(24.0).pt(16.0).pb(24.0).child(super::pages::view_page(s, t, *page))),
         SideTab::Files => files(s, t),
         SideTab::Changes => changes(s, t),
@@ -176,7 +186,7 @@ fn tab_face(s: &App, item: &SideTab) -> (&'static rune::Icon, String) {
         SideTab::CampaignBrief => (&icons::BRIEFCASE, "Campaign brief".into()),
         SideTab::Page(crate::state::Page::Campaigns) => (&icons::NAV_CAMPAIGNS, "Campaigns".into()),
         SideTab::Page(crate::state::Page::Prospects) => (&icons::NAV_CAMPAIGNS, "Prospects".into()),
-        SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "UGC".into()),
+        SideTab::Page(crate::state::Page::Ugc) => (&icons::NAV_UGC, "Library".into()),
         SideTab::Page(page) => (&icons::PANEL_RIGHT, page.label().into()),
         SideTab::Files => (&icons::FOLDER, "Files".into()),
         SideTab::Changes => (&icons::GIT_COMPARE, "Changes".into()),
@@ -184,6 +194,7 @@ fn tab_face(s: &App, item: &SideTab) -> (&'static rune::Icon, String) {
         SideTab::Chat => (&icons::MESSAGES_SQUARE, "Side chat".into()),
         SideTab::Launcher => (&icons::PLUS, "New tab".into()),
         SideTab::Browser => (&icons::GLOBE, "Browser".into()),
+        SideTab::AgentBrowser=>(&icons::GLOBE,"Agent browser".into()),
     }
 }
 
@@ -352,6 +363,7 @@ fn launcher(s: &App, t: &Theme) -> El {
     for what in Launch::ALL {
         let (icon, name, about): (&'static rune::Icon, &str, &str) = match what {
             Launch::Browser => (&icons::GLOBE, "Browser", "Websites and the chat's landing pages"),
+            Launch::AgentBrowser=>(&icons::GLOBE,"Agent browser","Watch research, take control, and approve exact browser actions"),
             Launch::Changes => (&icons::GIT_COMPARE, "Changes", "What the agent changed, version by version"),
             Launch::Files => (&icons::FOLDER, "Files", "Pages, drafts and documents from this chat"),
             Launch::Analytics => (&icons::NAV_ANALYTICS, "Analytics", "The business's numbers beside the chat"),

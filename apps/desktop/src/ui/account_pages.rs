@@ -80,6 +80,17 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
             None,
             Some(if u.without_counts > 0.0 { format!("{} turns reported none", int(u.without_counts)) } else { format!("{} in, {} out", tokens(u.tokens_in), tokens(u.tokens_out)) }),
         ),
+        kit::tile(
+            t,
+            "u-cache",
+            "Cache hit rate",
+            u.cache_hit.map_or_else(|| "Not reported".into(), |r| format!("{}%", (r * 100.0).round())),
+            None,
+            Some(match (u.cached, u.cache_hit) {
+                (Some(c), Some(_)) => format!("{} from cache", tokens(Some(c))),
+                _ => "When models report it".into(),
+            }),
+        ),
         kit::tile(t, "u-cost", "Estimated model cost", usd(u.usd), None, Some(if u.unpriced > 0.0 { format!("{} turns on unpriced models", int(u.unpriced)) } else { "At this server's prices".into() })),
         kit::tile(t, "u-research", "Research charged", usd(Some(u.research_usd)), None, Some(format!("{} provider calls", int(u.research_calls)))),
         kit::tile(t, "u-answers", "AI answers collected", int(u.answers), None, Some(format!("{} {}", u.checks.len(), if u.checks.len() == 1 { "provider" } else { "providers" }))),
@@ -98,7 +109,7 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
     let daily = kit::panel(t, "u-daily-card", "Agent turns per day", Some(format!("Last {} days, peak {}", u.days, int(peak))), None, 0.0, col().w_full().gap(8.0).child(bars).child(axis));
 
     let nothing = |rows: &Vec<Vec<El>>| rows.is_empty();
-    const MODEL: [Column; 5] = [column("Model", 0.0, false), column("Turns", 56.0, true), column("Tokens in", 80.0, true), column("Tokens out", 80.0, true), column("Est. cost", 80.0, true)];
+    const MODEL: [Column; 6] = [column("Model", 0.0, false), column("Turns", 56.0, true), column("Tokens in", 80.0, true), column("Tokens out", 80.0, true), column("Cache hits", 80.0, true), column("Est. cost", 80.0, true)];
     let rows: Vec<Vec<El>> = u
         .by_model
         .iter()
@@ -113,6 +124,7 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
                 kit::faint(t, int(m.turns)),
                 kit::faint(t, tokens(m.tokens_in)),
                 kit::faint(t, tokens(m.tokens_out)),
+                kit::faint(t, m.cache_hit.map_or_else(|| "Not reported".into(), |r| format!("{}%", (r * 100.0).round()))),
                 if m.priced { kit::num(t, usd(m.usd)) } else { kit::faint(t, "Not priced") },
             ]
         })

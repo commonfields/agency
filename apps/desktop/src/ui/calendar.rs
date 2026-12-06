@@ -46,7 +46,12 @@ fn mark(t: &Theme, item: &CalendarItem) -> El {
     }
 }
 
-fn entry(t: &Theme, item: &CalendarItem) -> El {
+fn press_item(id: String) -> impl Fn(&mut App) + 'static {
+    move |s: &mut App| s.calendar_pick_item(id.clone())
+}
+
+fn entry(t: &Theme, item: &CalendarItem, on: bool) -> El {
+    let id = item.id.clone();
     let (word, ink, soft) = tone(t, item);
     let when = match item.at {
         Some(at) => format::local_day_time(at).1,
@@ -65,7 +70,18 @@ fn entry(t: &Theme, item: &CalendarItem) -> El {
         .key(format!("cal-{}", item.id))
         .w_full()
         .gap(10.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(8.0)
         .center_y()
+        .role("button")
+        .label(item.title.clone())
+        .checked(on)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .fill(if on { t.accent } else { t.accent.alpha(0.0) })
+        .hover(t.hover_tint)
+        .on_press(press_item(id))
         .child(label(when, type_::XS.features("'tnum' 1"), t.muted_foreground).w(52.0))
         .child(mark(t, item))
         .child(text)
@@ -74,7 +90,8 @@ fn entry(t: &Theme, item: &CalendarItem) -> El {
 
 /// One item inside a day cell of the grid: a tinted card with a status bar on
 /// its left, the time and platform on top and the title under it.
-fn grid_entry(t: &Theme, item: &CalendarItem) -> El {
+fn grid_entry(t: &Theme, item: &CalendarItem, on: bool) -> El {
+    let id = item.id.clone();
     let (word, ink, soft) = tone(t, item);
     let when = match item.at {
         Some(at) => format::local_day_time(at).1,
@@ -107,14 +124,21 @@ fn grid_entry(t: &Theme, item: &CalendarItem) -> El {
         .items_stretch()
         .radius(6.0)
         .clip_rounded(6.0)
-        .fill(soft)
+        .fill(if on { t.card } else { soft })
+        .border(1.0, if on { ink } else { ink.alpha(0.0) })
+        .role("button")
+        .label(item.title.clone())
+        .checked(on)
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(press_item(id))
         .child(el().w(3.0).fill(ink))
         .child(body)
 }
 
 /// The week as a grid: a header row of days over seven equal columns, with
 /// one-point lines between cells (the gaps show the border colour behind).
-fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
+fn grid(s: &App, t: &Theme, now: i64, cal: &Calendar, open_day: &str) -> El {
     let today = format::local_day_time(now).0;
     let days: Vec<String> = (0..7).map(|i| format::local_day_time(cal.start + i * 86_400 + 12 * 3600).0).collect();
     let mut head = row().w_full().gap(1.0);
@@ -127,6 +151,8 @@ fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
         } else {
             row().h(22.0).center_y().child(label(date, type_::XS_MEDIUM.features("'tnum' 1"), t.foreground))
         };
+        let picked = day == open_day;
+        let day_key = day.clone();
         head = head.child(
             row()
                 .key(format!("cal-head-{day}"))
@@ -137,11 +163,19 @@ fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
                 .center_y()
                 .px(8.0)
                 .py(6.0)
-                .fill(t.card)
+                .fill(if picked { t.accent } else { t.card })
+                .role("button")
+                .label(format!("Open {}", format::weekday(day)))
+                .checked(picked)
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .hover(t.hover_tint)
+                .on_press(move |s: &mut App| s.calendar_pick_day(day_key.clone()))
                 .child(label(format::weekday(day), type_::XS, t.muted_foreground))
                 .child(number),
         );
         let items: Vec<&CalendarItem> = cal.items.iter().filter(|x| x.day == *day).collect();
+        let day_key = day.clone();
         let mut cell = col()
             .key(format!("cal-cell-{day}"))
             .w(0.0)
@@ -150,9 +184,15 @@ fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
             .min_h(132.0)
             .gap(4.0)
             .padding(4.0)
-            .fill(if is_today { t.accent } else { t.card });
+            .fill(if picked { t.accent } else { t.card })
+            .role("button")
+            .label(format!("Show {}", format::weekday(day)))
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| s.calendar_pick_day(day_key.clone()));
         for item in items {
-            cell = cell.child(grid_entry(t, item));
+            let on = s.calendar_item.as_deref() == Some(item.id.as_str());
+            cell = cell.child(grid_entry(t, item, on));
         }
         cells = cells.child(cell);
     }
@@ -168,7 +208,7 @@ fn grid(t: &Theme, now: i64, cal: &Calendar) -> El {
         .child(cells)
 }
 
-fn week(t: &Theme, now: i64, cal: &Calendar) -> El {
+fn week(s: &App, t: &Theme, now: i64, cal: &Calendar) -> El {
     let today = format::local_day_time(now).0;
     let mut days = col().key("cal-days").w_full().gap(14.0);
     for i in 0..7 {
@@ -176,20 +216,128 @@ fn week(t: &Theme, now: i64, cal: &Calendar) -> El {
         let day = format::local_day_time(cal.start + i * 86_400 + 12 * 3600).0;
         let items: Vec<&CalendarItem> = cal.items.iter().filter(|x| x.day == day).collect();
         let heading = format!("{} {}", format::weekday(&day), format::short_day(&day));
+        let day_key = day.clone();
         let mut block = col()
             .key(format!("cal-day-{day}"))
             .w_full()
             .gap(6.0)
-            .child(label(if day == today { format!("{heading}, today") } else { heading }, type_::XS_MEDIUM, if day == today { t.foreground } else { t.muted_foreground }));
+            .child(
+                label(if day == today { format!("{heading}, today") } else { heading.clone() }, type_::XS_MEDIUM, if day == today { t.foreground } else { t.muted_foreground })
+                    .role("button")
+                    .label(format!("Open {heading}"))
+                    .focusable(true)
+                    .cursor(rune::Cursor::Pointer)
+                    .on_press(move |s: &mut App| s.calendar_pick_day(day_key.clone())),
+            );
         if items.is_empty() {
             block = block.child(kit::faint(t, "Nothing planned"));
         }
         for item in items {
-            block = block.child(entry(t, item));
+            block = block.child(entry(t, item, s.calendar_item.as_deref() == Some(item.id.as_str())));
         }
         days = days.child(block);
     }
     days
+}
+
+fn shown_day(s: &App, now: i64, cal: &Calendar) -> String {
+    let days: Vec<String> = (0..7).map(|i| format::local_day_time(cal.start + i * 86_400 + 12 * 3600).0).collect();
+    if let Some(d) = s.calendar_day.as_ref().filter(|d| days.iter().any(|x| x == *d)) {
+        return d.clone();
+    }
+    let today = format::local_day_time(now).0;
+    if days.iter().any(|d| d == &today) { today } else { days.into_iter().next().unwrap_or_default() }
+}
+
+fn campaign_of(item: &CalendarItem) -> Option<String> {
+    if item.action {
+        return None;
+    }
+    let id = item.id.split(':').next().unwrap_or("");
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The open day's list, and the open item's text with the things you can do to it.
+fn work(s: &App, t: &Theme, now: i64, cal: &Calendar, day: &str) -> El {
+    let items: Vec<&CalendarItem> = cal.items.iter().filter(|x| x.day == day).collect();
+    let heading = format!("{} {}", format::weekday(day), format::short_day(day));
+    let mut list = col().key("cal-day-list").w_full().grow(1.0).min_w(0.0).gap(4.0)
+        .child(label(heading.clone(), type_::SM_MEDIUM, t.foreground));
+    if items.is_empty() {
+        let day_name = heading.clone();
+        list = list
+            .child(kit::faint(t, "Nothing planned"))
+            .child(
+                button(t, "cal-plan-day", "Plan this day", Variant::Outline)
+                    .self_start()
+                    .on_press(move |s: &mut App| s.ask_agent(&format!("Plan one post for {day_name} on the content calendar. Give it a time that day, write it, and leave it ready for me to approve."))),
+            );
+    }
+    for item in &items {
+        list = list.child(entry(t, item, s.calendar_item.as_deref() == Some(item.id.as_str())));
+    }
+    let open = s.calendar_item.as_ref().and_then(|id| cal.items.iter().chain(cal.unscheduled.iter()).find(|i| &i.id == id));
+    let detail = match open {
+        Some(item) => item_detail(s, t, now, item),
+        None => col()
+            .key("cal-detail-empty")
+            .w_full()
+            .gap(6.0)
+            .child(label("Choose an item", type_::SM_MEDIUM, t.foreground))
+            .child(label("Open a day, then an item, to read it, approve it, or open the campaign it belongs to.", type_::SM_13, t.muted_foreground).wrap()),
+    };
+    let wide = kit::analytics_width(s) >= 720.0;
+    let detail = col().key("cal-detail").min_w(0.0).child(detail);
+    let detail = if wide { detail.w(320.0) } else { detail.w_full() };
+    if wide {
+        row().key("cal-work").w_full().gap(20.0).items_start().child(list).child(detail)
+    } else {
+        col().key("cal-work").w_full().gap(16.0).child(list).child(detail)
+    }
+}
+
+fn item_detail(s: &App, t: &Theme, now: i64, item: &CalendarItem) -> El {
+    let (word, ink, soft) = tone(t, item);
+    let when = match item.at {
+        Some(at) => {
+            let (day, time) = format::local_day_time(at);
+            format!("{} at {time}", format::short_day(&day))
+        }
+        None => format::short_day(&item.day),
+    };
+    let channel = item.channel.replace('_', " ");
+    let mut body = col()
+        .w_full()
+        .gap(8.0)
+        .child(row().w_full().gap(8.0).center_y().child(label(item.title.clone(), type_::SM_MEDIUM, t.foreground).wrap().grow(1.0).min_w(0.0)).child(status_chip(t, word, ink, soft)))
+        .child(label(format!("{when}{}", if channel.is_empty() { String::new() } else { format!(" · {channel}") }), type_::XS, t.muted_foreground));
+    if !item.text.is_empty() {
+        body = body.child(label(item.text.clone(), type_::SM_13, t.foreground).wrap().selectable(true));
+    }
+    if let Some(f) = item.failure.as_ref().filter(|_| item.status == "FAILED") {
+        body = body.child(label(format!("Did not go out: {f}"), type_::XS, t.wrong).wrap());
+    }
+    let mut actions = row().gap(8.0).flex_wrap();
+    if item.action && item.status == "PROPOSED" && item.at.is_some_and(|at| at > now) {
+        let id = item.id.clone();
+        let title = if s.calendar_approving { "Scheduling…" } else { "Approve this" };
+        actions = actions.child(button(t, "cal-approve-one", title, Variant::Primary).disabled(s.calendar_approving).on_press(move |s: &mut App| s.approve_calendar(vec![id.clone()])));
+    }
+    if let Some(id) = campaign_of(item) {
+        actions = actions.child(button(t, "cal-open-campaign", "Open campaign", Variant::Outline).on_press(move |s: &mut App| s.open_campaign(&id)));
+    }
+    if let Some(url) = item.url.clone().filter(|u| u.starts_with("http://") || u.starts_with("https://")) {
+        actions = actions.child(button(t, "cal-open-link", "Open link", Variant::Outline).on_press(move |s: &mut App| s.browser_open_page(&url)));
+    }
+    let ask = format!(
+        "On the content calendar, \"{}\" is {} on {}. {} Read it, change whatever I ask, and leave it ready for me to approve.",
+        item.title,
+        word.to_lowercase(),
+        when,
+        item.text
+    );
+    actions = actions.child(button(t, "cal-ask", "Ask the agent", Variant::Ghost).on_press(move |s: &mut App| s.ask_agent(&ask)));
+    body.child(actions)
 }
 
 pub fn panel(s: &App, t: &Theme) -> El {
@@ -231,8 +379,10 @@ pub fn panel(s: &App, t: &Theme) -> El {
                         .child(button(t, "cal-approve", &title, Variant::Primary).on_press(|s: &mut App| s.approve_planned())),
                 );
             }
+            let day = shown_day(s, now, cal);
             // Seven columns need room; a narrow panel keeps the day-by-day list.
-            c = c.child(if kit::analytics_width(s) >= 640.0 { grid(t, now, cal) } else { week(t, now, cal) });
+            c = c.child(if kit::analytics_width(s) >= 640.0 { grid(s, t, now, cal, &day) } else { week(s, t, now, cal) });
+            c = c.child(work(s, t, now, cal, &day));
             if !cal.unscheduled.is_empty() {
                 let n = cal.unscheduled.len();
                 let mut waiting = col()
@@ -240,8 +390,8 @@ pub fn panel(s: &App, t: &Theme) -> El {
                     .w_full()
                     .gap(6.0)
                     .child(label(format!("No time yet: {n}"), type_::XS_MEDIUM, t.muted_foreground));
-                for item in cal.unscheduled.iter().take(5) {
-                    waiting = waiting.child(entry(t, item));
+                for item in cal.unscheduled.iter().take(8) {
+                    waiting = waiting.child(entry(t, item, s.calendar_item.as_deref() == Some(item.id.as_str())));
                 }
                 waiting = waiting.child(
                     button(t, "cal-plan", "Ask the agent to place these in the week", Variant::Outline)

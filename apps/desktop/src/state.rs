@@ -74,7 +74,7 @@ impl Page {
             Page::AiDiscovery => "AI discovery",
             Page::Overview => "Report",
             Page::Campaigns => "Campaigns",
-            Page::Ugc => "UGC",
+            Page::Ugc => "Library",
             Page::Prospects => "Prospects",
             Page::AiAnswers => "AI accuracy",
             Page::Channels => "Channels",
@@ -231,7 +231,7 @@ impl SettingsPage {
             Self::General => "General",
             Self::Agent => "Agent",
             Self::Integrations => "Connections",
-            Self::Tasks => "Recurring tasks",
+            Self::Tasks => "Tasks",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Account => "Account",
             Self::Privacy => "Privacy and data",
@@ -243,7 +243,7 @@ impl SettingsPage {
             Self::General => "Appearance, language and how the app opens.",
             Self::Agent => "How the chat box behaves, and which agent it talks to.",
             Self::Integrations => "Connect Linear, Jira and outside MCP tools for the selected business.",
-            Self::Tasks => "Work the agent repeats on a schedule, such as competitor and buying-signal watches.",
+            Self::Tasks => "Recurring work and workflows with steps you can review before continuing.",
             Self::Shortcuts => "Move around OpenRecord without the mouse.",
             Self::Account => "Your sign-in details and current session.",
             Self::Privacy => "What leaves this app, and what is kept.",
@@ -523,6 +523,9 @@ pub struct App {
     pub calendar_week: i64,
     /// "Approve the week" is on its way.
     pub calendar_approving: bool,
+    /// The day open in the calendar (YYYY-MM-DD), and the item open beside it.
+    pub calendar_day: Option<String>,
+    pub calendar_item: Option<String>,
     /// The Campaigns page: the status shown ("" for all).
     pub campaign_filter: String,
     /// The Campaigns page's campaign open, by id.
@@ -606,6 +609,7 @@ pub struct App {
     pub command_index: usize,
     pub timeline: crate::timeline::State,
     /// The composer's "+" menu and the dialogs it opens.
+    pub agent_browser: crate::agent_browser::Browser,
     pub capture_preview: Option<(crate::logos::Logo,f32)>,
     pub capturing_window: bool,
     pub remote_devices: Load<serde_json::Value>,
@@ -862,6 +866,8 @@ impl App {
             calendar: Load::Idle,
             calendar_week: 0,
             calendar_approving: false,
+            calendar_day: None,
+            calendar_item: None,
             campaign_filter: String::new(),
             campaign_open: None,
             campaign_editor: None,
@@ -942,6 +948,7 @@ impl App {
             followup_error: None,
             command_index: 0,
             timeline: crate::timeline::State::default(),
+            agent_browser: crate::agent_browser::Browser::default(),
             capture_preview: None,
             capturing_window: false,
             remote_devices: Load::Idle,
@@ -1322,6 +1329,8 @@ impl App {
         self.calendar = Load::Idle;
         self.calendar_week = 0;
         self.calendar_approving = false;
+        self.calendar_day = None;
+        self.calendar_item = None;
         self.campaign_withdraw_confirm = None;
         self.campaign_contacts = None;
         self.campaign_run_id = None;
@@ -1342,6 +1351,7 @@ impl App {
         let detail_generation = self.ugc_catalog.detail_generation.wrapping_add(1);
         let brands_generation = self.ugc_catalog.brands_generation.wrapping_add(1);
         let creators_generation = self.ugc_catalog.creators_generation.wrapping_add(1);
+        let working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
         // Pictures are public and keyed by address, so they stay for the next business.
         let covers = std::mem::take(&mut self.ugc_catalog.covers);
         self.ugc_catalog = crate::ugc::CatalogView::default();
@@ -1349,6 +1359,7 @@ impl App {
         self.ugc_catalog.detail_generation = detail_generation;
         self.ugc_catalog.brands_generation = brands_generation;
         self.ugc_catalog.creators_generation = creators_generation;
+        self.ugc_catalog.working_generation = working_generation;
         self.ugc_catalog.covers = covers;
 
         self.ai_search_starting = false;
@@ -1526,8 +1537,15 @@ impl App {
         let mut hosts: Vec<String> = Vec::new();
         if let Some(r) = &page.report {
             hosts.extend(r.citations.top_domains.iter().take(8).map(|d| d.domain.clone()));
-            hosts.extend(r.share_of_voice.iter().filter(|b| !b.is_business)
-                .filter_map(|b| page.competitor_domain(&b.brand).map(str::to_owned)));
+            for b in r.share_of_voice.iter().filter(|b| !b.is_business) {
+                let known = self.businesses.iter().find(|c| c.name.trim().eq_ignore_ascii_case(b.brand.trim()));
+                if known.is_some_and(|c| self.logo(&c.id).is_some()) {
+                    continue;
+                }
+                if let Some(h) = known.and_then(|c| c.website_url.as_deref().and_then(crate::logos::host)).or_else(|| page.official_host(&b.brand)) {
+                    hosts.push(h);
+                }
+            }
         }
         for h in hosts {
             let h = h.trim().trim_start_matches("www.").to_ascii_lowercase();
@@ -2055,11 +2073,42 @@ impl App {
             Section::Posts if matches!(self.ugc_catalog.page, Load::Idle | Load::Failed(_)) => self.load_ugc_catalog(false),
             Section::Brands if matches!(self.ugc_catalog.brands, Load::Idle | Load::Failed(_)) => self.load_ugc_brands(),
             Section::Creators if matches!(self.ugc_catalog.creators, Load::Idle | Load::Failed(_)) => self.load_ugc_creators(0),
+            Section::Working if matches!(self.ugc_catalog.working, Load::Idle | Load::Failed(_)) => self.load_ugc_working(),
             Section::Saved => self.refresh_ugc(),
             _ => {}
         }
     }
 
+    pub fn load_ugc_working(&mut self) {
+        let Some(business) = self.active.clone() else { return; };
+        self.ugc_catalog.working = Load::Loading;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_working(business, self.ugc_catalog.working_generation);
+    }
+    pub fn add_ugc_watch(&mut self) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        let target = self.ugc_catalog.watch_input.text.trim().chars().take(120).collect::<String>();
+        if target.chars().count() < 2 { return; }
+        let kind = crate::ugc::WATCH_KINDS.get(self.ugc_catalog.watch_kind).copied().unwrap_or("tiktok_search");
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, "watches".into(), serde_json::json!({ "kind": kind, "target": target }));
+    }
+    pub fn set_ugc_watch_enabled(&mut self, id: String, enabled: bool) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, format!("watches/{id}/enabled"), serde_json::json!({ "enabled": enabled }));
+    }
+    pub fn pull_ugc_watch(&mut self, id: String) {
+        let Some(business) = self.active.clone() else { return; };
+        if self.ugc_catalog.watch_busy { return; }
+        self.ugc_catalog.watch_busy = true;
+        self.ugc_catalog.working_generation = self.ugc_catalog.working_generation.wrapping_add(1);
+        self.net.ugc_watch(business, self.ugc_catalog.working_generation, format!("watches/{id}/pull"), serde_json::json!({}));
+    }
     pub fn load_ugc_brands(&mut self) {
         let Some(business) = self.active.clone() else { return; };
         self.ugc_catalog.brands = Load::Loading;
@@ -2681,6 +2730,10 @@ impl App {
         if text.is_empty() {
             return;
         }
+        if self.attachments.iter().any(|a| a.pending) {
+            self.notice = Some("Wait a moment: a file is still uploading.".into());
+            return;
+        }
         if !self.can_send_turn() {
             self.send_blocked_notice();
             return;
@@ -3222,7 +3275,7 @@ impl App {
             }
             let n = self.attachments.iter().filter(|a| a.name.starts_with("Pasted text")).count();
             let name = if n == 0 { "Pasted text".to_string() } else { format!("Pasted text {}", n + 1) };
-            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), image:None, text: text.to_string() });
+            self.attachments.push(crate::chat::Attachment { name, kind: "text/plain".into(), text: text.to_string(), ..Default::default() });
             self.attach_error = None;
             return true;
         }
@@ -3316,7 +3369,7 @@ impl App {
     pub fn preview_capture(&mut self,payload:&crate::chat::ImagePayload) {
         use base64::Engine;
         let decoded=(||->Result<_,String>{
-            if payload.mime_type!="image/jpeg" || payload.data.len()>40000 {return Err("Invalid image attachment.".into())}
+            if payload.mime_type!="image/jpeg" || payload.data.len()>400000 {return Err("Invalid image attachment.".into())}
             let bytes=base64::engine::general_purpose::STANDARD.decode(&payload.data).map_err(|_|"Invalid image attachment.")?;
             let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|_|"Invalid image attachment.")?;
             let mut limits=image::Limits::default();limits.max_image_width=Some(8192);limits.max_image_height=Some(8192);limits.max_alloc=Some(64_000_000);reader.limits(limits);
@@ -3327,9 +3380,26 @@ impl App {
         match decoded {Ok(preview)=>self.capture_preview=Some(preview),Err(e)=>self.attach_error=Some(e)}
     }
     pub fn capture_scope(&self)->String {format!("{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",self.prefs.server,self.account_email,self.chat_scope(),self.chat_id,self.composer_slot,self.side.front)}
+    /// Starts uploading an image or PDF; it shows as uploading until the server has it.
+    pub fn attach_upload(&mut self, name: String, source: crate::net::UploadSource) {
+        let Some(business) = self.chat_scope() else {
+            self.attach_error = Some("Choose a business before attaching files.".into());
+            return;
+        };
+        let local = crate::api::uuid();
+        self.attachments.push(crate::chat::Attachment { name, kind: "upload".into(), local: local.clone(), pending: true, ..Default::default() });
+        self.attach_error = None;
+        self.net.upload_file(local, business, source);
+    }
+
     pub fn attach_path(&mut self, path: &std::path::Path) {
         if self.attachments.len() >= crate::chat::MAX_FILES {
-            self.attach_error = Some("You can attach up to three files.".into());
+            self.attach_error = Some("You can attach up to ten files.".into());
+            return;
+        }
+        if crate::uploads::kind_of(path) != crate::uploads::Kind::Text {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            self.attach_upload(name, crate::net::UploadSource::Path(path.to_path_buf()));
             return;
         }
         let used = self.attachments.iter().map(crate::chat::Attachment::size).sum();
@@ -3345,21 +3415,13 @@ impl App {
     pub fn attach(&mut self, tx: &mut Tx) {
         self.chat_actions = false;
         if self.attachments.len() >= crate::chat::MAX_FILES {
-            self.attach_error = Some("You can attach up to three files.".into());
+            self.attach_error = Some("You can attach up to ten files.".into());
             return;
         }
-        let options = rune::FileDialogOptions { title: "Attach a file".into(), ..Default::default() }.filter("Text", &["txt", "md", "markdown", "csv", "json", "html", "htm", "xml", "yaml", "yml", "log", "tsv"]);
+        let options = rune::FileDialogOptions { title: "Attach a file".into(), ..Default::default() }
+            .filter("Images, PDFs and text", &["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "pdf", "txt", "md", "markdown", "csv", "json", "html", "htm", "xml", "yaml", "yml", "log", "tsv"]);
         tx.open_file(options, |s: &mut App, answer, _tx| match answer {
-            Ok(Some(path)) => {
-                let used = s.attachments.iter().map(|a| a.text.chars().count()).sum();
-                match crate::chat::read_attachment(&path, used) {
-                    Ok(a) => {
-                        s.attachments.push(a);
-                        s.attach_error = None;
-                    }
-                    Err(e) => s.attach_error = Some(e),
-                }
-            }
+            Ok(Some(path)) => s.attach_path(&path),
             Ok(None) => {}
             Err(e) => s.attach_error = Some(e.0),
         });
@@ -3388,6 +3450,7 @@ impl App {
 
     /// Applies the replies that have landed; true when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        self.poll_agent_browser(tx);
         if let Some((key, channel)) = self.connect_signin.clone() {
             match crate::native_preview::authorization_result() {
                 0 => tx.wake_after(std::time::Duration::from_millis(500)),
@@ -3471,6 +3534,14 @@ impl App {
         }
         self.sync_open_chat(tx);
         self.poll_working_chats(tx);
+        if self.settings==Some(SettingsPage::Tasks) && let Some(p)=&mut self.channel_setup && p.kind==crate::channel_setup::Kind::Workflows {
+            let every=std::time::Duration::from_secs(5);
+            if !p.busy && !p.workflow_fetching && p.workflow_polled_at.elapsed()>=every {
+                p.workflow_polled_at=std::time::Instant::now(); p.workflow_fetching=true;
+                self.net.channel_detail(p.generation,p.business.clone(),p.kind);
+            }
+            tx.wake_after(every);
+        }
         if let Some(text) = self.notice.clone() {
             let reset = self.notice_track.as_ref().is_none_or(|(prev, _)| prev != &text);
             if reset {
@@ -3686,6 +3757,8 @@ impl App {
     fn apply(&mut self, reply: Reply, tx: &mut Tx) {
         let here = |s: &App, b: &str| s.active.as_deref() == Some(b);
         match reply {
+            Reply::AgentBrowser(business,id,result)=>self.apply_browser_snapshot(business,id,result),
+            Reply::BrowserRecordingSaved(result)=>{match self.failed(result){Ok(())=>self.notice=Some("Private browser recording saved.".into()),Err(error)=>{if !error.is_empty(){self.notice=Some(error);}}}},
             Reply::Restored(r) => match r {
                 Ok(()) => self.enter_workspace(),
                 Err(ApiError::Offline(_)) => {
@@ -3852,11 +3925,29 @@ impl App {
                     });
                 }
             }
-            Reply::WindowCaptured(scope,result) => { self.capturing_window=false;if self.capture_scope()!=scope || self.screen!=Screen::Workspace {return;}match result {Ok(Some(file))=>{
-                let used:usize=self.attachments.iter().map(|a|a.text.len()+a.image.as_ref().map(|i|i.data.len()).unwrap_or(0)).sum();
-                if self.attachments.len()>=crate::chat::MAX_FILES || used+file.text.len()+file.image.as_ref().map(|i|i.data.len()).unwrap_or(0)>crate::chat::MAX_ATTACHMENT_CHARS {self.attach_error=Some("The captured window does not fit. Remove an attachment and try again.".into());}
-                else {if let Some(image)=&file.image {self.preview_capture(image);}self.attachments.push(file);self.notice=Some("Window attached at reduced resolution. Review it before sending; only Send uploads it to your selected model.".into());}
+            Reply::WindowCaptured(scope,result) => { self.capturing_window=false;if self.capture_scope()!=scope || self.screen!=Screen::Workspace {return;}match result {Ok(Some(png))=>{
+                if self.attachments.len()>=crate::chat::MAX_FILES {self.attach_error=Some("You can attach up to ten files. Remove one and try again.".into());}
+                else {self.attach_upload("Captured window.png".into(), crate::net::UploadSource::Image("Captured window.png".into(), png));}
             },Ok(None)=>{},Err(e)=>self.attach_error=Some(e)} },
+            Reply::Uploaded { local, result } => {
+                let Some(i) = self.attachments.iter().position(|a| a.local == local) else { return };
+                match result {
+                    Ok((id, what, mime, name, thumb)) => {
+                        use base64::Engine;
+                        let a = &mut self.attachments[i];
+                        a.upload = Some(id);
+                        a.pending = false;
+                        a.kind = mime.into();
+                        a.name = name;
+                        a.text = what;
+                        a.thumb = thumb.map(|t| crate::chat::ImagePayload { mime_type: "image/jpeg".into(), data: base64::engine::general_purpose::STANDARD.encode(t) });
+                    }
+                    Err(e) => {
+                        self.attachments.remove(i);
+                        self.attach_error = Some(e);
+                    }
+                }
+            },
             Reply::RemoteDevices(result) => self.remote_devices=to_load(self.failed(result)),
             Reply::DeviceInvitation(result) => { match self.failed(result) { Ok(v)=>{self.device_invitation=v.get("url").and_then(serde_json::Value::as_str).map(str::to_string);self.net.remote_devices();},Err(e)=>self.notice=Some(e) } },
             Reply::ChatPermission(conversation,result) => {
@@ -3939,6 +4030,18 @@ impl App {
                     self.load_ugc_covers(urls);
                 }
             }
+            Reply::UgcWorking(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.working_generation => {
+                self.ugc_catalog.watch_busy = false;
+                match self.failed(result) {
+                    Ok(page) => { self.ugc_catalog.watch_input.text.clear(); self.ugc_catalog.working = Load::Ready(page); }
+                    Err(_) => {
+                        if !matches!(self.ugc_catalog.working, Load::Ready(_)) {
+                            self.ugc_catalog.working = Load::Failed("unavailable".into());
+                        }
+                        self.notice = Some("That watch could not be saved or collected. Check the target and the connected social source.".into());
+                    }
+                }
+            }
             Reply::UgcSaved(b, slug, result) if here(self, &b) => {
                 self.ugc_catalog.saving = None;
                 match self.failed(result) {
@@ -3949,7 +4052,7 @@ impl App {
                     Err(_) => self.notice = Some("The post could not be saved. Try again.".into()),
                 }
             }
-            Reply::UgcPost(..) | Reply::UgcBrands(..) | Reply::UgcCreators(..) | Reply::UgcSaved(..) => {}
+            Reply::UgcPost(..) | Reply::UgcBrands(..) | Reply::UgcCreators(..) | Reply::UgcSaved(..) | Reply::UgcWorking(..) => {}
             Reply::UgcCatalog(b, generation, result) if here(self, &b) && generation == self.ugc_catalog.generation => {
                 self.ugc_catalog.page = to_load(self.failed(result));
                 if let Load::Ready(page) = &self.ugc_catalog.page {
@@ -4192,7 +4295,10 @@ impl App {
             Reply::ChannelDetail { generation, result } => {
                 let result = self.failed(result);
                 if let Some(p) = &mut self.channel_setup {
-                    if p.generation == generation { p.loaded = to_load(result); }
+                    if p.generation == generation {
+                        if p.kind==crate::channel_setup::Kind::Workflows { p.workflow_fetching=false; }
+                        p.loaded = to_load(result);
+                    }
                 }
                 // A chat that asked for this connection goes on once it is made.
                 let made = self.channel_setup.as_ref().filter(|p| p.generation == generation && p.loaded.ready().is_some_and(|d| d.connected)).map(|p| p.kind.key().to_string());
@@ -4239,11 +4345,18 @@ impl App {
                 if self.channel_setup.as_ref().is_some_and(|p| p.generation == generation) {
                     let p = self.channel_setup.as_mut().unwrap();
                     p.busy = false;
-                    if p.kind != crate::channel_setup::Kind::RecurringTasks || matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.secret.replace_text(""); }
+                    if !matches!(p.kind,crate::channel_setup::Kind::RecurringTasks | crate::channel_setup::Kind::Workflows) || matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.secret.replace_text(""); }
                     if matches!(result,Ok(crate::channel_setup::Outcome::TaskCreated)) { p.task_id = crate::api::uuid(); p.site.replace_text(""); }
                     p.confirming_disconnect = false;
                     match result {
                         Ok(crate::channel_setup::Outcome::TaskCreated) => { self.notice=Some("Recurring task created. Each run appears as a separate chat in history.".into()); self.reload_channel(); },
+                        Ok(crate::channel_setup::Outcome::WorkflowSaved {reset_form,started,hook}) => {
+                            if reset_form { p.task_id=crate::api::uuid(); p.site.replace_text(""); p.secret.replace_text(""); p.workflow_form=false; }
+                            if started { p.workflow_request_key=crate::api::uuid(); }
+                            if let Some((id,secret))=hook { p.workflow_hook_id=Some(id); p.workflow_hook.replace_text(&secret); }
+                            self.notice=Some("Workflow saved. Existing agent work is preserved; review gates control only the next step.".into());
+                            self.reload_channel();
+                        },
                         Ok(crate::channel_setup::Outcome::Authorize(url)) => { p.busy = true; p.authorizing = true; crate::native_preview::authorize(&url); tx.wake_after(std::time::Duration::from_millis(500)); },
                         Ok(crate::channel_setup::Outcome::Notice(note)) => { self.notice = Some(note); self.reload_channel(); self.refresh(); },
                         Ok(crate::channel_setup::Outcome::Refreshed) => { self.reload_channel(); self.refresh(); },
@@ -4711,19 +4824,48 @@ impl App {
     /// Steps the calendar a week back or forward; 0 returns to this week.
     pub fn calendar_go(&mut self, week: i64) {
         self.calendar_week = week;
+        self.calendar_day = None;
+        self.calendar_item = None;
         self.calendar = Load::Loading;
         self.load_calendar();
     }
 
-    /// Approves every item planned for a time still ahead, in one request.
-    pub fn approve_planned(&mut self) {
+    /// Opens one day of the week. An item from another day closes.
+    pub fn calendar_pick_day(&mut self, day: String) {
+        self.calendar_day = Some(day.clone());
+        let keep = self.calendar_item.as_ref().is_some_and(|id| {
+            self.calendar.ready().is_some_and(|c| c.items.iter().any(|i| &i.id == id && i.day == day))
+        });
+        if !keep {
+            self.calendar_item = None;
+        }
+    }
+
+    /// Opens one calendar item, and the day it sits on.
+    pub fn calendar_pick_item(&mut self, id: String) {
+        let day = self.calendar.ready().and_then(|c| {
+            c.items.iter().chain(c.unscheduled.iter()).find(|i| i.id == id).map(|i| i.day.clone())
+        });
+        if let Some(day) = day.filter(|d| !d.is_empty()) {
+            self.calendar_day = Some(day);
+        }
+        self.calendar_item = Some(id);
+    }
+
+    /// Approves these planned items. An empty list does nothing.
+    pub fn approve_calendar(&mut self, ids: Vec<String>) {
         let Some(b) = self.active.clone() else { return };
-        let ids = self.calendar.ready().map(|c| c.planned(crate::format::now())).unwrap_or_default();
         if ids.is_empty() || self.calendar_approving {
             return;
         }
         self.calendar_approving = true;
         self.net.approve_planned(b, ids);
+    }
+
+    /// Approves every item planned for a time still ahead, in one request.
+    pub fn approve_planned(&mut self) {
+        let ids = self.calendar.ready().map(|c| c.planned(crate::format::now())).unwrap_or_default();
+        self.approve_calendar(ids);
     }
 
     fn enter_workspace(&mut self) {

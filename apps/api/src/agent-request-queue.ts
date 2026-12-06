@@ -31,7 +31,7 @@ const continueInterrupted = (requestId: string) => Effect.gen(function*() {
     -- A chat the person archived is set aside: it is not continued.
     JOIN agent_conversations c ON c.id=j.conversation_id AND c.account_id=j.account_id AND c.user_id=j.user_id AND c.expires_at>now() AND c.user_archived_at IS NULL
     JOIN account_users u ON u.account_id=j.account_id AND u.user_id=j.user_id
-    WHERE j.request_id=${requestId} AND j.status='INTERRUPTED' AND j.continuation_depth < ${MAX_CONTINUATIONS}
+    WHERE j.request_id=${requestId} AND j.status='INTERRUPTED' AND j.continuation_policy='AUTO' AND j.continuation_depth < ${MAX_CONTINUATIONS}
       AND (j.business_id IS NULL OR EXISTS (SELECT 1 FROM businesses b WHERE b.id=j.business_id AND b.account_id=j.account_id AND b.archived_at IS NULL))`)[0]
   if (!prev) return
   const old = (prev["payload"] ?? {}) as Record<string, unknown>

@@ -193,7 +193,7 @@ export const readProspecting = (ctx: Pick<ToolContext,"accountId"|"businessId">,
   FROM prospects p JOIN prospect_lists l ON l.id=p.list_id WHERE p.business_id=${ctx.businessId} AND p.list_id=${listId} ORDER BY p.updated_at DESC,p.id LIMIT 100 OFFSET ${offset}`
  const monitors = yield* sql`SELECT * FROM prospect_monitors WHERE business_id=${ctx.businessId} ORDER BY next_run_at LIMIT 100`
  const signals = yield* sql`SELECT s.*,p.name FROM prospect_signals s JOIN prospects p ON p.id=s.prospect_id WHERE p.business_id=${ctx.businessId} ORDER BY s.created_at DESC LIMIT 100`
- const messages = yield* sql`SELECT id,prospect_id,recipient,sender,subject,body,status,provider_id,failure,created_at FROM outreach_messages WHERE business_id=${ctx.businessId} ORDER BY created_at DESC LIMIT 100`
+ const messages = yield* sql`SELECT m.id,m.prospect_id,p.name AS prospect_name,m.recipient,m.sender,m.subject,m.body,m.status,m.provider_id,m.failure,m.created_at FROM outreach_messages m JOIN prospects p ON p.id=m.prospect_id WHERE m.business_id=${ctx.businessId} ORDER BY m.created_at DESC LIMIT 100`
  const settings = (yield* sql`SELECT sender,postal_address,revision FROM outreach_settings WHERE business_id=${ctx.businessId}`)[0] ?? null
  const connected = (yield* credentialFor(ctx.businessId,"resend")) !== null
  return { listId,offset,nextOffset:prospects.length===100?offset+100:null,lists,prospects,monitors,messages,signals,settings,emailConnected:connected,coverage:"Prospects are paginated in groups of 100 within the selected list. Newest 100 lists, signals, monitors and messages. Research contacts are not verified or opted in. Delivery and business outcomes are separate." }

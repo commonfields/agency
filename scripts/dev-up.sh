@@ -111,6 +111,37 @@ if [ "$agent_worker_count" -eq 0 ]; then
   DATABASE_URL="$DATABASE_URL" detach /tmp/opencode-agent-worker.log pnpm --filter @openrecord/api agent:worker
 fi
 
+# Chromium and video encoding have their own explicit process. The HTTP API
+# only brokers encrypted commands and never starts subprocesses on a request.
+if [ "${OPENRECORD_BROWSER_HOST:-1}" = "1" ]; then
+  browser_state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/openrecord"
+  mkdir -p "$browser_state_dir"
+  chmod 700 "$browser_state_dir"
+  browser_pid_file="$browser_state_dir/browser-host.pid"
+  browser_version_file="$browser_state_dir/browser-host.fingerprint"
+  browser_fingerprint="$(node apps/api/scripts/source-fingerprint.mjs)"
+  browser_host_alive() {
+    local pid; pid="$(cat "$browser_pid_file" 2>/dev/null || true)"
+    [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q '[s]cripts/browser-host.ts'
+  }
+  if browser_host_alive && [ "$(cat "$browser_version_file" 2>/dev/null || true)" != "$browser_fingerprint" ]; then
+    browser_active="$(psql "$DATABASE_URL" -tAc "SELECT count(*) FROM browser_commands WHERE status IN ('QUEUED','RUNNING')")"
+    if [ "$browser_active" -eq 0 ]; then
+      kill "$(cat "$browser_pid_file")"
+      for browser_attempt in 1 2 3 4 5; do browser_host_alive || break; sleep 1; done
+    else
+      echo "browser host update deferred while browser commands are active"
+    fi
+  fi
+  if ! browser_host_alive; then
+    echo "starting standalone browser host (logs: /tmp/opencode-browser-host.log)"
+    DATABASE_URL="$DATABASE_URL" OPENRECORD_BROWSER_HOST_ENABLED=true OPENRECORD_BUILD_FINGERPRINT="$browser_fingerprint" \
+      detach /tmp/opencode-browser-host.log node --import "$PWD/apps/api/node_modules/tsx/dist/loader.mjs" "$PWD/apps/api/scripts/browser-host.ts"
+    echo "$!" > "$browser_pid_file"
+    echo "$browser_fingerprint" > "$browser_version_file"
+  fi
+fi
+
 # 2. API on :3001 (no watcher), run by a keeper loop that starts it again
 # whenever it exits, and appends to its log so a crash's last words survive.
 # Stop the API for good: kill "$(cat /tmp/openrecord-api-keeper.pid)" first.

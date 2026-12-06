@@ -14,6 +14,7 @@ import { UsageLimits } from "./limits.js"
 import { BridgeClient, serverOrigin } from "./client.js"
 import { BridgeFailure, driverEnvironment } from "./process.js"
 import { CLIPROXY_DEFAULT_KEY_ENV, CLIPROXY_DEFAULT_URL, cliProxyOrigin } from "./cliproxy.js"
+import { withMediaBytes } from "./images.js"
 
 const Config = Schema.Struct({
   server: Schema.String,
@@ -240,7 +241,7 @@ async function run(config: Config, releaseLock?: () => Promise<void>) {
             let result: HarnessJobResult
             try {
               if (!instance) throw new BridgeFailure("UNAVAILABLE")
-              result = { lease: job.lease, kind: "completed", answer: await execute(instance, job, signal, onThought) }
+              result = { lease: job.lease, kind: "completed", answer: await execute(instance, await withMediaBytes(job, upload => client.media(job.id, job.lease, upload)), signal, onThought) }
               limits.clear(job.localId)
             } catch (e) {
               const reason = e instanceof BridgeFailure ? e.reason : "UNAVAILABLE"

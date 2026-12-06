@@ -35,6 +35,12 @@ export const estimate = (price: TokenPrice | undefined, t: { prompt: number | nu
 }
 
 const n = (v: unknown) => v === null || v === undefined ? null : Number(v)
+/**
+ * The share of input tokens read from the provider's prompt cache, over turns
+ * whose provider reported cached tokens; null when none did. Cached input is
+ * cheaper and faster, so a higher rate means repeated context is reused.
+ */
+export const hitRate = (cached: unknown, base: unknown) => { const c = n(cached), b = n(base); return c === null || b === null || b <= 0 ? null : Math.min(1, c / b) }
 
 export const loadUsage = (accountId: string, days: number) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
@@ -42,16 +48,19 @@ export const loadUsage = (accountId: string, days: number) => Effect.gen(functio
   const prices = tokenPrices()
   const totals = (yield* sql`SELECT count(*)::int AS turns, sum(prompt_tokens)::bigint AS prompt, sum(output_tokens)::bigint AS output, sum(thought_tokens)::bigint AS thought,
       sum(total_tokens)::bigint AS total, sum(tool_calls)::int AS tools, sum(model_steps)::int AS steps, avg(duration_ms)::int AS avg_ms,
-      count(*) FILTER (WHERE total_tokens IS NULL AND prompt_tokens IS NULL)::int AS unreported
+      count(*) FILTER (WHERE total_tokens IS NULL AND prompt_tokens IS NULL)::int AS unreported,
+      sum(cached_tokens)::bigint AS cached, sum(prompt_tokens) FILTER (WHERE cached_tokens IS NOT NULL)::bigint AS cache_base
     FROM agent_usage WHERE account_id = ${accountId} AND created_at >= ${since}`)[0] ?? {}
   const byModelRows = yield* sql`SELECT provider, model, count(*)::int AS turns, sum(prompt_tokens)::bigint AS prompt, sum(output_tokens)::bigint AS output,
-      sum(thought_tokens)::bigint AS thought, sum(total_tokens)::bigint AS total, sum(tool_calls)::int AS tools
+      sum(thought_tokens)::bigint AS thought, sum(total_tokens)::bigint AS total, sum(tool_calls)::int AS tools,
+      sum(cached_tokens)::bigint AS cached, sum(prompt_tokens) FILTER (WHERE cached_tokens IS NOT NULL)::bigint AS cache_base
     FROM agent_usage WHERE account_id = ${accountId} AND created_at >= ${since} GROUP BY provider, model ORDER BY turns DESC LIMIT 30`
   const byModel = byModelRows.map(r => {
     const t = { prompt: n(r["prompt"]), output: n(r["output"]), thought: n(r["thought"]) }
     const cost = estimate(prices.get(String(r["model"])), t)
     return { provider: String(r["provider"]), model: String(r["model"]), turns: Number(r["turns"]), promptTokens: t.prompt, outputTokens: t.output, thoughtTokens: t.thought,
-      totalTokens: n(r["total"]), toolCalls: Number(r["tools"] ?? 0), estimatedUsd: cost, priced: prices.has(String(r["model"])) }
+      totalTokens: n(r["total"]), toolCalls: Number(r["tools"] ?? 0), estimatedUsd: cost, priced: prices.has(String(r["model"])),
+      cachedTokens: n(r["cached"]), cacheHitRate: hitRate(r["cached"], r["cache_base"]) }
   })
   const byBusiness = (yield* sql`SELECT u.business_id, b.name, count(*)::int AS turns, sum(u.total_tokens)::bigint AS total, sum(u.tool_calls)::int AS tools
     FROM agent_usage u LEFT JOIN businesses b ON b.id = u.business_id
@@ -75,6 +84,7 @@ export const loadUsage = (accountId: string, days: number) => Effect.gen(functio
     days, since,
     agent: { turns: Number(totals["turns"] ?? 0), promptTokens: n(totals["prompt"]), outputTokens: n(totals["output"]), thoughtTokens: n(totals["thought"]), totalTokens: n(totals["total"]),
       toolCalls: Number(totals["tools"] ?? 0), modelSteps: Number(totals["steps"] ?? 0), averageMs: n(totals["avg_ms"]), turnsWithoutTokenCounts: Number(totals["unreported"] ?? 0),
+      cachedTokens: n(totals["cached"]), cacheHitRate: hitRate(totals["cached"], totals["cache_base"]),
       estimatedUsd: estimated.length ? estimated.reduce((s, m) => s + m.estimatedUsd!, 0) : null, unpricedTurns: byModel.filter(m => !m.priced).reduce((s, m) => s + m.turns, 0) },
     byModel, byBusiness, daily,
     research: { calls: research.reduce((s, r) => s + r.calls, 0), chargedUsd: research.reduce((s, r) => s + r.chargedUsd, 0), byProvider: research },

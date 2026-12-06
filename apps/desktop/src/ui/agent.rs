@@ -298,22 +298,32 @@ fn site_icon(s: &App, domain: &str) -> Option<rune::InlineIcon> {
     site_px(s, domain).map(|px| rune::InlineIcon::image(px).size(15.0).gap(5.0).radius(3.0))
 }
 
-fn brand_pixels(s: &App, name: &str, own: bool) -> Option<rune::Pixels> {
-    if own {
-        return s.active.as_deref().and_then(|id| s.logo(id)).cloned();
-    }
-    let domain = s.ai_search.ready()?.competitor_domain(name)?;
-    site_px(s, domain)
+fn same_company(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// A website-declared brand mark in the ranking.
-fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+fn brand_pixels(s: &App, name: &str, own: bool) -> Option<rune::Pixels> {
+    if own {
+        if let Some(px) = s.active.as_deref().and_then(|id| s.logo(id)).cloned() {
+            return Some(px);
+        }
+    }
+    if let Some(b) = s.businesses.iter().find(|b| same_company(&b.name, name)) {
+        if let Some(px) = s.logo(&b.id).cloned() {
+            return Some(px);
+        }
+    }
+    let host = s.businesses.iter().find(|b| same_company(&b.name, name)).and_then(|b| b.website_url.as_deref().and_then(crate::logos::host))
+        .or_else(|| s.ai_search.ready().and_then(|p| p.official_host(name)));
+    host.as_deref().and_then(|h| site_px(s, h))
+}
+
+/// A company's own mark, on the same tile the sidebar uses. A letter until the icon has loaded.
+pub(crate) fn brand_logo(s: &App, t: &Theme, name: &str, own: bool, size: f32) -> El {
+    let radius = (size * 0.25).round().max(3.0);
     match brand_pixels(s, name, own) {
-        Some(px) => shadows(
-            el().size(size, size).radius(size * 0.27).clip_rounded(size * 0.27).fill(rune::Color::WHITE).border(1.0, t.border).pixels_fit(&px, rune::SurfaceFit::Fill).a11y_hidden(),
-            &t.mark_shadow,
-        ),
-        None => el().size(size, size).a11y_hidden(),
+        Some(px) => crate::ui::widgets::logo_tile(t, &px, size, radius),
+        None => crate::ui::widgets::business_mark(t, Some(name), size, radius),
     }
 }
 
@@ -2208,7 +2218,7 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
         if !m.attachments.is_empty() {
             let mut files = row().gap(6.0).flex_wrap();
             for (j, a) in m.attachments.iter().enumerate() {
-                files = files.child(attachment_chip(t, &format!("attachment-{i}-{j}"), &a.name, a.lines(), None));
+                files = files.child(attachment_chip(t, &format!("attachment-{i}-{j}"), &a.name, &a.detail(), None));
                 if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-sent-{i}-{j}"),"View image",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
             }
             c = c.child(files);
@@ -3573,8 +3583,8 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
     if !s.attachments.is_empty() {
         let mut files = row().gap(6.0).flex_wrap().mb(4.0).label("Attached files");
         for (j, a) in s.attachments.iter().enumerate() {
-            files = files.child(attachment_chip(t, &format!("pending-{j}"), &a.name, a.lines(), Some(j)));
-            if let Some(image)=&a.image {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-attachment-{j}"),"Preview",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
+            files = files.child(attachment_chip(t, &format!("pending-{j}"), &a.name, &a.detail(), Some(j)));
+            if let Some(image)=a.image.as_ref().or(a.thumb.as_ref()) {let image=image.clone();files=files.child(super::widgets::button(t,&format!("preview-attachment-{j}"),"Preview",super::widgets::Variant::Outline).on_press(move |s: &mut App|s.preview_capture(&image)));}
         }
         stack = stack.child(files);
     }
@@ -3749,7 +3759,7 @@ fn chat_helpers(s: &App) -> Vec<chat::TaskRef> {
 }
 
 /// A file attached to a message: its name and length, removable before sending.
-fn attachment_chip(t: &Theme, key: &str, name: &str, lines: usize, remove: Option<usize>) -> El {
+fn attachment_chip(t: &Theme, key: &str, name: &str, detail: &str, remove: Option<usize>) -> El {
     let mut c = row()
         .key(key.to_string())
         .h(32.0)
@@ -3763,7 +3773,7 @@ fn attachment_chip(t: &Theme, key: &str, name: &str, lines: usize, remove: Optio
         .help(name.to_string())
         .child(ico(&icons::FILE_TEXT, 14.0, t.muted_foreground))
         .child(label(name.to_string(), type_::XS_MEDIUM.lh(16.0), t.foreground).truncate().min_w(0.0))
-        .child(label(format!("{} line{}", crate::insights::int(lines as f64), if lines == 1 { "" } else { "s" }), type_::XS, t.muted_foreground));
+        .child(label(detail.to_string(), type_::XS, t.muted_foreground));
     if let Some(j) = remove {
         c = c.child(
             row()
