@@ -173,9 +173,9 @@ export const changeChatOrganization = (
                 }>`SELECT id FROM agent_conversations WHERE account_id=${member.accountId} AND user_id=${member.userId} AND depth=0 AND expires_at>now() AND user_archived_at IS NULL AND id IN ${sql.in(pref.ordered_ids)}`
               : []
             const keep = new Set(live.map((v) => v.id)),
-              specified = new Set(command.ids)
+              specified = new Set(command.ids.map((id) => id.toLowerCase()))
             const order = [
-              ...command.ids,
+              ...command.ids.map((id) => id.toLowerCase()),
               ...pref.ordered_ids.filter(
                 (id) => keep.has(id) && !specified.has(id),
               ),

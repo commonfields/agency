@@ -409,11 +409,21 @@ const url = process.env["TEST_DATABASE_URL"] ?? ""
       expect(pref.orderInitialized).toBe(true)
       expect(pref.orderedIds).toEqual([b, a])
       expect(
+        (
+          await command(f, {
+            kind: "ORDER",
+            ids: [a.toUpperCase()],
+            expectedRevision: 1,
+          })
+        ).status,
+      ).toBe(200)
+      expect((await workspace(f)).preferences.orderedIds).toEqual([a, b])
+      expect(
         (await command(f, { kind: "ORDER", ids: [a, b], expectedRevision: 0 }))
           .status,
       ).toBe(409)
       expect(
-        (await command(f, { kind: "RESET_ORDER", expectedRevision: 1 })).status,
+        (await command(f, { kind: "RESET_ORDER", expectedRevision: 2 })).status,
       ).toBe(200)
       expect((await workspace(f)).preferences).toMatchObject({
         orderInitialized: true,
