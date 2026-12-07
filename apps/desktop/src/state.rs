@@ -539,7 +539,8 @@ pub struct App {
     /// The day open in the calendar (YYYY-MM-DD), and the item open beside it.
     pub calendar_day: Option<String>,
     pub calendar_item: Option<String>,
-    /// The Campaigns page: the status shown ("" for all).
+    /// The Campaigns page: active top-level tab (0 = Today, 1 = Schedule, 2 = Playbook) and status filter ("" for all).
+    pub campaign_tab: u8,
     pub campaign_filter: String,
     /// The Campaigns page's campaign open, by id.
     pub campaign_open: Option<String>,
@@ -894,6 +895,7 @@ impl App {
             calendar_approving: false,
             calendar_day: None,
             calendar_item: None,
+            campaign_tab: 0,
             campaign_filter: String::new(),
             campaign_open: None,
             campaign_editor: None,
