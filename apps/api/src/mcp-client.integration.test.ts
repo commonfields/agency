@@ -86,7 +86,7 @@ suite("connected MCP servers (disposable PostgreSQL)", () => {
     const userId = String((await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST') RETURNING id", [`conn-${randomUUID()}@example.test`])).rows[0].id)
     await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [accountId, userId])
     const businessId = String((await pool.query("INSERT INTO businesses(account_id,name) VALUES($1,'TEST Dental') RETURNING id", [accountId])).rows[0].id)
-    const session = String((await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [accountId, userId])).rows[0].id)
+    const session = String((await pool.query("INSERT INTO sessions(id,account_id,user_id,expires_at,token_digest) SELECT u,$1::uuid,$2::uuid,now()+interval '1 hour',encode(sha256(convert_to(u::text,'UTF8')),'hex') FROM gen_random_uuid() u RETURNING id", [accountId, userId])).rows[0].id)
     return { accountId, userId, businessId, session, ctx: { accountId, userId, businessId } }
   }
 
@@ -140,4 +140,27 @@ suite("connected MCP servers (disposable PostgreSQL)", () => {
       expect((await tool(f.ctx, "list_connected_tools", {})).right.data.connections).toEqual([])
     } finally { await h.dispose() }
   })
+  it("connects named Jira and Linear presets without exposing credentials or accepting another destination", async () => {
+    const f=await fixture(), h=web()
+    const base=`/api/businesses/${f.businessId}/mcp-connections`
+    const secret="TEST-atlassian-key-12345", credential=`person@example.test:${secret}`
+    try {
+      const before=seen.length
+      expect((await send(h,base,{session:f.session,body:{preset:"jira",label:"Jira",url:"https://untrusted.example.test/mcp",authKind:"BASIC",credential}})).status).toBe(422)
+      expect(seen.length).toBe(before)
+      const created=await send(h,base,{session:f.session,body:{preset:"jira",label:"Jira",url:"https://mcp.atlassian.com/v2/mcp",authKind:"BASIC",credential}})
+      expect(created.status).toBe(201)
+      expect(created.json).toMatchObject({tools:2,readOnlyTools:1,catalogTruncated:false})
+      expect((await pool.query("SELECT auth_kind,credential_ciphertext FROM mcp_connections WHERE id=$1",[created.json.id])).rows[0]).toMatchObject({auth_kind:"BASIC",credential_ciphertext:expect.any(String)})
+      const observed=await tool(f.ctx,"call_connected_tool",{connectionId:created.json.id,tool:"search_reviews",arguments:{q:"issue"}})
+      expect(observed.right.data.status).toBe("OBSERVED")
+      expect(JSON.stringify(observed)).not.toContain(secret)
+      expect(JSON.stringify(observed)).not.toContain(Buffer.from(credential).toString("base64"))
+      expect((await send(h,base,{method:"GET",session:f.session})).text).not.toContain(secret)
+      const linear=await send(h,base,{session:f.session,body:{preset:"linear",label:"Linear",url:"https://mcp.linear.app/mcp/readonly",credential:TOKEN}})
+      expect(linear.status).toBe(201)
+      expect((await send(h,base,{session:f.session,body:{preset:"linear",label:"Linear",url:"https://mcp.linear.app/mcp",credential:TOKEN}})).status).toBe(422)
+    } finally {await h.dispose()}
+  },60000)
+
 })

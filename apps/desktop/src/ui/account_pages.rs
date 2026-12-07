@@ -10,7 +10,7 @@ use crate::insights::{PERIODS, int};
 use crate::state::{App, Load, PortfolioSort};
 use crate::theme::{Theme, shadows, type_};
 use crate::ui::kit::{self, Column, column};
-use crate::ui::widgets::{CONTROL, Variant, button, empty_state, failure, ico, label, page_header, skeleton, status_chip};
+use crate::ui::widgets::{CONTROL, Variant, button, empty_state_page, empty_viewport_room, failure, ico, label, page_header, skeleton, status_chip};
 
 fn tokens(v: Option<f64>) -> String {
     match v {
@@ -80,6 +80,17 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
             None,
             Some(if u.without_counts > 0.0 { format!("{} turns reported none", int(u.without_counts)) } else { format!("{} in, {} out", tokens(u.tokens_in), tokens(u.tokens_out)) }),
         ),
+        kit::tile(
+            t,
+            "u-cache",
+            "Cache hit rate",
+            u.cache_hit.map_or_else(|| "Not reported".into(), |r| format!("{}%", (r * 100.0).round())),
+            None,
+            Some(match (u.cached, u.cache_hit) {
+                (Some(c), Some(_)) => format!("{} from cache", tokens(Some(c))),
+                _ => "When models report it".into(),
+            }),
+        ),
         kit::tile(t, "u-cost", "Estimated model cost", usd(u.usd), None, Some(if u.unpriced > 0.0 { format!("{} turns on unpriced models", int(u.unpriced)) } else { "At this server's prices".into() })),
         kit::tile(t, "u-research", "Research charged", usd(Some(u.research_usd)), None, Some(format!("{} provider calls", int(u.research_calls)))),
         kit::tile(t, "u-answers", "AI answers collected", int(u.answers), None, Some(format!("{} {}", u.checks.len(), if u.checks.len() == 1 { "provider" } else { "providers" }))),
@@ -98,7 +109,7 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
     let daily = kit::panel(t, "u-daily-card", "Agent turns per day", Some(format!("Last {} days, peak {}", u.days, int(peak))), None, 0.0, col().w_full().gap(8.0).child(bars).child(axis));
 
     let nothing = |rows: &Vec<Vec<El>>| rows.is_empty();
-    const MODEL: [Column; 5] = [column("Model", 0.0, false), column("Turns", 56.0, true), column("Tokens in", 80.0, true), column("Tokens out", 80.0, true), column("Est. cost", 80.0, true)];
+    const MODEL: [Column; 6] = [column("Model", 0.0, false), column("Turns", 56.0, true), column("Tokens in", 80.0, true), column("Tokens out", 80.0, true), column("Cache hits", 80.0, true), column("Est. cost", 80.0, true)];
     let rows: Vec<Vec<El>> = u
         .by_model
         .iter()
@@ -108,11 +119,12 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
                     .w_full()
                     .gap(10.0)
                     .center_y()
-                    .child(crate::brands::logo(t, &crate::brands::model_brand(&m.model, &m.provider), 22.0))
+                    .child(crate::brands::mark(t, &crate::brands::model_brand(&m.model, &m.provider), 22.0))
                     .child(col().min_w(0.0).gap(0.0).child(label(m.model.clone(), type_::SM_MEDIUM, t.foreground).truncate()).child(label(crate::brands::brand(&m.provider).0, type_::XS11, t.muted_foreground))),
                 kit::faint(t, int(m.turns)),
                 kit::faint(t, tokens(m.tokens_in)),
                 kit::faint(t, tokens(m.tokens_out)),
+                kit::faint(t, m.cache_hit.map_or_else(|| "Not reported".into(), |r| format!("{}%", (r * 100.0).round()))),
                 if m.priced { kit::num(t, usd(m.usd)) } else { kit::faint(t, "Not priced") },
             ]
         })
@@ -135,7 +147,7 @@ fn usage_body(t: &Theme, u: &Usage) -> El {
                 .w_full()
                 .gap(10.0)
                 .center_y()
-                .child(crate::brands::logo(t, &provider.to_lowercase(), 22.0))
+                .child(crate::brands::mark(t, &provider.to_lowercase(), 22.0))
                 .child(
                     col()
                         .grow(1.0)
@@ -179,10 +191,11 @@ pub fn businesses(s: &App, t: &Theme) -> El {
     let new_business = button(t, "new-business", "+ New business", Variant::Primary).on_press(|s: &mut App| s.open_add_business(None));
     let top = head(t, "Businesses", "See your businesses and what needs attention, then open one to see the agent's work and results.", Some(new_business));
     if s.businesses.is_empty() {
-        return col().w_full().gap(24.0).child(top).child(empty_state(
+        return col().w_full().gap(24.0).child(top).child(empty_state_page(
+            "businesses-empty-shell",
+            empty_viewport_room(s),
             t,
             "businesses-empty",
-            &icons::BUILDING,
             "Add your first business",
             "Start with a website. Your agent will read it and prepare a brief for you to review.",
             None,
@@ -267,10 +280,11 @@ pub fn clients(s: &App, t: &Theme) -> El {
         _ => return col().w_full().gap(24.0).child(top).child(skeleton(t, 3)),
     };
     if list.is_empty() {
-        return col().w_full().gap(24.0).child(top).child(empty_state(
+        return col().w_full().gap(24.0).child(top).child(empty_state_page(
+            "clients-empty-shell",
+            empty_viewport_room(s),
             t,
             "clients-empty",
-            &icons::BRIEFCASE,
             "Add your first business",
             "Add a website to start working with your agent, for a client or your own business.",
             None,
@@ -293,7 +307,7 @@ pub fn clients(s: &App, t: &Theme) -> El {
                     .focusable(true)
                     .cursor(Cursor::Pointer)
                     .on_press(move |s: &mut App| s.open_business(&id))
-                    .child(crate::ui::widgets::business_mark(t, Some(&c.name), 24.0, 6.0))
+                    .child(crate::ui::widgets::business_logo(s, t, &c.id, &c.name, 24.0, 6.0))
                     .child(col().min_w(0.0).child(label(c.name.clone(), type_::SM_MEDIUM, t.foreground).truncate()).child(label(c.website.trim_start_matches("https://").trim_start_matches("http://").to_string(), type_::XS11, t.muted_foreground).truncate())),
                 col().w_full().gap(0.0).child(label(c.progress(), type_::SM_13, if c.known { t.foreground } else { t.muted_foreground }).truncate()).children(c.metric.clone().map(|m| label(format!("Measured by {m}"), type_::XS11, t.muted_foreground).truncate())),
                 row().w_full().gap(8.0).center_y().child(row().grow(1.0).h(6.0).radius(3.0).fill(t.foreground.alpha(0.06)).child(el().w_frac(share).h_full().radius(3.0).fill(t.supported))).child(label(format!("{}/{}", c.approved, c.ideas), type_::XS.features("'tnum' 1"), t.muted_foreground)),
@@ -314,17 +328,17 @@ fn a11y_input_label() -> &'static str {
 /// the website and the goal in one line, sent with Return or the round button.
 pub fn add_business_dialog(s: &App, t: &Theme, _k: &rune_kit::Kit, a: &crate::state::AddBusiness, layer: &mut Vec<El>) {
     use super::agent::{COMPOSER_BUTTON, COMPOSER_INSET, COMPOSER_PILL};
-    let input = text_input(&a.text, type_::BASE)
+    let input = crate::ui::widgets::field_input(&a.text, type_::BASE, t)
         .key("add-business-input")
         .placeholder("acme.com, we want more booked appointments", t.muted_foreground)
         .label(a11y_input_label())
         .w_full()
-        .py(4.0)
+        .py(6.0)
         .max_h(192.0)
-        .color(t.foreground)
         .on_edit(|s: &mut App| &mut s.add_business.as_mut().expect("dialog open").text)
         .on_submit(|s: &mut App, _tx| s.submit_add_business())
         .autofocus();
+    let field_hovered = s.row_hover.as_deref() == Some("add-business-field");
     let has_text = !a.text.text.trim().is_empty();
     let ink = t.foreground.alpha(0.85);
     let send = row()
@@ -344,12 +358,24 @@ pub fn add_business_dialog(s: &App, t: &Theme, _k: &rune_kit::Kit, a: &crate::st
         .on_press(|s: &mut App| s.submit_add_business())
         .child(if a.busy { ico(&icons::LOADER, 16.0, ink).looping(rune::LoopSpec::rotation(1.0)) } else { ico(&icons::CORNER_DOWN_LEFT, 16.0, ink) });
     let field = shadows(
-        row().key("add-business-field").w_full()
-            .min_h(COMPOSER_BUTTON + 2.0 * COMPOSER_INSET)
-            .padding(COMPOSER_INSET).gap(8.0).radius(COMPOSER_PILL)
-            .items_end().border(1.0, t.border).fill(t.card)
-            .child(col().grow(1.0).min_w(0.0).self_center().px(8.0).child(input))
-            .children((has_text || a.busy).then_some(send)),
+        crate::ui::widgets::highlight(
+            t,
+            row()
+                .key("add-business-field")
+                .w_full()
+                .min_h(COMPOSER_BUTTON + 2.0 * COMPOSER_INSET)
+                .padding(COMPOSER_INSET)
+                .gap(8.0)
+                .radius(COMPOSER_PILL)
+                .center_y()
+                .border(1.0, t.border)
+                .on_hover_change(crate::ui::widgets::track_hover("add-business-field".into()))
+                .child(col().grow(1.0).min_w(0.0).px(8.0).child(input))
+                .children((has_text || a.busy).then_some(send)),
+            field_hovered,
+            false,
+        )
+        .fill(if field_hovered { t.accent } else { t.card }),
         &t.control_shadow,
     );
     let mut content = col().w_full().gap(8.0).child(field);

@@ -8,16 +8,19 @@
 //   read_decision_feedback   past verdicts and reasons, newest first; approved work due an outcome note
 //   record_outcome_note      a measured note on approved work, after N days (no claim of cause)
 import { SqlClient } from "@effect/sql"
+import { rememberLesson } from "./business-memory.js"
 import { HttpRouter } from "@effect/platform"
 import { Effect, JSONSchema, Schema } from "effect"
 import { BusinessRepository, type Session } from "@openrecord/db"
 import { AgentNotInScope } from "./agent-tool-errors.js"
 import type { AgentToolResult } from "./agent-tools.js"
 import type { ToolContext, ToolDeclaration } from "./agent-registry.js"
+import { enqueueDeclinedInitiativeWork } from "./approved-initiative-enqueue.js"
+import { enqueueDecisionResume } from "./decision-resume.js"
 import { decode, json, operatorSessionFor, readJson, type WithSession } from "./record-routes.js"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const Kind = Schema.Literal("AGENT_PROPOSAL", "AGENT_DRAFT", "GROWTH_OPPORTUNITY", "WORDPRESS_CHANGE", "ACCOUNT_ACTION")
+const Kind = Schema.Literal("CAMPAIGN_PUBLICATION", "CAMPAIGN_REVIEW", "MARKETING_STRATEGY", "AGENT_PROPOSAL", "AGENT_DRAFT", "GROWTH_OPPORTUNITY", "WORDPRESS_CHANGE", "WEBFLOW_CHANGE", "GITHUB_CHANGE", "ACCOUNT_ACTION", "CONNECTION_REQUEST")
 const Feedback = Schema.Struct({
   kind: Kind, itemId: Schema.UUID, verdict: Schema.Literal("APPROVED", "REJECTED"),
   title: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(300)),
@@ -40,6 +43,17 @@ export const decisionFeedbackApi = (withSession: WithSession) => {
         VALUES (${s.accountId}, ${businessId}, ${body.kind}, ${body.itemId}, ${body.verdict}, ${body.title.trim()}, ${reason}, ${s.userId})
         ON CONFLICT (business_id, kind, item_id) DO UPDATE SET verdict = EXCLUDED.verdict, title = EXCLUDED.title, reason = COALESCE(EXCLUDED.reason, decision_feedback.reason),
           decided_by_user_id = EXCLUDED.decided_by_user_id, decided_at = now()`
+      if (body.kind === "GROWTH_OPPORTUNITY" && body.verdict === "REJECTED") {
+        yield* enqueueDeclinedInitiativeWork(s, businessId, body.itemId, body.title.trim(), reason).pipe(
+          Effect.catchAllCause(cause => Effect.logWarning("could not queue declined initiative work").pipe(
+            Effect.annotateLogs({ business: businessId, item: body.itemId, cause: String(cause) }),
+          )),
+        )
+      }
+      // Any other card picks its chat back up: the turn that was waiting on this decision continues.
+      yield* enqueueDecisionResume({ accountId: s.accountId, businessId, kind: body.kind, itemId: body.itemId, approved: body.verdict === "APPROVED", title: body.title.trim(), reason }).pipe(
+        Effect.catchAllCause(cause => Effect.logWarning("could not queue the chat's next turn after a decision").pipe(
+          Effect.annotateLogs({ business: businessId, item: body.itemId, cause: String(cause).slice(0, 300) }))))
       return yield* json(200, { recorded: true })
     })).pipe(Effect.catchAll(e => json(typeof e === "object" && e !== null && "_tag" in e && e._tag === "NotAuthenticated" ? 401 : 500, { _tag: "FeedbackUnavailable" })))),
   )
@@ -68,8 +82,11 @@ const read = (ctx: ToolContext, args: typeof ReadInput.Type) => Effect.gen(funct
 const note = (ctx: ToolContext, args: typeof NoteInput.Type) => Effect.gen(function*() {
   yield* scoped(ctx)
   const sql = yield* SqlClient.SqlClient
-  const done = yield* sql`UPDATE decision_feedback SET outcome_note = ${args.note.trim()}, outcome_at = now() WHERE id = ${args.feedbackId} AND business_id = ${ctx.businessId} AND verdict = 'APPROVED' RETURNING title`
+  const done = yield* sql`UPDATE decision_feedback SET outcome_note = ${args.note.trim()}, outcome_at = now() WHERE id = ${args.feedbackId} AND business_id = ${ctx.businessId} AND verdict = 'APPROVED' RETURNING title, decided_at`
   if (!done.length) return { summary: "No approved decision with that id for this business", citations: [], data: { status: "NOT_FOUND" } } satisfies AgentToolResult
+  // What the work was followed by becomes a lesson the next chat starts from.
+  const approved = new Date(done[0]!["decided_at"] as string | Date).toISOString().slice(0, 10)
+  yield* rememberLesson(ctx, `After “${String(done[0]!["title"])}” (approved ${approved}): ${args.note.trim()}`, "OUTCOME_NOTE")
   return { summary: `Outcome noted for “${String(done[0]!["title"])}”`, citations: [], data: { status: "RECORDED" } } satisfies AgentToolResult
 })
 

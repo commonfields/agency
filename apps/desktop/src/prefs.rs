@@ -69,6 +69,8 @@ impl Style {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub desktop_notifications: bool,
+    pub shortcuts: std::collections::BTreeMap<String, Option<crate::shortcuts::Binding>>,
     pub theme: ThemePref,
     pub chat_width: ChatWidth,
     pub reduce_motion: bool,
@@ -78,19 +80,46 @@ pub struct Prefs {
     pub enter_to_send: bool,
     /// The composer's microphone, for macOS dictation.
     pub voice_input: bool,
-    pub default_provider: String,
     /// The sidebar's width when open, dragged from its edge (the web's 224 to 448).
     pub sidebar_width: f32,
-    /// The Inbox message list, resized independently of the workspace sidebar.
-    pub inbox_width: f32,
     /// Opened Inbox items on this device, scoped to server, account and business.
     pub inbox_read: std::collections::BTreeSet<String>,
     /// The share of the card beside the panel (an artifact or a helper session), in percent (30 to 70).
     pub helper_width: f32,
+    /// The AI answer review popup, dragged from its edges; kept between launches.
+    pub answer_dialog_width: f32,
+    pub answer_dialog_height: f32,
+    /// When false, the popup opens nearly full-window; set true after the user resizes.
+    #[serde(default)]
+    pub answer_dialog_custom: bool,
     /// How large the whole interface draws (⌘+ and ⌘−), 1.0 being the web's sizes.
     pub zoom: f32,
     /// The OpenRecord server this app signs in to, when it is not the one on this Mac.
     pub server: Option<String>,
+    /// Chat history order in the sidebar (most recent drag wins; unknown chats append).
+    #[serde(default)]
+    pub chat_order: Vec<String>,
+    /// Collapsed business folders in the chat list (business id, or `_general`).
+    #[serde(default)]
+    pub chat_groups_collapsed: Vec<String>,
+    /// Business folders whose chat list is expanded (scroll inside the folder).
+    #[serde(default)]
+    pub chat_groups_list_expanded: Vec<String>,
+    /// Render agent chat markdown with `@pierre/words` in a WKWebView (macOS).
+    #[serde(default = "default_words_webview")]
+    pub words_webview: bool,
+    /// What Home shows behind the composer while idle, dithered (`backdrop`).
+    #[serde(default)]
+    pub home_background: crate::backdrop::HomeBackground,
+    /// The model helpers run on: None lets the agent choose, "chat" uses the
+    /// chat's own model, otherwise a model picker value ("hosted" or
+    /// "instanceId:model").
+    #[serde(default)]
+    pub helper_model: Option<String>,
+}
+
+fn default_words_webview() -> bool {
+    false
 }
 
 /// The zoom steps ⌘+ and ⌘− move through, and where ⌘0 returns.
@@ -100,14 +129,19 @@ pub const ZOOM_DEFAULT: f32 = 0.9;
 pub const SIDEBAR_DEFAULT: f32 = 256.0;
 pub const SIDEBAR_MIN: f32 = 224.0;
 pub const SIDEBAR_MAX: f32 = 448.0;
-pub const INBOX_DEFAULT: f32 = 320.0;
-pub const INBOX_MIN: f32 = 240.0;
-pub const INBOX_MAX: f32 = 520.0;
 pub const HELPER_DEFAULT: f32 = 50.0;
+pub const ANSWER_DIALOG_DEFAULT_W: f32 = 1080.0;
+pub const ANSWER_DIALOG_DEFAULT_H: f32 = 760.0;
+pub const ANSWER_DIALOG_MIN_W: f32 = 640.0;
+pub const ANSWER_DIALOG_MIN_H: f32 = 420.0;
+/// Padding around the AI answer popup in the scrim (`answer-layer`).
+pub const ANSWER_DIALOG_WINDOW_PAD: f32 = 24.0;
 
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
+            desktop_notifications: false,
+            shortcuts: Default::default(),
             theme: ThemePref::System,
             chat_width: ChatWidth::Comfortable,
             reduce_motion: false,
@@ -116,13 +150,20 @@ impl Default for Prefs {
             response_style: Style::Friendly,
             enter_to_send: true,
             voice_input: true,
-            default_provider: "mock".into(),
             sidebar_width: SIDEBAR_DEFAULT,
-            inbox_width: INBOX_DEFAULT,
             inbox_read: Default::default(),
             helper_width: HELPER_DEFAULT,
+            answer_dialog_width: ANSWER_DIALOG_DEFAULT_W,
+            answer_dialog_height: ANSWER_DIALOG_DEFAULT_H,
+            answer_dialog_custom: false,
             zoom: ZOOM_DEFAULT,
             server: None,
+            chat_order: Vec::new(),
+            chat_groups_collapsed: Vec::new(),
+            chat_groups_list_expanded: Vec::new(),
+            words_webview: default_words_webview(),
+            home_background: Default::default(),
+            helper_model: None,
         }
     }
 }
@@ -158,10 +199,6 @@ impl Prefs {
         self.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
     }
 
-    pub fn inbox(&self) -> f32 {
-        if self.inbox_width.is_finite() { self.inbox_width.clamp(INBOX_MIN, INBOX_MAX) } else { INBOX_DEFAULT }
-    }
-
     /// The interface's zoom, kept within the steps.
     pub fn zoom(&self) -> f32 {
         if self.zoom.is_finite() { self.zoom.clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1]) } else { ZOOM_DEFAULT }
@@ -176,6 +213,41 @@ impl Prefs {
     /// The helper's share of the split, kept within 30 to 70 percent.
     pub fn helper(&self) -> f32 {
         self.helper_width.clamp(30.0, 70.0)
+    }
+
+    /// Largest size the answer popup may take in the current window.
+    pub fn answer_dialog_max(&self, window: (f32, f32), zoom: f32) -> (f32, f32) {
+        let z = zoom.max(0.01);
+        let max_w = (window.0 / z - ANSWER_DIALOG_WINDOW_PAD).max(ANSWER_DIALOG_MIN_W);
+        let max_h = (window.1 / z - ANSWER_DIALOG_WINDOW_PAD).max(ANSWER_DIALOG_MIN_H);
+        (max_w, max_h)
+    }
+
+    /// Nearly all of the workspace, for the default (non-custom) popup size.
+    pub fn answer_dialog_fitted(&self, window: (f32, f32), zoom: f32) -> (f32, f32) {
+        let (max_w, max_h) = self.answer_dialog_max(window, zoom);
+        let w = (max_w * 0.94).round();
+        let h = (max_h * 0.92).round();
+        (w.clamp(ANSWER_DIALOG_MIN_W, max_w), h.clamp(ANSWER_DIALOG_MIN_H, max_h))
+    }
+
+    /// The answer popup's size: fitted large until the user has resized once.
+    pub fn answer_dialog(&self, window: (f32, f32), zoom: f32) -> (f32, f32) {
+        if !self.answer_dialog_custom {
+            return self.answer_dialog_fitted(window, zoom);
+        }
+        let (max_w, max_h) = self.answer_dialog_max(window, zoom);
+        let w = if self.answer_dialog_width.is_finite() {
+            self.answer_dialog_width
+        } else {
+            ANSWER_DIALOG_DEFAULT_W
+        };
+        let h = if self.answer_dialog_height.is_finite() {
+            self.answer_dialog_height
+        } else {
+            ANSWER_DIALOG_DEFAULT_H
+        };
+        (w.clamp(ANSWER_DIALOG_MIN_W, max_w).round(), h.clamp(ANSWER_DIALOG_MIN_H, max_h).round())
     }
 
     /// Whether to draw dark, given what the system asks for.
@@ -229,21 +301,5 @@ mod tests {
         assert!(!saved.inbox_opened("server/account-a", "business-b", "proposal:1"));
         assert!(!saved.inbox_opened("other-server/account-a", "business-a", "proposal:1"));
         assert!(!saved.inbox_opened("server/account-a", "business-a", "proposal:2"));
-    }
-
-    #[test]
-    fn inbox_width_is_backward_compatible_bounded_and_saved() {
-        let mut p: Prefs = serde_json::from_str(r#"{"sidebar_width":300}"#).unwrap();
-        assert_eq!(p.inbox(), INBOX_DEFAULT);
-        p.inbox_width = 416.0;
-        let saved: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
-        assert_eq!(saved.inbox(), 416.0);
-        assert_eq!(saved.sidebar(), 300.0);
-        p.inbox_width = f32::NAN;
-        assert_eq!(p.inbox(), INBOX_DEFAULT);
-        p.inbox_width = 1000.0;
-        assert_eq!(p.inbox(), INBOX_MAX);
-        p.inbox_width = 0.0;
-        assert_eq!(p.inbox(), INBOX_MIN);
     }
 }

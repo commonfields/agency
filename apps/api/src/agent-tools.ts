@@ -65,6 +65,8 @@ export interface AgentToolResult {
   readonly tasks?: ReadonlyArray<import("./agent-registry.js").TaskRef> | undefined
   /** Artifacts this call saved or changed; the chat draws each as a card that opens the viewer. */
   readonly artifacts?: ReadonlyArray<import("./artifacts.js").ArtifactRef> | undefined
+  /** Private uploads produced by a tool for the model's next step. */
+  readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined
 }
 
 /** Every service any tool may need. The registry is closed: adding a tool
@@ -162,7 +164,7 @@ const discoverBuyerQuestions: AgentToolDef = {
 
 const readOpenIssues: AgentToolDef = {
   name: "read_open_issues",
-  description: "Read unresolved issues (claims disagreeing with approved truth). Read-only.",
+  description: "Read unresolved issues (claims disagreeing with approved truth), up to 20 (all of them by default). Each has the observation_id of the AI answer it came from; open that answer with read_observation. Read-only.",
   ...inputContract(Schema.Struct({ limit: Limit })),
   run: (accountId, businessId, input: { readonly limit?: number | undefined }) =>
     Effect.gen(function*() {
@@ -172,9 +174,10 @@ const readOpenIssues: AgentToolDef = {
       const open = rows
         .map((r) => ({ row: r, state: issueStateOf((r["verdict"] as string | null) ?? null) }))
         .filter((i) => i.state !== "RESOLVED")
-      const top = open.slice(0, limitOf(input))
+      // All of them by default: advice built on a few of the issues reads as if it covered them all.
+      const top = open.slice(0, limitOf(input, 20))
       return {
-        summary: `${open.length} open issues read`,
+        summary: top.length < open.length ? `${top.length} of ${open.length} open issues read` : `${open.length} open issues read`,
         citations: top.flatMap(({ row }) => {
           const claimId = String(row["claim_id"] ?? row["id"] ?? "")
           const claimText = String(row["claim_text"] ?? "")
@@ -247,6 +250,39 @@ const readDiscoveryScopes: AgentToolDef = {
         summary: `${scopes.length} discovery scopes read`,
         citations: top.map((s) => ({ kind: "discovery_scope", id: s.id, text: s.rootUrl })),
         data: { total: scopes.length, scopes: top.map((s) => ({ id: s.id, rootUrl: s.rootUrl })) },
+      } satisfies AgentToolResult
+    }),
+}
+
+// What the person controls in the app, and where. The agent changes no
+// settings itself; it reads this before telling someone where one is, so it
+// never sends them to a place that doesn't exist.
+const readAppSettings: AgentToolDef = {
+  name: "read_app_settings",
+  description: "Read the settings the person controls in OpenRecord and exactly where each one is: the weekly brief (whether it is on and when the next one runs), AI models, connections and approvals. Use it whenever someone asks to turn something on or off, or where to find a setting. Read-only.",
+  ...inputContract(Schema.Struct({})),
+  run: (accountId, businessId) =>
+    Effect.gen(function*() {
+      yield* scoped(accountId, businessId)
+      const sql = yield* SqlClient.SqlClient
+      const brief = (yield* sql`SELECT enabled, next_run_at FROM growth_brief_schedules WHERE business_id = ${businessId} AND account_id = ${accountId}`)[0]
+      const on = brief?.["enabled"] === true
+      return {
+        summary: `app settings read: weekly brief ${on ? "on" : "off"}`,
+        citations: [],
+        data: {
+          weeklyBrief: {
+            on,
+            nextRunAt: on && brief?.["next_run_at"] ? new Date(String(brief["next_run_at"])).toISOString() : null,
+            whereToChange: on
+              ? "In any chat for this business, press + beside the message box, then \"Turn off weekly brief\"."
+              : "In any chat for this business, press + beside the message box, then \"Weekly brief\" to turn it on.",
+          },
+          models: "Settings, then Agent: which AI providers and models the agent may use.",
+          connections: "The Channels page in the sidebar: website, Search Console, analytics, Stripe, ads and others.",
+          approvals: "The Inbox in the sidebar: everything waiting for the person's decision.",
+          note: "The agent cannot change these itself. Tell the person the exact place above; there is no email, notification or admin setting for them.",
+        },
       } satisfies AgentToolResult
     }),
 }
@@ -417,6 +453,7 @@ export const AGENT_TOOLS: ReadonlyArray<AgentToolDef> = [
   readRepresentations,
   readDiscoveryScopes,
   readObservation,
+  readAppSettings,
   readIssue,
   readRecordOutcomes,
   readProposals,

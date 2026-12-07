@@ -10,11 +10,14 @@ import {
   type HarnessSelection
 } from "@openrecord/contracts"
 import type { Session } from "@openrecord/db"
+import { mediaBytes } from "./agent-media.js"
 
 export class HarnessRefused extends Data.TaggedError("HarnessRefused")<{
   readonly reason:
     | "NOT_FOUND"
     | "UNAVAILABLE"
+    /** Enabled and signed in, but its bridge is not reporting in just now (restarting or reconnecting). */
+    | "OFFLINE"
     | "TIMEOUT"
     | "MODEL_UNAVAILABLE"
     | "PAIR_EXPIRED"
@@ -154,8 +157,8 @@ export const resolveHarness = (session: Session, selection: HarnessSelection) =>
     const { instances } = yield* harnessCatalog(session)
     const instance = instances.find((i) => i.id === selection.instanceId)
     if (!instance) return yield* fail("NOT_FOUND")
-    if (!instance.enabled || !instance.installed || instance.state !== "ready" || instance.auth === "unauthenticated")
-      return yield* fail("UNAVAILABLE")
+    if (!instance.enabled || !instance.installed || instance.auth === "unauthenticated") return yield* fail("UNAVAILABLE")
+    if (instance.state !== "ready") return yield* fail("OFFLINE")
     if (!instance.models.some((m) => m.id === selection.model) || instance.disabledModels?.includes(selection.model)) return yield* fail("MODEL_UNAVAILABLE")
     if (selection.reasoningEffort && ((instance.driver !== "codex" && instance.driver !== "opencode" && instance.driver !== "claude") || !instance.models.find(m => m.id === selection.model)?.reasoningEfforts?.includes(selection.reasoningEffort)))
       return yield* fail("MODEL_UNAVAILABLE")
@@ -243,6 +246,24 @@ export const recordHarnessProgress = (bridge: BridgeIdentity, id: string, progre
     if (!rows.length) return yield* fail("CANCELLED")
   })
 
+/**
+ * The bytes of one file a running job refers to, for the bridge that holds the
+ * job's lease. Only files named in that job's own input are served, so a
+ * bridge cannot read any other upload.
+ */
+export const harnessJobMedia = (bridge: BridgeIdentity, id: string, lease: string, upload: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const job = (yield* sql`SELECT account_id, business_id, user_id FROM agent_harness_jobs
+      WHERE id = ${id} AND bridge_id = ${bridge.id} AND lease = ${lease} AND status = 'RUNNING' AND deadline > now()
+        AND jsonb_path_exists(input, '$.contents[*].parts[*].media.upload ? (@ == $u)', jsonb_build_object('u', ${upload}::text))`)[0]
+    if (!job || job["business_id"] === null) return yield* fail("CANCELLED")
+    const bytes = yield* mediaBytes({ accountId: String(job["account_id"]), businessId: String(job["business_id"]),userId:String(job["user_id"]) }, [upload])
+    const data = bytes.get(upload)
+    if (!data) return yield* fail("CANCELLED")
+    return data
+  })
+
 export const completeHarnessJob = (bridge: BridgeIdentity, id: string, result: HarnessJobResult) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -319,8 +340,11 @@ export const cancelHarnessConversation = (scope: Session & { businessId: string 
         if (stopped.length) yield* sql`WITH RECURSIVE tree AS (
             SELECT id, child_conversation_id FROM agent_tasks WHERE parent_conversation_id IN ${sql.in(stopped.map(r => String(r["id"])))} AND status = 'RUNNING'
             UNION SELECT t.id, t.child_conversation_id FROM agent_tasks t JOIN tree ON t.parent_conversation_id = tree.child_conversation_id WHERE t.status = 'RUNNING'
-          ), released AS (UPDATE agent_conversations SET lease_id = NULL, lease_until = NULL WHERE id IN (SELECT child_conversation_id FROM tree) RETURNING id)
-          UPDATE agent_tasks SET status = 'CANCELLED', failure_reason = 'CANCELLED', finished_at = now() WHERE id IN (SELECT id FROM tree) AND status = 'RUNNING'`
+          ), released AS (UPDATE agent_conversations SET lease_id = NULL, lease_until = NULL WHERE id IN (SELECT child_conversation_id FROM tree) RETURNING id),
+          cancelled AS (UPDATE agent_tasks SET status='CANCELLED', failure_reason='CANCELLED', finished_at=now()
+            WHERE id IN (SELECT id FROM tree) AND child_conversation_id IN (SELECT id FROM released) AND status='RUNNING' RETURNING id)
+          UPDATE agent_work_jobs SET status='CANCELLED', failure_reason='CANCELLED', finished_at=now(), claim_id=NULL, lease_until=NULL
+          WHERE kind='HELPER_TASK_RUN' AND ref_id IN (SELECT id FROM cancelled) AND status IN ('QUEUED','RUNNING')`
         // A targeted turn's cancellation watcher cancels its own provider job.
         // Do not cancel another saved conversation's job in the same business.
         if (!scope.conversationId) yield* sql`UPDATE agent_harness_jobs SET status='CANCELLED',lease=NULL,input='{}',result=NULL,completed_at=now()

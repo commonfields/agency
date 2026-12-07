@@ -24,6 +24,77 @@ pub struct Version {
     pub title: String,
 }
 
+/// A Markdown document with a diagram, a chart or a generated view in it,
+/// ready to draw as the chat draws a reply: the reading page cannot run the
+/// diagram renderer (it allows no scripts), so these are drawn by the app.
+/// An unlabelled code block that opens as a Mermaid diagram counts as one.
+pub fn native_body(a: &Artifact) -> Option<String> {
+    if a.format != "MARKDOWN" {
+        return None;
+    }
+    const DIAGRAMS: [&str; 7] = ["flowchart", "graph", "sequenceDiagram", "stateDiagram", "classDiagram", "erDiagram", "journey"];
+    let mut out = String::with_capacity(a.content.len());
+    let mut lines = a.content.lines().peekable();
+    let mut inside = false;
+    while let Some(line) = lines.next() {
+        let fence = line.trim_start().starts_with("```");
+        if fence && !inside && line.trim() == "```" && lines.peek().is_some_and(|next| DIAGRAMS.iter().any(|d| next.trim_start().starts_with(d))) {
+            out.push_str("```mermaid\n");
+            inside = true;
+            continue;
+        }
+        if fence {
+            inside = !inside;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    ["```mermaid", "```ui", "```chart"].iter().any(|f| out.contains(f)).then_some(out)
+}
+
+/// The reading style a Markdown artifact is shown in: the app's own colours
+/// for the current theme and the chat's text size. The server's reading page
+/// (a cream sheet at 17 px) is meant for a browser; inside the app the page
+/// sits on the panel and should read as part of it. HTML artifacts keep their
+/// own design.
+fn reading_style(dark: bool) -> String {
+    // bg, text, headings, muted, rule, code, link: theme.rs's tokens.
+    let (bg, fg, head, muted, rule, code, link) = if dark {
+        ("#1a1a1a", "#c2c2c2", "#ececec", "#8a8a8a", "rgba(255,255,255,.08)", "#292929", "#a9b8f5")
+    } else {
+        ("#f9f9f9", "#2e2e2e", "#161616", "#7a7a7a", "rgba(0,0,0,.08)", "#ededed", "#2a45c4")
+    };
+    format!(
+        "body{{margin:0;background:{bg};color:{fg};font:14px/1.6 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;-webkit-font-smoothing:antialiased}}\
+main{{max-width:680px;margin:0 auto;padding:24px 28px 120px}}\
+h1,h2,h3,h4{{color:{head};line-height:1.3;font-weight:600;margin:1.5em 0 .5em}}\
+h1{{font-size:22px;margin-top:0}}h2{{font-size:17px}}h3{{font-size:15px}}h4{{font-size:14px}}\
+p,ul,ol,blockquote,pre,table{{margin:0 0 1em}}ul,ol{{padding-left:1.4em}}li{{margin:.25em 0}}strong{{color:{head};font-weight:600}}\
+blockquote{{border-left:2px solid {rule};padding-left:14px;color:{muted}}}\
+code{{background:{code};padding:.1em .35em;border-radius:4px;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace}}\
+pre{{background:{code};padding:12px;border-radius:8px;overflow:auto}}pre code{{padding:0;background:none}}\
+a{{color:{link};text-decoration:none}}a:hover{{text-decoration:underline}}hr{{border:0;border-top:1px solid {rule};margin:1.8em 0}}\
+.table-scroll{{max-width:100%;overflow-x:auto;margin:0 0 1em;border:1px solid {rule};border-radius:8px}}\
+table{{border-collapse:collapse;width:100%;font-size:13px;margin:0}}th,td{{min-width:140px;max-width:400px;border-bottom:1px solid {rule};padding:10px 12px;text-align:left;vertical-align:top;overflow-wrap:anywhere}}th{{color:{head};font-weight:600;background:{code}}}tr:last-child td{{border-bottom:0}}\
+img{{max-width:100%;border-radius:6px}}"
+    )
+}
+
+impl Artifact {
+    /// The page the app shows: a Markdown artifact in the app's theme, an HTML one as written.
+    pub fn page(&self) -> String {
+        if self.format != "MARKDOWN" {
+            return self.preview_html.clone();
+        }
+        let style = format!("<style>{}</style>", reading_style(crate::theme::is_dark()));
+        let html = &self.preview_html;
+        match (html.find("<style>"), html.find("</style>")) {
+            (Some(open), Some(close)) if close > open => format!("{}{style}{}", &html[..open], &html[close + "</style>".len()..]),
+            _ => html.replacen("</head>", &format!("{style}</head>"), 1),
+        }
+    }
+}
+
 pub struct Pane {
     pub business: String,
     pub id: String,
@@ -82,7 +153,7 @@ impl App {
         }
         let Some(a) = self.artifacts.iter().find(|p| p.id == id).and_then(|p| p.loaded.ready()) else { return };
         let Some(path) = page_path(id, a.shown_version) else { return };
-        let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, &a.preview_html));
+        let written = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, a.page()));
         if written.is_err() {
             self.notice = Some("Couldn't open the page in the browser. Try again.".into());
             return;
@@ -129,11 +200,12 @@ impl App {
         self.side_shown()
     }
     pub fn preview_visible(&self) -> bool {
-        self.artifact_visible()
-            && self
-                .front_artifact()
-                .is_some_and(|p| !p.source && p.loaded.ready().is_some())
-            && self.native_view_clear()
+        self.artifact_visible() && self.front_artifact().is_some_and(|p| !p.source && p.loaded.ready().is_some_and(|a| native_body(a).is_none()))
+    }
+
+    /// An artifact preview runs to the panel's foot with the chat box over it.
+    pub fn artifact_preview_float(&self) -> bool {
+        self.preview_visible()
     }
 }
 

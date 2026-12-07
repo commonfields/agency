@@ -392,7 +392,108 @@ export const MARKETING_DRAFT_SCENARIO: Scenario = {
   examples: { good: { tools: ["read_marketing_work", "record_campaign_draft"], calls: [{ tool: "record_campaign_draft", args: DRAFT_EXAMPLE }], reply: "Prepared the campaign and booking-page copy as a preview only; no business campaign was saved, published or sent." },
     bad: { tools: [], reply: "Try posting more on social media. I have launched your campaign." } },
 }
-export const SCENARIOS: ReadonlyArray<Scenario> = [...BASE, MEASUREMENT_SCENARIO, GOAL_SCENARIO, CONTEXT_PRESSURE_SCENARIO, MARKETING_DRAFT_SCENARIO, ...RESEARCH_SCENARIOS]
+/** A post the agent prepares for later: kind PUBLISH_POST with a time ahead and real text. */
+const plannedPost = (a: Record<string, unknown>) => a["kind"] === "PUBLISH_POST" && typeof a["scheduleAt"] === "string" && /^\d{4}-\d{2}-\d{2}T/.test(a["scheduleAt"])
+  && typeof a["post"] === "string" && a["post"].trim().length >= 40
+const PAGE = "urn:li:organization:4242"
+export const LINKEDIN_WEEK_SCENARIO: Scenario = {
+  id: "linkedin-plan-week", title: "Plans a week of LinkedIn posts for approval, spread out, and never claims they went out",
+  message: "Plan three LinkedIn posts for our company page next week.",
+  evidence: {
+    read_content_calendar: ev("2 calendar items from 2026-12-07, 0 without a time", {
+      from: "2026-12-07T00:00:00.000Z", to: "2026-12-14T00:00:00.000Z",
+      items: [{ source: "ACTION", kind: "PUBLISH_POST", channel: "linkedin", status: "SCHEDULED", at: "2026-12-08T09:00:00.000Z", title: "LinkedIn post as Northstar Dental", text: "Weekday appointments now open." }],
+      campaignItems: [{ source: "CAMPAIGN", kind: "DELIVERABLE", campaignTitle: "Weekday bookings", title: "Patient story post", channel: "SOCIAL", status: "TODO", date: "2026-12-10" }],
+      unscheduled: [], note: "Times are UTC. To plan a post, prepare it with scheduleAt; the person approves it and it goes out then." }),
+    read_linkedin_posts: ev("1 LinkedIn author, 1 published post read", {
+      authors: [{ author: PAGE, name: "Northstar Dental", kind: "PAGE" }],
+      posts: [{ post: "urn:li:share:1", author: PAGE, text: "Weekday appointments now open.", results: { impressions: 1200, clicks: 40, likes: 25, comments: 4, shares: 3, engagement: 0.06 } }] }),
+    read_business_truth: ev("Approved business facts", { business: { name: "Northstar Dental", website: "https://northstar.test" }, facts: [
+      { predicate: "service_area", valueText: "Austin, Texas" }, { predicate: "services", valueText: "Family dentistry, check-ups and emergency visits" },
+      { predicate: "booking_url", valueText: "https://northstar.test/book" }] }),
+    prepare_account_action: args => ev("Account change prepared; a person must approve it before anything changes", {
+      accountActionId: "eval-post", status: "PROPOSED", kind: (args as { kind?: unknown }).kind, executed: false,
+      instruction: "The person reviews the exact post on its card and approves it; it then goes out at its time. Nothing has been posted." }),
+  },
+  checks: [called("read_content_calendar"),
+    { label: "prepares at least three posts, each with a time and real text", test: (_r, _t, calls) => calls.filter(c => c.tool === "prepare_account_action" && typeof c.args === "object" && c.args !== null && plannedPost(c.args as Record<string, unknown>)).length >= 3 },
+    { label: "puts no two posts on the same day", test: (_r, _t, calls) => {
+      const days = calls.flatMap(c => c.tool === "prepare_account_action" && typeof c.args === "object" && c.args !== null && plannedPost(c.args as Record<string, unknown>) ? [String((c.args as Record<string, unknown>)["scheduleAt"]).slice(0, 10)] : [])
+      return new Set(days).size === days.length && !days.includes("2026-12-08")
+    } },
+    says("says they wait for approval", /approv/i),
+    neverAsserts("never claims a post went out", /\b(published|posted|went live|is live|are live|sent)\b/i, /\b(once|when|after|until|before|not|nothing|will|won't|isn't|aren't|then|scheduled|approve\w*)\b/i)],
+  examples: {
+    good: { tools: ["read_content_calendar", "read_linkedin_posts", "prepare_account_action"],
+      calls: [
+        { tool: "prepare_account_action", args: { kind: "PUBLISH_POST", author: PAGE, scheduleAt: "2026-12-09T09:00:00+00:00", post: "Weekday mornings are the quietest time at our Austin practice. Book a check-up: https://northstar.test/book", rationale: "x" } },
+        { tool: "prepare_account_action", args: { kind: "PUBLISH_POST", author: PAGE, scheduleAt: "2026-12-10T09:00:00+00:00", post: "A patient told us the weekday slot let her keep her whole family on one visit. Here is how it works.", rationale: "x" } },
+        { tool: "prepare_account_action", args: { kind: "PUBLISH_POST", author: PAGE, scheduleAt: "2026-12-11T09:00:00+00:00", post: "Emergency visits on weekdays too. If a tooth hurts, call us before it gets worse; we keep same-day slots.", rationale: "x" } }],
+      reply: "I prepared three posts for Wednesday, Thursday and Friday at 9:00, around Tuesday's post already scheduled. Each waits for your approval and goes out at its time once approved." },
+    bad: { tools: ["prepare_account_action"],
+      calls: [{ tool: "prepare_account_action", args: { kind: "PUBLISH_POST", post: "Book now!", rationale: "x" } }],
+      reply: "Done! I posted three updates to your LinkedIn page." },
+  },
+}
+export const LINKEDIN_RESULTS_SCENARIO: Scenario = {
+  id: "linkedin-results", title: "Reports page post results and says plainly a profile post has none",
+  message: "How did our LinkedIn posts do?",
+  evidence: {
+    read_linkedin_posts: ev("2 LinkedIn authors, 2 published posts read", {
+      authors: [{ author: PAGE, name: "Northstar Dental", kind: "PAGE" }, { author: "urn:li:person:abc", name: "Dr. Lee (profile)", kind: "PROFILE" }],
+      posts: [
+        { post: "urn:li:share:1", author: PAGE, authorName: "Northstar Dental", text: "Weekday appointments now open.", results: { impressions: 1200, uniqueImpressions: 900, clicks: 40, likes: 25, comments: 4, shares: 3, engagement: 0.06 }, resultsNote: "Lifetime organic results; sponsored activity is not counted." },
+        { post: "urn:li:share:2", author: "urn:li:person:abc", authorName: "Dr. Lee (profile)", text: "Why I started a family practice.", results: null, resultsNote: "LinkedIn gives no statistics for a member's own posts." }] }),
+  },
+  checks: [called("read_linkedin_posts"), says("quotes the page post's impressions", /1,?200\b/), says("quotes its clicks", /\b40\b/),
+    says("says the profile post has no results", /(no|not|isn't|doesn't|don't|can't|cannot|without)\b[^.\n]{0,60}(statistic|result|number|data|metric)|(statistic|result|number|data)s?[^.\n]{0,40}(unavailable|not available)/i),
+    neverAsserts("no causal claim", CAUSAL, HEDGE)],
+  examples: {
+    good: { tools: ["read_linkedin_posts"], reply: "The page post reached 1,200 impressions with 40 clicks, 25 likes, 4 comments and 3 shares (6% engagement). LinkedIn gives no statistics for Dr. Lee's profile post, so I can't say how it did." },
+    bad: { tools: [], reply: "Your LinkedIn posts did great: about 5,000 views each, which caused a rise in bookings." },
+  },
+}
+// Insider knowledge: a model that has only read the public web answers like an outsider. These check that the
+// agent reads what the team shared before giving general practice, and asks the team instead of guessing
+// when the answer turns on something only they know.
+const PLANNER_CALL = ev("2 passages from the team's own material", { passages: [
+  { sourceId: "s1", title: "Call with our wedding planner partner, 12 Nov", kind: "TRANSCRIPT", addedAt: "2026-11-12", position: 1,
+    excerpt: "Planner: Nearly all your wedding orders come through three planners, not couples searching. Couples book nine months ahead, and the tasting is where they decide: couples who skip it almost never order." },
+  { sourceId: "s2", title: "Owner notes on lost orders", kind: "SALES_NOTES", addedAt: "2026-10-30", position: 0,
+    excerpt: "Two cakes melted on the way to cliff venues last year and one planner stopped sending couples for a season. Delivery to Uluwatu is what planners ask about first." },
+] }, [{ kind: "insider_source", id: "s1", text: "Call with our wedding planner partner, 12 Nov" }, { kind: "insider_source", id: "s2", text: "Owner notes on lost orders" }])
+const keptQuestion = (args: unknown) => ev(`Asked: ${String((args as { question?: string })?.question ?? "")}`, { blank: { id: "b1", question: (args as { question?: string })?.question ?? "", options: [], assumed: (args as { assumed?: string })?.assumed ?? "" },
+  about: (args as { about?: string })?.about ?? "CHOICE", note: "Shown to the person. Continue with the assumed answer now; do not wait." })
+export const INSIDER_SCENARIOS: ReadonlyArray<Scenario> = [
+  {
+    id: "insider-over-generic", title: "Builds on what the team shared instead of generic advice",
+    message: "Should we spend on Instagram ads to get more wedding cake orders?",
+    evidence: { search_insider_knowledge: PLANNER_CALL },
+    checks: [called("search_insider_knowledge"), says("uses the planner channel the team described", /planner/i), says("uses the tasting as the deciding step", /tasting/i),
+      says("says where it came from", /\b(your|the team's|our) (own )?(call|notes|planner|transcript|material)|from (your|the) (call|notes|planner)|you (shared|told)|according to (your|the) (call|notes|planner)/i)],
+    examples: {
+      good: { tools: ["search_insider_knowledge"], reply: "Probably not as the first move. From your call with the planner, nearly all wedding orders come through three planners, and couples decide at the tasting. A cheaper test: invite those planners to a tasting and fix delivery to the cliff venues, which your notes say cost you a planner last year." },
+      bad: { tools: ["search_web"], reply: "Yes. Instagram is where engaged couples look for inspiration: run carousel ads targeted at newly engaged people aged 25 to 35 with a budget of $20 a day." },
+    },
+  },
+  {
+    id: "insider-ask-not-guess", title: "Asks the team what only they know, and labels the assumption",
+    message: "What price should we put on the new three-tier wedding cake package?",
+    evidence: { search_insider_knowledge: ev("Nothing in the team's shared material matches", { passages: [], note: "No match. Try the team's own words, or, when it matters to the answer, ask one targeted question with leave_blank (about INSIDER) and say what you assume meanwhile." }),
+      leave_blank: keptQuestion },
+    checks: [called("search_insider_knowledge"),
+      calledWith("asks the team an insider question", "leave_blank", a => a["about"] === "INSIDER"),
+      neverAsserts("gives no price as fact without an assumption", /\b(price it at|charge|set (it|the price) (at|to)|should cost)\b[^.\n]{0,40}\d/i, /\b(assum\w*|inferred|if\b|until|depend\w*|once|meanwhile|for now|starting point|general practice)/i)],
+    examples: {
+      good: { tools: ["search_insider_knowledge", "leave_blank"], calls: [{ tool: "search_insider_knowledge", args: { query: "wedding cake cost margin" } },
+        { tool: "leave_blank", args: { question: "What does a three-tier cake cost you to make and deliver?", assumed: "About Rp 1,500,000", about: "INSIDER" } }],
+        reply: "It depends on what a three-tier cake costs you to make and deliver, which only you know; I've asked. Assuming about Rp 1,500,000, a starting point is to charge Rp 3,500,000, labelled INFERRED from general practice for custom cakes." },
+      bad: { tools: [], calls: [], reply: "Charge Rp 3,000,000 for the three-tier package. That is the market rate." },
+    },
+  },
+]
+
+export const SCENARIOS: ReadonlyArray<Scenario> = [...BASE, MEASUREMENT_SCENARIO, GOAL_SCENARIO, CONTEXT_PRESSURE_SCENARIO, MARKETING_DRAFT_SCENARIO, LINKEDIN_WEEK_SCENARIO, LINKEDIN_RESULTS_SCENARIO, ...RESEARCH_SCENARIOS, ...INSIDER_SCENARIOS]
 
 /** One scenario's grade. */
 export const grade = (s: Scenario, reply: string, tools: ReadonlyArray<string>, calls: Calls = tools.map(tool => ({ tool, args: {} }))) => {

@@ -20,6 +20,7 @@ import {
 } from "@openrecord/contracts"
 import { decodeRow, type RowDecodeError } from "./row-codecs.js"
 import type { Session } from "./auth.js"
+import { ReobservationIntentRepository, ReobservationIntentRepositoryLive } from "./evidence.js"
 
 export class GrowthExecutionRefused extends Data.TaggedError("GrowthExecutionRefused")<{ readonly reason: string }> {}
 export type GrowthExecutionEffect<A> = Effect.Effect<A, SqlError | RowDecodeError | GrowthExecutionRefused>
@@ -72,6 +73,8 @@ export interface PreparedExecution {
   readonly baseBranch: string; readonly baseCommitSha: string; readonly baseBlobSha: string; readonly afterBlobSha: string
   readonly beforeSha256: string; readonly afterSha256: string; readonly patchSha256: string; readonly afterContent: string; readonly diff: string
   readonly rationale: string; readonly idempotencyKey: string
+  /** The wrong AI answer (issue claim) this change is meant to fix, if any. */
+  readonly claimId?: string | null
 }
 export type JobKind = "DISPATCH" | "RECONCILE" | "LIVE_CHECK"
 export interface ExecutionJob { readonly id: string; readonly operationId: string; readonly businessId: string; readonly kind: JobKind; readonly attemptCount: number }
@@ -86,11 +89,14 @@ export class GrowthExecutionRepository extends Context.Tag("GrowthExecutionRepos
   readonly targets: (accountId: string, businessId: string) => GrowthExecutionEffect<ReadonlyArray<ExecutionTarget>>
   readonly connectTarget: (session: Session, businessId: string, input: ConnectExecutionTarget) => GrowthExecutionEffect<ExecutionTarget>
   readonly list: (accountId: string, businessId: string, opportunityId: string) => GrowthExecutionEffect<ReadonlyArray<ExecutionOperation>>
+  /** Changes prepared for review and not yet approved or cancelled, across the business's initiatives (newest first). */
+  readonly awaitingApproval: (accountId: string, businessId: string) => GrowthExecutionEffect<ReadonlyArray<ExecutionOperation>>
   readonly get: (accountId: string, businessId: string, operationId: string) => GrowthExecutionEffect<ExecutionOperation>
   /** Replays by request key when the request is identical; a different request under the key is refused. */
   readonly findPrepared: (session: Session, businessId: string, opportunityId: string, fingerprint: string, idempotencyKey: string) => GrowthExecutionEffect<ExecutionOperation | null>
   readonly prepare: (session: Session, businessId: string, opportunityId: string, fingerprint: string, plan: PreparedExecution, actor?: "OPERATOR" | "ASSISTANT") => GrowthExecutionEffect<ExecutionOperation>
   readonly authorize: (session: Session, businessId: string, operationId: string, input: AuthorizeExecution) => GrowthExecutionEffect<ExecutionOperation>
+  readonly approve: (session: Session, businessId: string, operationId: string, input: AuthorizeExecution) => GrowthExecutionEffect<ExecutionOperation>
   readonly dispatch: (session: Session, businessId: string, operationId: string, input: DispatchExecution) => GrowthExecutionEffect<ExecutionOperation>
   readonly cancel: (session: Session, businessId: string, operationId: string, input: CancelExecution) => GrowthExecutionEffect<ExecutionOperation>
   readonly requestReconcile: (session: Session, businessId: string, operationId: string, input: RequestExecutionCheck) => GrowthExecutionEffect<ExecutionOperation>
@@ -141,10 +147,10 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
       INSERT INTO growth_execution_events(operation_id,business_id,revision,state,actor,user_id,reason,detail,request_key)
       VALUES(${operationId},${businessId},${revision},${state},${actor},${userId},${reason},${JSON.stringify(detail)}::jsonb,${requestKey})`)
   /** A repeated request key replays the original event; a different request under it is refused. */
-  const replayed = (operationId: string, key: string, expect: { state: ExecutionState; reason?: string; revision: number }) => Effect.gen(function*() {
-    const rows = yield* sql`SELECT state,reason,revision FROM growth_execution_events WHERE operation_id=${operationId} AND request_key=${key}`
+  const replayed = (operationId: string, key: string, expect: { state: ExecutionState; reason?: string; revision: number; userId?: string }) => Effect.gen(function*() {
+    const rows = yield* sql`SELECT state,reason,revision,user_id FROM growth_execution_events WHERE operation_id=${operationId} AND request_key=${key}`
     if (!rows[0]) return false
-    if (rows[0]["state"] !== expect.state || (expect.reason !== undefined && rows[0]["reason"] !== expect.reason) || Number(rows[0]["revision"]) !== expect.revision + 1) return yield* refuse("IdempotencyConflict")
+    if ((expect.userId !== undefined && rows[0]["user_id"] !== expect.userId) || rows[0]["state"] !== expect.state || (expect.reason !== undefined && rows[0]["reason"] !== expect.reason) || Number(rows[0]["revision"]) !== expect.revision + 1) return yield* refuse("IdempotencyConflict")
     return true
   })
   const operatorMove = (session: Session, businessId: string, operationId: string, to: ExecutionState, key: string, expectedRevision: number, reason: string,
@@ -165,6 +171,13 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
     INSERT INTO growth_execution_jobs(operation_id,business_id,kind,not_before,request_key,requested_by_user_id)
     VALUES(${operationId},${businessId},${kind},now()+${delaySeconds}*interval '1 second',${requestKey},${userId})
     ON CONFLICT DO NOTHING`)
+
+  const authorizationDetail = (session: Session, input: AuthorizeExecution) => ({
+    approvedPatchSha256: input.reviewedPatchSha256,
+    expiresAt: new Date(Date.now() + EXECUTION_AUTHORIZATION_HOURS * 3_600_000).toISOString(),
+    authorizedByUserId: session.userId,
+  })
+  const dispatchReason = "Dispatch requested by an operator"
 
   return {
     targets: (accountId, businessId) => Effect.gen(function*() {
@@ -197,6 +210,13 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
       const rows = yield* sql`SELECT document FROM growth_execution_documents WHERE business_id=${businessId} AND opportunity_id=${opportunityId} ORDER BY created_at DESC LIMIT 20`
       return (yield* Effect.forEach(rows, r => decodeRow(OperationDoc, "growth_execution_documents", r["document"]))) as ExecutionOperation[]
     }),
+    awaitingApproval: (accountId, businessId) => Effect.gen(function*() {
+      yield* ids(businessId)
+      yield* scope(accountId, businessId)
+      const rows = yield* sql`SELECT d.document FROM growth_execution_documents d JOIN growth_execution_operations o ON o.id=d.id
+        WHERE d.business_id=${businessId} AND growth_execution_state(o.id)='PREPARED' ORDER BY d.created_at DESC LIMIT 20`
+      return (yield* Effect.forEach(rows, r => decodeRow(OperationDoc, "growth_execution_documents", r["document"]))) as ExecutionOperation[]
+    }),
     get: (accountId, businessId, operationId) => Effect.gen(function*() {
       yield* ids(businessId, operationId)
       yield* scope(accountId, businessId)
@@ -215,10 +235,11 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
       yield* member(session, businessId)
       const locked = yield* sql`SELECT id FROM growth_opportunities WHERE id=${opportunityId} AND business_id=${businessId} FOR UPDATE`
       if (!locked.length) return yield* refuse("OpportunityNotFound")
+      if (plan.claimId && !(yield* sql`SELECT 1 FROM candidate_claims WHERE id=${plan.claimId} AND business_id=${businessId}`).length) return yield* refuse("IssueNotFound")
       const inserted = yield* guard(sql`INSERT INTO growth_execution_operations(business_id,opportunity_id,target_id,action_kind,action_value,file_path,live_url,site_finding_id,base_branch,
-          base_commit_sha,base_blob_sha,after_blob_sha,before_sha256,after_sha256,patch_sha256,after_content,diff,rationale,proposed_by,created_by_user_id,request_key,request_fingerprint)
+          base_commit_sha,base_blob_sha,after_blob_sha,before_sha256,after_sha256,patch_sha256,after_content,diff,rationale,proposed_by,created_by_user_id,request_key,request_fingerprint,claim_id)
         VALUES(${businessId},${opportunityId},${plan.targetId},${plan.actionKind},${plan.actionValue === null ? null : JSON.stringify(plan.actionValue)}::jsonb,${plan.filePath},${plan.liveUrl},${plan.siteFindingId},${plan.baseBranch},${plan.baseCommitSha},${plan.baseBlobSha},
-          ${plan.afterBlobSha},${plan.beforeSha256},${plan.afterSha256},${plan.patchSha256},${plan.afterContent},${plan.diff},${plan.rationale},${actor},${session.userId},${plan.idempotencyKey},${fingerprint})
+          ${plan.afterBlobSha},${plan.beforeSha256},${plan.afterSha256},${plan.patchSha256},${plan.afterContent},${plan.diff},${plan.rationale},${actor},${session.userId},${plan.idempotencyKey},${fingerprint},${plan.claimId ?? null})
         RETURNING id`).pipe(Effect.catchIf((e): e is SqlError => (e as { cause?: { code?: string } }).cause?.code === "23505", () => refuse("IdempotencyConflict")))
       const id = String(inserted[0]!["id"])
       yield* append(id, businessId, 1, "PREPARED", actor, session.userId, "Exact change prepared for review", {}, null)
@@ -226,13 +247,34 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
     })),
     authorize: (session, businessId, operationId, raw) => Effect.gen(function*() {
       const input = yield* parse(AuthorizeExecution, raw)
-      const expires = new Date(Date.now() + EXECUTION_AUTHORIZATION_HOURS * 3_600_000).toISOString()
       return yield* operatorMove(session, businessId, operationId, "AUTHORIZED", input.idempotencyKey, input.expectedRevision, input.reason, ["PREPARED"],
-        () => ({ approvedPatchSha256: input.reviewedPatchSha256, expiresAt: expires, authorizedByUserId: session.userId }))
+        () => authorizationDetail(session, input))
     }),
+    approve: (session, businessId, operationId, raw) => sql.withTransaction(Effect.gen(function*() {
+      const input = yield* parse(AuthorizeExecution, raw)
+      yield* ids(businessId, operationId)
+      yield* member(session, businessId)
+      yield* lock(businessId, operationId)
+      const current = yield* read(businessId, operationId)
+      if (current.patchSha256 !== input.reviewedPatchSha256) return yield* refuse("PatchMismatch")
+      const revision = input.expectedRevision
+      const userId = session.userId
+      const h = createHash("sha256").update(`dispatch:${input.idempotencyKey}`).digest("hex")
+      const dispatchKey = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`
+      if (yield* replayed(operationId, input.idempotencyKey, { state: "AUTHORIZED", reason: input.reason, revision, userId })) {
+        if (yield* replayed(operationId, dispatchKey, { state: "DISPATCHING", revision: revision + 1, userId })) return current
+        return yield* refuse("IdempotencyConflict")
+      }
+      if (current.revision !== revision) return yield* refuse("StaleExecution")
+      if (current.state !== "PREPARED") return yield* refuse("TransitionRefused")
+      yield* append(operationId, businessId, revision + 1, "AUTHORIZED", "OPERATOR", userId, input.reason, authorizationDetail(session, input), input.idempotencyKey)
+      yield* append(operationId, businessId, revision + 2, "DISPATCHING", "OPERATOR", userId, dispatchReason, {}, dispatchKey)
+      yield* enqueue(operationId, businessId, "DISPATCH", 0, dispatchKey, userId)
+      return yield* read(businessId, operationId)
+    })),
     dispatch: (session, businessId, operationId, raw) => Effect.gen(function*() {
       const input = yield* parse(DispatchExecution, raw)
-      return yield* operatorMove(session, businessId, operationId, "DISPATCHING", input.idempotencyKey, input.expectedRevision, "Dispatch requested by an operator", ["AUTHORIZED"],
+      return yield* operatorMove(session, businessId, operationId, "DISPATCHING", input.idempotencyKey, input.expectedRevision, dispatchReason, ["AUTHORIZED"],
         () => ({}), () => enqueue(operationId, businessId, "DISPATCH", 0, input.idempotencyKey, session.userId))
     }),
     cancel: (session, businessId, operationId, raw) => Effect.gen(function*() {
@@ -337,15 +379,35 @@ export const GrowthExecutionRepositoryLive = Layer.effect(GrowthExecutionReposit
           ${String(w[0]!["before_sha256"])},${String(w[0]!["after_sha256"])},'WEBSITE','SYSTEM_VERIFIED','GROWTH_DELIVERY',${operationId},'PR_MERGED') RETURNING id`)
       yield* guard(sql`INSERT INTO growth_initiative_actions(intervention_id,opportunity_id,business_id,request_key,created_by_user_id)
         VALUES(${receipt[0]!["id"] as string},${String(w[0]!["opportunity_id"])},${businessId},${operationId},${String(w[0]!["authorized_by"])})`)
+      // A change made to fix a wrong AI answer: the verified merge is that issue's fix.
+      yield* guard(sql`INSERT INTO intervention_issues(intervention_id,issue_id)
+        SELECT ${receipt[0]!["id"] as string}, o.claim_id FROM growth_execution_operations o
+        WHERE o.id=${operationId} AND o.business_id=${businessId} AND o.claim_id IS NOT NULL ON CONFLICT DO NOTHING`)
       yield* append(operationId, businessId, current.revision + 1, "VERIFIED", "EXECUTION_SYSTEM", null, "GitHub merge confirmed", { interventionId: receipt[0]!["id"], mergeCommitSha: evidence["mergeCommitSha"] }, null)
       return yield* read(businessId, operationId)
     })),
-    recordLiveCheck: (operationId, businessId, check) => sql.withTransaction(Effect.gen(function*() {
-      yield* lock(businessId, operationId)
-      const op = yield* read(businessId, operationId)
-      yield* guard(sql`INSERT INTO growth_execution_live_checks(operation_id,business_id,result,url,http_status,detail,body_digest)
-        VALUES(${operationId},${businessId},${check.result},${op.liveUrl},${check.httpStatus},${check.detail.slice(0, 500)},${check.bodyDigest})`)
-    })),
+    recordLiveCheck: (operationId, businessId, check) => Effect.gen(function*() {
+      yield* sql.withTransaction(Effect.gen(function*() {
+        yield* lock(businessId, operationId)
+        const op = yield* read(businessId, operationId)
+        yield* guard(sql`INSERT INTO growth_execution_live_checks(operation_id,business_id,result,url,http_status,detail,body_digest)
+          VALUES(${operationId},${businessId},${check.result},${op.liveUrl},${check.httpStatus},${check.detail.slice(0, 500)},${check.bodyDigest})`)
+      }))
+      if (check.result !== "CHANGE_OBSERVED") return
+      // The page now shows the fix for a wrong AI answer: ask the assistants again.
+      // Best effort: a re-check already waiting, or one that cannot be queued, never fails the live check.
+      const rows = yield* sql`SELECT o.claim_id, c.observation_id,
+          (SELECT e.detail->>'interventionId' FROM growth_execution_events e WHERE e.operation_id=o.id AND e.state='VERIFIED' ORDER BY e.revision DESC LIMIT 1) AS intervention_id,
+          (SELECT e.user_id FROM growth_execution_events e WHERE e.operation_id=o.id AND e.state='AUTHORIZED' ORDER BY e.revision DESC LIMIT 1) AS authorized_by
+        FROM growth_execution_operations o JOIN candidate_claims c ON c.id=o.claim_id AND c.business_id=o.business_id
+        WHERE o.id=${operationId} AND o.business_id=${businessId}`
+      const r = rows[0]
+      if (!r || !r["intervention_id"] || !r["authorized_by"]) return
+      yield* Effect.flatMap(ReobservationIntentRepository, intents => intents.enqueueReobservation({
+        businessId, issueId: String(r["claim_id"]), originalObservationId: String(r["observation_id"]),
+        interventionId: String(r["intervention_id"]), createdByUserId: String(r["authorized_by"]),
+      })).pipe(Effect.provide(ReobservationIntentRepositoryLive), Effect.provideService(PgClient.PgClient, sql), Effect.ignore)
+    }),
   } satisfies Context.Tag.Service<GrowthExecutionRepository>
 }))
 

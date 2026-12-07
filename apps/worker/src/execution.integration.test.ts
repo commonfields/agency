@@ -2,7 +2,7 @@
 // in-memory stand-in) and a stub live-site transport. Passing here is
 // MOCK_ADAPTER_PASS: it shows the modeled provider behavior, not a live
 // provider. TEST fixtures only; no network.
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { Context, Effect, Exit, Layer, Redacted, Scope } from "effect"
 import { PgClient } from "@effect/sql-pg"
@@ -154,6 +154,45 @@ suite("connected execution runner against a fixture provider (MOCK_ADAPTER_PASS,
     expect(f.gh.writes).toEqual(writes)
     expect(await receipts(op)).toBe(1)
     expect(fetched).toBe(false)
+  })
+
+  it("adds a new campaign page without overwriting anything, and observes it live by its heading", async () => {
+    const f = await fixture(), filePath = "pages/spring-offer.md", liveUrl = "https://salon.test/spring-offer"
+    const content = "---\ntitle: Spring colour offer\n---\n\n# Book your spring colour\n\nTwenty percent off in March.\n"
+    const empty = ""
+    const baseCommitSha = (await f.gh.transport.branchHead(f.owner, f.repo, "main"))!
+    const patchSha256 = executionPatchSha256({ actionKind: "CREATE_PAGE", owner: f.owner, repository: f.repo, baseBranch: "main", baseCommitSha, filePath, liveUrl, beforeSha256: sha256Text(empty), afterSha256: sha256Text(content) })
+    const over = { actionKind: "CREATE_PAGE" as const, actionValue: { content }, filePath, liveUrl, baseCommitSha, baseBlobSha: gitBlobSha(empty), afterBlobSha: gitBlobSha(content),
+      beforeSha256: sha256Text(empty), afterSha256: sha256Text(content), afterContent: content, diff: unifiedDiff(filePath, diffLines(empty, content)), patchSha256 }
+    // The database refuses a new page that claims any base but the empty source.
+    await expect(authorized(f, undefined, { ...over, baseBlobSha: gitBlobSha(BEFORE) })).rejects.toBeTruthy()
+    let { op } = await dispatched(f, over)
+    const runner = await runnerFor(f, [op.id], { live: liveSite("<html><head><title>Spring colour offer | Salon</title></head><body><h1>Book your spring colour</h1></body></html>") })
+    await runner.steps(3)
+    op = await get(f, op)
+    expect(op.state).toBe("AWAITING_MERGE")
+    expect(f.gh.branches.get(`openrecord/exec-${op.id}`)!.files.get(filePath)).toBe(content)
+    expect(f.gh.branches.get("main")!.files.has(filePath)).toBe(false)
+    f.gh.merge(1, { mergedAt: "2026-11-30T09:30:00.000Z" })
+    op = await settle(f, op, runner, o => o.liveChecks.length > 0)
+    expect(op.state).toBe("VERIFIED")
+    expect(op.liveChecks[0]).toMatchObject({ result: "CHANGE_OBSERVED" })
+    expect(f.gh.branches.get("main")!.files.get(filePath)).toBe(content)
+  })
+
+  it("stops a new page when a file appears at its path after approval", async () => {
+    const f = await fixture(), filePath = "pages/taken.md", content = "# Taken\n"
+    const baseCommitSha = (await f.gh.transport.branchHead(f.owner, f.repo, "main"))!
+    const patchSha256 = executionPatchSha256({ actionKind: "CREATE_PAGE", owner: f.owner, repository: f.repo, baseBranch: "main", baseCommitSha, filePath, liveUrl: "https://salon.test/taken", beforeSha256: sha256Text(""), afterSha256: sha256Text(content) })
+    let { op } = await dispatched(f, { actionKind: "CREATE_PAGE", actionValue: { content }, filePath, liveUrl: "https://salon.test/taken", baseCommitSha, baseBlobSha: gitBlobSha(""), afterBlobSha: gitBlobSha(content),
+      beforeSha256: sha256Text(""), afterSha256: sha256Text(content), afterContent: content, diff: unifiedDiff(filePath, diffLines("", content)), patchSha256 })
+    f.gh.editBase(filePath, "# Someone else's page\n")
+    const runner = await runnerFor(f, [op.id])
+    await runner.steps(2)
+    op = await get(f, op)
+    expect(op.state).toBe("BLOCKED")
+    expect(f.gh.prs).toHaveLength(0)
+    expect(f.gh.branches.get("main")!.files.get(filePath)).toBe("# Someone else's page\n")
   })
 
   it("Scenario A: one authorized change becomes one pull request, one verified merge and one linked receipt; the live site is a separate fact", async () => {
@@ -495,5 +534,35 @@ suite("connected execution runner against a fixture provider (MOCK_ADAPTER_PASS,
     const op = await get(f, d.op)
     const text = JSON.stringify([op.events, op.evidence])
     expect(text).not.toMatch(/bearer|ghp_|github_pat|authorization|token/i)
+  })
+
+  it("a merged pull request made to fix a wrong AI answer becomes that answer's fix, and the live page queues its re-check", async () => {
+    const f = await fixture()
+    const question = String((await pool.query("INSERT INTO buyer_questions(business_id,prompt) VALUES($1,'Can I see Salon prices online?') RETURNING id", [f.businessId])).rows[0].id)
+    const runRow = String((await pool.query("INSERT INTO check_runs(business_id,question_id,provider,status) VALUES ($1,$2,'gemini','SUCCEEDED') RETURNING id", [f.businessId, question])).rows[0].id)
+    const raw = JSON.stringify({ answer: "Salon does not publish prices.", fixture: randomUUID() }), digest = createHash("sha256").update(raw).digest("hex")
+    const evidence = String((await pool.query("INSERT INTO raw_evidence(digest,content_text) VALUES ($1,$2) RETURNING id", [digest, raw])).rows[0].id)
+    const observation = String((await pool.query(`INSERT INTO observations(business_id,check_run_id,provider,collected_at,answer_text,retrieval_mode,raw_evidence_id,raw_digest,synthetic)
+      VALUES ($1,$2,'gemini',now()-interval '1 day','Salon does not publish prices.','unknown',$3,$4,false) RETURNING id`, [f.businessId, runRow, evidence, digest])).rows[0].id)
+    const claimId = String((await pool.query("INSERT INTO candidate_claims(business_id,observation_id,text) VALUES ($1,$2,'Does not publish prices') RETURNING id", [f.businessId, observation])).rows[0].id)
+
+    // Another business's answer cannot be named.
+    const other = await fixture()
+    await expect(authorized(other, undefined, { claimId })).rejects.toMatchObject({ reason: "IssueNotFound" })
+
+    const { op: queued } = await dispatched(f, { claimId })
+    const runner = await runnerFor(f, [queued.id], { live: liveSite(AFTER) })
+    await runner.once()
+    f.gh.merge(1, { mergedAt: "2026-10-20T09:30:00.000Z" })
+    let op = await settle(f, queued, runner, o => o.state === "VERIFIED")
+    expect(op.state).toBe("VERIFIED")
+    // The verified merge is the answer's fix.
+    const linked = (await pool.query("SELECT i.verification_claim FROM interventions i JOIN intervention_issues ii ON ii.intervention_id=i.id WHERE ii.issue_id=$1", [claimId])).rows
+    expect(linked).toEqual([{ verification_claim: "PR_MERGED" }])
+    // The live page shows the change: the assistants are asked again, once.
+    op = await settle(f, op, runner, o => o.liveChecks.some(c => c.result === "CHANGE_OBSERVED"))
+    expect(op.liveChecks[0]?.result).toBe("CHANGE_OBSERVED")
+    const intents = (await pool.query("SELECT intervention_id FROM reobservation_intents WHERE issue_id=$1", [claimId])).rows
+    expect(intents).toEqual([{ intervention_id: op.receipt!.interventionId }])
   })
 })

@@ -23,8 +23,11 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private items: SDKUserMessage[] = []
   private wake: (() => void) | null = null
   private closed = false
-  push(text: string) {
-    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text }] }, parent_tool_use_id: null })
+  push(text: string,files: ReadonlyArray<import("@openrecord/contracts").AgentMediaData> = []) {
+    // Images as image blocks and PDFs as document blocks: Claude reads both natively.
+    this.items.push({ type: "user", message: { role: "user", content: [{ type: "text", text },...files.map(file=>file.mimeType==="application/pdf"
+      ? {type:"document" as const,source:{type:"base64" as const,media_type:"application/pdf" as const,data:file.data}}
+      : {type:"image" as const,source:{type:"base64" as const,media_type:file.mimeType as "image/jpeg"|"image/png"|"image/webp"|"image/gif",data:file.data}})] }, parent_tool_use_id: null })
     this.wake?.()
   }
   close() { this.closed = true; this.wake?.() }
@@ -54,8 +57,22 @@ const lockdown = (cwd: string, binary: string, env: NodeJS.ProcessEnv, abortCont
 
 const ModelRow = Schema.Struct({
   value: Schema.String, displayName: Schema.String,
+  resolvedModel: Schema.optional(Schema.String), description: Schema.optional(Schema.String),
   supportedEffortLevels: Schema.optional(Schema.Array(Schema.String)),
 })
+/**
+ * Claude Code's "default" row is an alias ("Default (recommended)"), not a
+ * model. It is named after the model it resolves to (another row with the same
+ * resolved model, else its description's "Opus 5.5 · ..." prefix), so replies
+ * and the picker show the real model. The id stays "default": saved choices
+ * keep working and follow Claude Code when its default changes.
+ */
+function aliasName(m: typeof ModelRow.Type, rows: ReadonlyArray<typeof ModelRow.Type>) {
+  if (m.value !== "default") return m.displayName
+  const same = m.resolvedModel ? rows.find(r => r !== m && r.resolvedModel === m.resolvedModel) : undefined
+  const described = m.description?.split(" · ")[0]?.trim()
+  return same?.displayName ?? (described && described.length <= 60 && /\d/.test(described) ? described : m.displayName)
+}
 /** The account's models as the SDK lists them, with the reasoning levels OpenRecord can pass on. */
 export function claudeModels(rows: unknown): HarnessModel[] {
   const decoded = Schema.decodeUnknownEither(Schema.Array(ModelRow))(rows)
@@ -65,7 +82,7 @@ export function claudeModels(rows: unknown): HarnessModel[] {
     if (seen.has(m.value) || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(m.value)) return []
     seen.add(m.value)
     const efforts = [...new Set((m.supportedEffortLevels ?? []).filter(Schema.is(HarnessReasoningEffort)))].slice(0, 8)
-    return [{ id: m.value, name: m.displayName.slice(0, 200), ...(efforts.length ? { reasoningEfforts: efforts } : {}) }]
+    return [{ id: m.value, name: aliasName(m, decoded.right).slice(0, 200), ...(efforts.length ? { reasoningEfforts: efforts } : {}) }]
   })
 }
 
@@ -110,6 +127,7 @@ export async function claudeSdkProcess(opts: {
   } })
   const messages = q[Symbol.asyncIterator]()
   let closed = false
+  let used: { promptTokens: number | null; outputTokens: number | null; cachedTokens: number | null } | null = null
   const close = () => {
     if (closed) return
     closed = true
@@ -119,7 +137,8 @@ export async function claudeSdkProcess(opts: {
   }
   return {
     close,
-    step: async (text, signal, onThought) => {
+    lastUsage: () => used,
+    step: async (text, signal, onThought,images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       if (signal.aborted) throw stepFailure(signal)
       let stopped: BridgeFailure | null = null
@@ -127,7 +146,7 @@ export async function claudeSdkProcess(opts: {
       signal.addEventListener("abort", onAbort, { once: true })
       let thought = "", bytes = 0
       try {
-        inbox.push(text)
+        inbox.push(text,images)
         for (;;) {
           let next: IteratorResult<SDKMessage>
           try { next = await messages.next() } catch (error) { throw stopped ?? new BridgeFailure(failureReason(String(error))) }
@@ -141,6 +160,9 @@ export async function claudeSdkProcess(opts: {
             if (parts.length) { thought = [thought, ...parts].filter(Boolean).join("\n\n"); onThought?.(thought.trim().slice(-8000)) }
           } else if (m.type === "result") {
             if (m.subtype !== "success" || m.is_error) throw new BridgeFailure(failureReason(JSON.stringify(m)))
+            // Claude counts cached input apart from new input; the prompt is all three.
+            const u = (m as { usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } }).usage
+            used = u ? { promptTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? null, cachedTokens: u.cache_read_input_tokens ?? 0 } : null
             const structured = (m as { structured_output?: unknown }).structured_output
             return structured !== undefined ? JSON.stringify(structured) : m.result
           }

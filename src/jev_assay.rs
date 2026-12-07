@@ -4,7 +4,7 @@
 //! relationships (factual relationship, citation support) with high
 //! precision and useful coverage. OpenRecord's deterministic code owns every
 //! decision: Jev answers closed noul questions; composers map answers to
-//! labels and dispositions. See `research/jev-assay/PROTOCOL.md`
+//! labels and dispositions. See `docs/research/jev-assay-protocol-v1.md`
 //! (preregistered, frozen question-set-v1 + threshold-policy-v1).
 //!
 //! No production path may call this module. Live transport requires

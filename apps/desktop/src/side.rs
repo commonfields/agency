@@ -6,6 +6,7 @@
 use rune::{TextEdit, Tx};
 
 use crate::native_preview::{self, BrowserCommand};
+use crate::insights::Section;
 use crate::state::{App, Page, Screen, View};
 
 /// One of the panel's tabs. The browser's tabs come first once a page has
@@ -17,6 +18,7 @@ pub enum SideTab {
     #[default]
     Launcher,
     Browser,
+    AgentBrowser,
     Artifact(String),
     Helper(String),
     Analytics,
@@ -24,20 +26,26 @@ pub enum SideTab {
     Page(Page),
     Files,
     Changes,
+    /// The same agent chat as the main column, in the right panel alone.
+    Chat,
+    /// Every source of one reply (its index in the open chat), as a list.
+    Sources(usize),
 }
 
 /// What can be opened from the list, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
     Browser,
+    AgentBrowser,
     Changes,
     Files,
     Analytics,
     Campaigns,
+    Chat,
 }
 
 impl Launch {
-    pub const ALL: [Launch; 5] = [Launch::Browser, Launch::Changes, Launch::Files, Launch::Analytics, Launch::Campaigns];
+    pub const ALL: [Launch; 7] = [Launch::Browser,Launch::AgentBrowser, Launch::Changes, Launch::Files, Launch::Analytics, Launch::Campaigns, Launch::Chat];
 }
 
 /// One chat's panel while another chat is on screen.
@@ -72,6 +80,8 @@ pub struct SidePanel {
     pub seen_url: Option<String>,
     /// Whether that page was light, to redraw the chat box over it when it changes.
     pub seen_light: Option<bool>,
+    /// The page's loading progress in twentieths when last drawn (-1 when not loading).
+    pub seen_progress: i32,
     /// The chat this panel belongs to (`App::side_key`), and the other chats' panels.
     pub owner: String,
     pub stash: std::collections::HashMap<String, SideState>,
@@ -130,6 +140,7 @@ impl Default for SidePanel {
             composer: TextEdit::default(),
             seen_url: None,
             seen_light: None,
+            seen_progress: -1,
             owner: String::new(),
             stash: Default::default(),
             web_ids: 0,
@@ -158,6 +169,34 @@ impl App {
 
     pub fn side_shown(&self) -> bool {
         self.screen == Screen::Workspace && self.side.open && (!self.side.for_item || self.side_item())
+    }
+
+    /// True when the side panel is showing the same workspace page as the main panel.
+    /// Beside the chat there is no such page: `page` is only the last one shown there.
+    pub fn side_panel_duplicates_page(&self) -> bool {
+        if !self.side.open || self.view != View::Workspace {
+            return false;
+        }
+        let page = self.page;
+        match self.side_tab() {
+            SideTab::Analytics => page == Page::Overview,
+            SideTab::Page(p) => p == page,
+            _ => false,
+        }
+    }
+
+    /// Analytics in the agent's right panel (not the main workspace page).
+    pub fn side_shows_overview(&self) -> bool {
+        self.side_shown() && self.view == View::Agent && matches!(self.side_tab(), SideTab::Analytics | SideTab::Page(Page::Overview))
+    }
+
+    /// Analytics visible in the main window or the side panel.
+    pub fn overview_on_screen(&self) -> bool {
+        (self.view == View::Workspace && self.page == Page::Overview) || self.side_shows_overview()
+    }
+
+    pub fn realtime_overview_visible(&self) -> bool {
+        self.overview_on_screen() && self.section == Section::Realtime
     }
 
     /// The tab in front: the chosen one while it is there, else the last one
@@ -243,6 +282,7 @@ impl App {
     /// one already shows a page; the others are one tab each.
     pub fn launch(&mut self, what: Launch) {
         let tab = match what {
+            Launch::AgentBrowser=>{if self.general || self.active.is_none(){self.notice=Some("Choose a business before opening its agent browser.".into());return} self.refresh_agent_browser();SideTab::AgentBrowser},
             Launch::Browser => {
                 if self.side.browser.shown && self.side.browser.url.is_some() {
                     self.new_web_tab();
@@ -264,10 +304,16 @@ impl App {
                 self.open_page_tab(Page::Campaigns);
                 return;
             }
+            Launch::Chat => {
+                self.show_view(View::Agent);
+                SideTab::Chat
+            }
             Launch::Changes => SideTab::Changes,
             Launch::Files => SideTab::Files,
             Launch::Analytics => {
-                if let (Some(id), crate::state::Load::Idle) = (self.active.clone(), &self.insights) {
+                // Like Campaigns, it opens beside the chat: a workspace page has no room for its tab.
+                self.show_view(View::Agent);
+                if let (Some(id), crate::state::Load::Idle | crate::state::Load::Failed(_)) = (self.active.clone(), &self.insights) {
                     self.insights = crate::state::Load::Loading;
                     self.net.insights(id, self.days);
                 }
@@ -405,6 +451,28 @@ impl App {
         new
     }
 
+    /// Opens one reply's sources as a tab; one sources tab at a time.
+    pub fn open_sources(&mut self, message: usize) {
+        let tab = SideTab::Sources(message);
+        self.side.items.retain(|x| !matches!(x, SideTab::Sources(_)) || *x == tab);
+        if !self.side.items.contains(&tab) { self.side.items.push(tab.clone()); }
+        self.side.wide = false;
+        self.show_side_item(tab);
+    }
+
+    /// Opens a source: a page on the web in the panel's browser, beside the
+    /// chat; a link into the app where it belongs.
+    pub fn open_source(&mut self, url: &str, tx: &mut Tx) {
+        let web = url.starts_with("http://") || url.starts_with("https://");
+        if !web || crate::navigation::is_internal(url) {
+            self.open_link(url, tx);
+            return;
+        }
+        self.show_browser_tab();
+        self.side.wide = false;
+        self.browser_go(url);
+    }
+
     /// Adds a helper session's tab, or brings it forward. True when it is new.
     pub fn add_helper_tab(&mut self, id: &str, load: crate::state::Load<crate::api::Conversation>) -> bool {
         let tab = SideTab::Helper(id.to_string());
@@ -483,23 +551,25 @@ impl App {
     /// front so the agent knows what it is about (an artifact goes with the turn). Queued behind a turn under way.
     pub fn send_side(&mut self, tx: &mut Tx) {
         let text = self.side.composer.text.trim().to_string();
-        if text.is_empty() || self.model_unavailable() {
+        if text.is_empty() {
             return;
         }
-        let about = match self.side_tab() {
-            // The turn names the artifact in front itself (`viewing_artifacts`).
-            SideTab::Artifact(_) => text,
-            SideTab::Helper(id) => {
-                let title = self.front_helper().and_then(|(_, l)| l.ready()).and_then(|c| c.session.as_ref()).and_then(|i| i.title.clone()).unwrap_or_else(|| "helper".into());
-                format!("About the helper \"{title}\" (session {id}): {text}")
-            }
-            _ => text,
-        };
+        if !self.can_send_turn() {
+            self.send_blocked_notice();
+            return;
+        }
+        if self.chat_scope().is_none() {
+            self.notice = Some("Choose a business to chat about first.".into());
+            return;
+        }
         self.side.composer.clear();
-        if matches!(self.turn, crate::state::Turn::Working { .. }) {
-            self.steer_or_queue(about);
-        } else {
-            self.dispatch(about, tx);
+        self.command_index = 0;
+        // What is typed under a document, a page or a helper stays there, in
+        // that tab's own thread (`panel_thread`); elsewhere it is the main chat.
+        match self.panel_key() {
+            Some(key) => self.send_panel(key, text, tx),
+            None if matches!(self.turn, crate::state::Turn::Working { .. }) => self.steer_or_queue(text),
+            None => self.dispatch(text, tx),
         }
     }
 
@@ -546,7 +616,14 @@ impl App {
                 self.side.seen_light = light;
                 changed = true;
             }
-            tx.wake_after(std::time::Duration::from_millis(400));
+            // While a page loads, its progress band moves: look more often.
+            let (_, _, loading) = native_preview::browser_state();
+            let progress = if loading { (native_preview::browser_progress() * 20.0).round() as i32 } else { -1 };
+            if progress != self.side.seen_progress {
+                self.side.seen_progress = progress;
+                changed = true;
+            }
+            tx.wake_after(std::time::Duration::from_millis(if loading { 120 } else { 400 }));
         }
         changed
     }
@@ -562,6 +639,7 @@ impl App {
             && self.share.is_none()
             && self.save_playbook.is_none()
             && self.add_business.is_none()
+            && self.diagram_view.is_none()
             && self.menu_entries().is_empty()
     }
 
@@ -760,12 +838,15 @@ mod steer_tests {
         let mut s = App::new();
         crate::fixtures::agent_working(&mut s);
         s.queued.clear();
+        s.server_queue = None;
+        let texts = |s: &App| s.queue_rows().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
         s.steer_or_queue("Only the pricing page".into());
         assert_eq!(s.steer.len(), 1, "steered, not queued");
-        assert!(s.queued.is_empty());
-        // A slash command still waits for the turn to end.
+        assert!(texts(&s).is_empty());
+        // A slash command still waits for the turn to end, in the chat's queue on the server.
         s.steer_or_queue("/summary".into());
-        assert_eq!(s.queued, vec!["/summary".to_string()]);
+        assert_eq!(texts(&s), vec!["/summary".to_string()]);
+        assert!(s.queued.is_empty(), "a saved chat queues on the server");
         // The run reads the first; a second it never reads goes out next, ahead of the queue.
         s.steer[0].id = Some("n1".into());
         if let Turn::Working { progress, .. } = &mut s.turn {
@@ -776,7 +857,7 @@ mod steer_tests {
         s.steer_or_queue("One paragraph".into());
         s.settle_steer_for_test();
         assert!(s.steer.is_empty());
-        assert_eq!(s.queued, vec!["One paragraph".to_string(), "/summary".to_string()]);
+        assert_eq!(texts(&s), vec!["One paragraph".to_string(), "/summary".to_string()]);
     }
 
     #[test]
@@ -794,6 +875,35 @@ mod steer_tests {
     }
 
     #[test]
+    fn the_server_queue_moves_edits_removes_and_pauses() {
+        let mut s = App::new();
+        crate::fixtures::agent_compose(&mut s);
+        let mut tx = rune::Tx::default();
+        let texts = |s: &App| s.queue_rows().into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+        assert_eq!(texts(&s), vec!["Then draft the FAQ from the approved facts.".to_string(), "And send me the weekly brief.".to_string()]);
+        s.queue_up(1);
+        assert_eq!(texts(&s)[0], "And send me the weekly brief.");
+        // Editing puts the text in the chat box; sending replaces it where it stands, without a new turn.
+        s.edit_queued(0, &mut tx);
+        assert_eq!(s.editing_queued.as_deref(), Some("q2"));
+        assert_eq!(s.composer.text, "And send me the weekly brief.");
+        s.composer.replace_text("Send me the weekly brief on Monday.");
+        s.send_message(&mut tx);
+        assert_eq!(s.editing_queued, None);
+        assert_eq!(texts(&s)[0], "Send me the weekly brief on Monday.");
+        assert!(s.steer.is_empty(), "an edit is not a note to the run");
+        s.unqueue(0);
+        assert_eq!(texts(&s), vec!["Then draft the FAQ from the approved facts.".to_string()]);
+        // Paused after a stop: shown as held until resumed.
+        if let Some((_, q)) = s.server_queue.as_mut() {
+            q.held = true;
+        }
+        assert!(s.queue_held());
+        s.resume_queue();
+        assert!(!s.queue_held());
+    }
+
+    #[test]
     fn a_turn_being_stopped_queues_instead() {
         let mut s = App::new();
         crate::fixtures::agent_working(&mut s);
@@ -802,7 +912,7 @@ mod steer_tests {
         }
         s.steer_or_queue("Never mind".into());
         assert!(s.steer.is_empty());
-        assert_eq!(s.queued.last().map(String::as_str), Some("Never mind"));
+        assert_eq!(s.queue_rows().last().map(|(_, t)| t.as_str()), Some("Never mind"));
     }
 }
 
@@ -1064,6 +1174,22 @@ mod tests {
     }
 
     #[test]
+    fn analytics_opens_beside_the_chat_whatever_page_was_last_shown() {
+        use crate::state::{Page, View};
+        for view in [View::Agent, View::Workspace] {
+            for page in [Page::Overview, Page::Inbox] {
+                let mut s = App::new();
+                crate::fixtures::agent(&mut s);
+                (s.view, s.page) = (view, page);
+                s.launch(super::Launch::Analytics);
+                assert_eq!(s.side_tab(), SideTab::Analytics);
+                assert!(s.side_shown() && s.side_shows_overview());
+                assert!(!s.side_panel_duplicates_page());
+            }
+        }
+    }
+
+    #[test]
     fn a_new_chat_keeps_its_panel_once_it_gets_an_id() {
         let mut s = App::new();
         crate::fixtures::agent(&mut s);
@@ -1077,5 +1203,21 @@ mod tests {
         s.chat_id = Some("c9".into());
         s.switch_side();
         assert_eq!(s.side_tab(), SideTab::Analytics);
+    }
+
+    #[test]
+    fn inbox_keys_open_the_decline_field_and_put_off_but_never_publish() {
+        let mut s = App::new();
+        crate::fixtures::inbox_wordpress(&mut s);
+        let mut tx = rune::Tx::default();
+        assert!(!s.inbox_key("y", &mut tx));
+        assert!(s.deciding.is_none());
+        assert!(s.inbox_key("s", &mut tx));
+        assert_eq!(s.decision.as_deref(), Some("AGENT_PROPOSAL:p1"));
+        assert!(!s.inbox_key("y", &mut tx));
+        assert!(s.inbox_key("n", &mut tx));
+        assert!(s.declining);
+        // While a reason is being typed, the keys are its letters.
+        assert!(!s.inbox_key("s", &mut tx));
     }
 }

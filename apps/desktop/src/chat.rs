@@ -174,9 +174,27 @@ impl Origin {
     }
 }
 
-/// A text file sent with a message.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug,Clone,serde::Serialize,Deserialize,PartialEq)]
+#[serde(rename_all="camelCase")]
+pub struct ImagePayload {pub mime_type:String,pub data:String}
+/// A text file, image or PDF sent with a message. Images and PDFs are uploaded
+/// first and sent by `upload`; text files travel in `text`.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct Attachment {
+    #[serde(default)]
+    pub image:Option<ImagePayload>,
+    /// The server's ID for an uploaded image or PDF.
+    #[serde(default)]
+    pub upload: Option<String>,
+    /// This app's own key while the file uploads; never sent.
+    #[serde(skip)]
+    pub local: String,
+    /// Still uploading: the message cannot be sent yet.
+    #[serde(skip)]
+    pub pending: bool,
+    /// A small preview of an uploaded image, never sent.
+    #[serde(skip)]
+    pub thumb: Option<ImagePayload>,
     #[serde(default)]
     pub name: String,
     #[serde(default, rename = "type")]
@@ -186,13 +204,31 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    pub fn size(&self)->usize {self.text.chars().count()+self.image.as_ref().map(|i|i.data.len()).unwrap_or(0)}
     pub fn lines(&self) -> usize {
         self.text.split('\n').count()
     }
+    /// What the chip says beside the name.
+    pub fn detail(&self) -> String {
+        if self.pending {
+            return "Uploading…".into();
+        }
+        match self.kind.as_str() {
+            "application/pdf" => {
+                let pages = self.text.split(", ").nth(1).and_then(|p| p.split(' ').next()).and_then(|n| n.parse::<usize>().ok());
+                pages.map_or_else(|| "PDF".into(), |n| format!("PDF, {n} page{}", if n == 1 { "" } else { "s" }))
+            }
+            k if k.starts_with("image/") => "Image".into(),
+            _ => {
+                let n = self.lines();
+                format!("{} line{}", crate::insights::int(n as f64), if n == 1 { "" } else { "s" })
+            }
+        }
+    }
 }
 
-/// At most three files, 80,000 characters together (`AgentMessageRequest`).
-pub const MAX_FILES: usize = 3;
+/// At most ten files; text files 80,000 characters together (`AgentMessageRequest`).
+pub const MAX_FILES: usize = 10;
 /// Pasted text longer than this becomes an attachment instead of filling the composer.
 pub const PASTE_AS_FILE_CHARS: usize = 1_500;
 pub const PASTE_AS_FILE_LINES: usize = 30;
@@ -214,7 +250,7 @@ pub fn read_attachment(path: &std::path::Path, used: usize) -> Result<Attachment
         "html" | "htm" => "text/html",
         _ => "text/plain",
     };
-    Ok(Attachment { name, kind: kind.into(), text })
+    Ok(Attachment { name, kind: kind.into(), text, ..Default::default() })
 }
 
 /// What one turn sends: the message, the model and any files.
@@ -225,6 +261,8 @@ pub struct Outgoing {
     pub attachments: Vec<Attachment>,
     /// How the person wants answers written (friendly when absent).
     pub style: Option<String>,
+    /// The model helpers run on, from Settings (`AgentMessageRequest.helpers`); None lets the agent choose.
+    pub helpers: Option<Value>,
     /// The artifacts open beside the chat, the one in front first: what a change
     /// asked for in the chat applies to.
     pub viewing: Vec<String>,
@@ -303,32 +341,20 @@ pub fn command_matches(text: &str) -> Vec<(&'static str, &'static str)> {
     COMMANDS.iter().filter(|(k, _)| k.starts_with(&rest)).copied().collect()
 }
 
-/// How much of a reply that just arrived shows: word by word on an ease-out,
-/// fast for short answers and at most about two seconds for long ones
-/// (`RevealReply` in `agent-chat.tsx`). `None` once it is whole.
-pub fn reveal_prefix(text: &str, elapsed: std::time::Duration) -> Option<String> {
-    let mut words: Vec<&str> = Vec::new();
-    let mut start = 0;
-    let mut in_space = None;
-    for (i, c) in text.char_indices() {
-        let space = c.is_whitespace();
-        if in_space.is_some_and(|w| w != space) {
-            words.push(&text[start..i]);
-            start = i;
-        }
-        in_space = Some(space);
-    }
-    if start < text.len() {
-        words.push(&text[start..]);
-    }
-    let total = words.len();
-    let duration = (total as f64 * 7.0).clamp(450.0, 2200.0);
-    let k = (elapsed.as_secs_f64() * 1000.0 / duration).min(1.0);
-    if k >= 1.0 {
-        return None;
-    }
-    let shown = ((1.0 - (1.0 - k).powi(2)) * total as f64).ceil().max(1.0) as usize;
-    (shown < total).then(|| words[..shown].concat())
+/// Fade duration for a reply that just arrived, in milliseconds — the same 180ms
+/// step `@pierre/words` uses on web (`animated: { animation: 'fadeIn', duration: 180 }`).
+pub const WORDS_FADE_MS: u64 = 180;
+
+/// How long a fresh reply stays in Pierre Words streaming mode: at least one fade,
+/// scaled gently for long answers (capped like the old word-by-word reveal).
+pub fn words_reveal_ms(text: &str) -> u64 {
+    let words = text.split_whitespace().count().max(1);
+    ((words as u64) * WORDS_FADE_MS).clamp(WORDS_FADE_MS, 2200)
+}
+
+/// Whether a reply is still in its Words fade-in (`isAnimating` on web).
+pub fn words_reveal_active(elapsed: std::time::Duration, text: &str) -> bool {
+    elapsed.as_millis() < words_reveal_ms(text) as u128
 }
 
 /// A saved prompt the "/" menu offers after the commands: built-in SEO, AEO
@@ -367,6 +393,22 @@ impl MenuEntry {
         match self {
             MenuEntry::Command(n, _) => n,
             MenuEntry::Playbook(p) => &p.name,
+        }
+    }
+
+    /// Text for the command menu's description column (slash skills and playbooks).
+    pub fn description(&self) -> String {
+        match self {
+            MenuEntry::Command(_, d) => (*d).to_string(),
+            MenuEntry::Playbook(p) => {
+                if !p.title.is_empty() {
+                    p.title.clone()
+                } else if !p.prompt.is_empty() {
+                    p.prompt.lines().next().unwrap_or(&p.prompt).chars().take(160).collect()
+                } else {
+                    p.name.clone()
+                }
+            }
         }
     }
 }
@@ -417,37 +459,156 @@ pub fn valid_command(n: &str) -> bool {
     (2..=40).contains(&n.len()) && n.starts_with(|c: char| c.is_ascii_lowercase()) && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-/// The tool icon the web draws for a tool (`toolIcon` in `agent-trace.tsx`).
-pub fn tool_icon(tool: &str) -> &'static rune::Icon {
+/// Icon for a finished or running tool step (`toolIcon` in `agent-tool-icon.ts`).
+pub fn step_icon(tool: &str, summary: &str) -> &'static rune::Icon {
     use crate::icons as i;
-    let has = |k: &str| tool.contains(k);
-    if tool == "search_web" {
-        &i::SEARCH
-    } else if tool == "audit_website" {
-        &i::GAUGE
-    } else if tool == "read_web_page" || tool == "read_web_pages" {
-        &i::GLOBE
-    } else if tool == "map_website" {
-        &i::NETWORK
-    } else if tool == "read_proposals" {
-        &i::FILE_TEXT
-    } else if ["session", "task", "delegate", "list_models"].iter().any(|k| has(k)) {
-        &i::USERS
-    } else if tool.starts_with("propose_") || tool.starts_with("draft_") || tool.starts_with("prepare_") {
-        &i::PEN_LINE
-    } else if has("question") {
-        &i::MESSAGE_CIRCLE_QUESTION
-    } else if ["acquisition", "referral", "search_performance", "competitor", "observation", "outcomes"].iter().any(|k| has(k)) {
-        &i::CHART_LINE
-    } else if ["goal", "opportunit", "diagnose"].iter().any(|k| has(k)) {
-        &i::TARGET
-    } else if has("issue") {
-        &i::LIST_CHECKS
-    } else if ["truth", "representation", "scope", "record"].iter().any(|k| has(k)) {
-        &i::FILE_TEXT
-    } else {
-        &i::WRENCH
+    let t = tool.trim().to_ascii_lowercase();
+    let s = summary.to_ascii_lowercase();
+
+    let has = |needle: &str| t.contains(needle);
+    let starts = |p: &str| t.starts_with(p);
+    let exact = |name: &str| t == name;
+
+    if exact("search_web") {
+        return &i::SEARCH;
     }
+    if exact("read_web_page") || exact("read_web_pages") || exact("assess_web_page") {
+        return &i::GLOBE;
+    }
+    if exact("map_website") || exact("crawl_website") {
+        return &i::NETWORK;
+    }
+    if exact("audit_website") || exact("measure_web_performance") {
+        return &i::GAUGE;
+    }
+    if exact("find_research_capabilities") || exact("find_capabilities") || exact("tool_feedback") || exact("tool_details") {
+        return &i::RADAR;
+    }
+    if starts("research_") || exact("run_research") || exact("web_research") || exact("ask_ai_assistants") || exact("cross_source_marketing_investigation")
+        || exact("read_research_evidence") || exact("read_research_credit") || exact("research_timeline")
+    {
+        return &i::TELESCOPE;
+    }
+    if has("investigation") {
+        return &i::TELESCOPE;
+    }
+    if matches!(
+        t.as_str(),
+        "delegate_task" | "message_session" | "read_task" | "cancel_task" | "list_sessions" | "read_session" | "list_models"
+    ) {
+        return &i::USERS;
+    }
+    if exact("read_content_calendar") {
+        return &i::CALENDAR_CLOCK;
+    }
+    if exact("read_reviews") || exact("read_ad_campaigns") || exact("read_linkedin_posts") || exact("prepare_account_action") {
+        return &i::BRIEFCASE;
+    }
+    if exact("prepare_page_change") || starts("prepare_wordpress") || starts("prepare_webflow") || starts("read_connected_execution") {
+        return &i::GIT_COMPARE;
+    }
+    if exact("create_artifact") {
+        return &i::PEN_LINE;
+    }
+    if starts("read_marketing_") || starts("record_campaign_") || starts("propose_campaign_") || starts("bind_campaign_") || starts("prepare_campaign_") {
+        return &i::TARGET;
+    }
+    if starts("read_growth_") || exact("diagnose_marketing_problems") || exact("read_marketing_strategy") || exact("propose_marketing_strategy") || starts("propose_growth_") {
+        return &i::TARGET;
+    }
+    if starts("read_acquisition_") || exact("read_competitors") || exact("analyse_prompts") || starts("compare_acquisition_") || starts("discover_buyer_")
+        || starts("propose_acquisition_") || exact("propose_question_set") || starts("read_ai_referral_") || starts("read_buyer_question_")
+    {
+        return &i::CHART_LINE;
+    }
+    if matches!(
+        t.as_str(),
+        "read_search_performance" | "read_revenue" | "read_ad_performance" | "read_results" | "read_local_profile" | "read_record_outcomes"
+    ) {
+        return &i::CHART_COLUMN;
+    }
+    if exact("read_business_truth")
+        || starts("read_representations")
+        || exact("read_discovery_scopes")
+        || exact("read_observation")
+        || exact("read_proposals")
+        || exact("read_decision_feedback")
+        || exact("read_artifact")
+        || starts("read_wordpress_content")
+        || starts("read_webflow_content")
+        || exact("read_app_settings")
+        || exact("remember")
+        || exact("forget_memory")
+        || exact("record_outcome_note")
+        || exact("record_investigation_note")
+    {
+        return &i::FILE_TEXT;
+    }
+    if exact("read_open_issues") || exact("read_issue") || exact("wait_for_decision") || exact("leave_blank") || exact("update_plan") {
+        return &i::LIST_CHECKS;
+    }
+    if starts("propose_") || starts("draft_") || starts("prepare_") {
+        return &i::PEN_LINE;
+    }
+    if has("question") {
+        return &i::MESSAGE_CIRCLE_QUESTION;
+    }
+
+    if !t.is_empty() {
+        if ["acquisition", "referral", "search_performance", "competitor", "observation", "outcomes"].iter().any(|k| has(k)) {
+            return &i::CHART_LINE;
+        }
+        if ["goal", "opportunit", "diagnose", "strategy", "campaign"].iter().any(|k| has(k)) {
+            return &i::TARGET;
+        }
+        if ["truth", "representation", "scope", "record", "proposal", "fact", "memory"].iter().any(|k| has(k)) {
+            return &i::FILE_TEXT;
+        }
+        if ["wordpress", "webflow", "execution", "page_change"].iter().any(|k| has(k)) {
+            return &i::GIT_COMPARE;
+        }
+        if ["session", "task", "delegate", "helper", "model"].iter().any(|k| has(k)) {
+            return &i::USERS;
+        }
+        if has("research") {
+            return &i::TELESCOPE;
+        }
+        if ["issue", "decision", "plan", "blank"].iter().any(|k| has(k)) {
+            return &i::LIST_CHECKS;
+        }
+        if has("capabilit") || has("feedback") {
+            return &i::SPARKLES;
+        }
+    }
+
+    if s.contains("helper") {
+        return &i::USERS;
+    }
+    if s.contains("investigation") || s.contains("research") || s.contains("researched") || s.contains("capabilities") {
+        return &i::TELESCOPE;
+    }
+    if s.contains("competitor") || s.contains("acquisition") || s.contains("measurement") || s.contains("referral") {
+        return &i::CHART_LINE;
+    }
+    if s.contains("fact") || s.contains("facts") || s.contains("proposal") || s.contains("decision") || s.contains("idea") || s.contains("ideas") {
+        return &i::FILE_TEXT;
+    }
+    if s.contains(".com") || s.contains(".io") || s.contains(".net") || s.contains(".org") || (s.contains("read") && s.contains("pages")) {
+        return &i::GLOBE;
+    }
+    if s.contains("goal") || s.contains("positioning") {
+        return &i::TARGET;
+    }
+    if s.contains("search") {
+        return &i::SEARCH;
+    }
+
+    &i::CIRCLE_DOT
+}
+
+/// Backward-compatible alias when only the tool name is known.
+pub fn tool_icon(tool: &str) -> &'static rune::Icon {
+    step_icon(tool, "")
 }
 
 /// "12s", "1m 05s".
@@ -473,6 +634,11 @@ pub struct Progress {
     /// The tool running now, as a present-tense label, and its name.
     pub current: Option<String>,
     pub current_tool: Option<String>,
+    /// Every tool running now, as (invocation, tool, label), in the order
+    /// started: tools that run side by side each get their turn in the headline.
+    pub running: Vec<(String, String, String)>,
+    /// Helpers this turn started so far, before its reply is stored.
+    pub tasks: Vec<TaskRef>,
     /// The model's reasoning in the step under way.
     pub thought: String,
     /// Finished steps, oldest first.
@@ -485,6 +651,11 @@ pub struct Progress {
     pub notes_read: Vec<String>,
     /// Questions the run left for the person so far.
     pub blanks: Vec<Blank>,
+    /// The plan the run is following, as it last showed it.
+    pub plan: Option<Plan>,
+    /// The model this turn was sent to, as (brand, name): fixed when it is
+    /// sent, so picking another model mid-turn does not relabel it.
+    pub model: Option<(String, String)>,
 }
 
 /// What the agent will take as given for a message, shown above the chat box
@@ -540,6 +711,37 @@ pub fn feedforward(text: &str, business: Option<&str>, files: usize, style: crat
     }
     out.push(Forward::Style(style));
     out
+}
+
+/// The cards a paused turn waits on; it carries on once every one is decided.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Waiting {
+    #[serde(default, rename = "itemIds")]
+    pub item_ids: Vec<String>,
+}
+
+/// One step of the agent's plan.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct PlanStep {
+    pub step: String,
+    /// "pending", "in_progress" or "completed".
+    #[serde(default)]
+    pub status: String,
+}
+
+/// The checklist the agent shows for work with several steps.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct Plan {
+    #[serde(default)]
+    pub steps: Vec<PlanStep>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl Plan {
+    pub fn done(&self) -> usize {
+        self.steps.iter().filter(|s| s.status == "completed").count()
+    }
 }
 
 /// A question the agent left for the person while it carried on, with the
@@ -619,7 +821,7 @@ pub fn sse_events(buffer: &mut String) -> Vec<(String, String)> {
 
 impl Default for Progress {
     fn default() -> Self {
-        Progress { phase: Phase::Thinking, current: None, current_tool: None, thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new() }
+        Progress { phase: Phase::Thinking, current: None, current_tool: None, running: Vec::new(), tasks: Vec::new(), thought: String::new(), trace: Vec::new(), answer: String::new(), seq: 0, notes_read: Vec::new(), blanks: Vec::new(), plan: None, model: None }
     }
 }
 
@@ -643,6 +845,7 @@ impl Progress {
                     self.phase = Phase::Thinking;
                     self.current = None;
                     self.current_tool = None;
+                    self.running.clear();
                     self.thought.clear();
                     self.answer.clear();
                 }
@@ -664,15 +867,41 @@ impl Progress {
                     self.phase = Phase::Working;
                     self.current = Some(Some(s(p, "label")).filter(|l| !l.is_empty()).unwrap_or_else(|| "Working".into()));
                     self.current_tool = Some(s(p, "tool")).filter(|t| !t.is_empty());
+                    self.running.push((s(p, "invocationId"), s(p, "tool"), self.current.clone().unwrap_or_default()));
                 }
                 "TOOL_COMPLETED" | "TOOL_FAILED" => {
+                    if let Some(plan) = p.get("plan").and_then(|v| serde_json::from_value::<Plan>(v.clone()).ok()).filter(|p| !p.steps.is_empty()) {
+                        self.plan = Some(plan);
+                    }
                     if let Some(b) = p.get("blank").and_then(|b| serde_json::from_value::<Blank>(b.clone()).ok()) {
                         if !self.blanks.iter().any(|x| x.id == b.id) {
                             self.blanks.push(b);
                         }
                     }
-                    self.current = None;
-                    self.current_tool = None;
+                    for t in p.get("tasks").and_then(Value::as_array).into_iter().flatten() {
+                        if let Ok(t) = serde_json::from_value::<TaskRef>(t.clone()) {
+                            match self.tasks.iter_mut().find(|x| x.id == t.id) {
+                                Some(x) => *x = t,
+                                None => self.tasks.push(t),
+                            }
+                        }
+                    }
+                    let id = s(p, "invocationId");
+                    let tool = s(p, "tool");
+                    // The one that finished: by invocation, or the first of that tool.
+                    if let Some(i) = self.running.iter().position(|r| !id.is_empty() && r.0 == id).or_else(|| self.running.iter().position(|r| r.1 == tool)) {
+                        self.running.remove(i);
+                    }
+                    match self.running.last() {
+                        Some((_, t, l)) => {
+                            self.current = Some(l.clone());
+                            self.current_tool = Some(t.clone()).filter(|t| !t.is_empty());
+                        }
+                        None => {
+                            self.current = None;
+                            self.current_tool = None;
+                        }
+                    }
                     self.trace.push(Activity::Tool { tool: s(p, "tool"), text: s(p, "summary"), failed: e.kind == "TOOL_FAILED" });
                 }
                 "VERIFICATION" if p.get("action").and_then(Value::as_str) == Some("NOTES_READ") => {
@@ -684,10 +913,28 @@ impl Progress {
                     self.phase = Phase::Checking;
                     self.current = None;
                     self.current_tool = None;
+                    self.running.clear();
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What the headline says while tools run: each tool running side by side
+    /// in turn, a couple of seconds apiece, or `None` between tools.
+    pub fn doing(&self, ms: i64) -> Option<(String, String)> {
+        if self.phase == Phase::Checking {
+            return Some((String::new(), "Checking the answer is complete".into()));
+        }
+        if self.phase != Phase::Working {
+            return None;
+        }
+        let running: Vec<_> = self.running.iter().filter(|r| !r.2.is_empty()).collect();
+        if running.is_empty() {
+            return self.current.clone().filter(|l| l != "Working").map(|l| (self.current_tool.clone().unwrap_or_default(), l));
+        }
+        let (_, tool, label) = running[(ms / 2400).max(0) as usize % running.len()];
+        Some((tool.clone(), label.clone()))
     }
 
     /// The line under way: the tool running, the check, or the last line of reasoning.
@@ -781,6 +1028,16 @@ pub fn model_options(catalog: &Value) -> Vec<ModelOption> {
     out
 }
 
+/// Claude Code's "default" row when the same connection also lists the model
+/// it resolves to under its own name: the bridge names both "Opus 5.5", so the
+/// picker shows one. The alias stays in the catalog, so a saved pick and its
+/// replies keep their name.
+pub fn is_alias_twin(o: &ModelOption, options: &[ModelOption]) -> bool {
+    let Some((instance, "default")) = o.value.split_once(':') else { return false };
+    o.provider == "claude"
+        && options.iter().any(|x| x.value != o.value && x.name == o.name && x.value.split_once(':').is_some_and(|(i, _)| i == instance))
+}
+
 /// A reasoning effort as the composer names it.
 pub fn effort_label(e: &str) -> String {
     match e {
@@ -811,6 +1068,31 @@ pub fn store_model(value: &str) {
 fn model_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(std::path::PathBuf::from(home).join("Library/Application Support/OpenRecord/agent-model"))
+}
+
+/// One message waiting on the server behind the chat's turn.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct QueuedItem {
+    pub id: String,
+    pub text: String,
+}
+
+/// A chat's queued messages on the server, first first; `held` once the person
+/// stopped a turn (or one failed), until they resume it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ServerQueue {
+    #[serde(default)]
+    pub held: bool,
+    #[serde(default)]
+    pub items: Vec<QueuedItem>,
+}
+
+/// What a change to the queue returns: the queue now, and the request it started, if any.
+#[derive(Clone, Debug, Deserialize)]
+pub struct QueueChange {
+    pub queue: ServerQueue,
+    #[serde(default)]
+    pub started: Option<String>,
 }
 
 /// A request the server holds for a conversation (`GET /api/agent/requests`).
@@ -861,6 +1143,53 @@ impl Client {
         self.post::<R>(&format!("/api/agent/requests/{}/notes", enc(request)), json!({ "text": text })).map(|r| r.note_id)
     }
 
+    // ---- The chat's queue on the server ------------------------------------
+
+    pub fn queue(&self, conversation: &str) -> ApiResult<ServerQueue> {
+        self.get(&format!("/api/agent/conversations/{}/queue", enc(conversation)))
+    }
+
+    /// Queues a message behind the turn (first: before the others); an idle chat sends it at once.
+    pub fn queue_add(&self, conversation: &str, text: &str, selection: Option<Value>, style: Option<String>, helpers: Option<Value>, first: bool) -> ApiResult<QueueChange> {
+        // Sent as a turn would be: this app draws generated views.
+        let mut body = json!({ "text": text, "surfaces": ["ui"] });
+        if let Some(h) = helpers {
+            body["helpers"] = h;
+        }
+        if let Some(s) = selection {
+            body["selection"] = s;
+        }
+        if let Some(s) = style {
+            body["style"] = json!(s);
+        }
+        if first {
+            body["first"] = json!(true);
+        }
+        self.post(&format!("/api/agent/conversations/{}/queue", enc(conversation)), body)
+    }
+
+    pub fn queue_edit(&self, item: &str, text: &str) -> ApiResult<ServerQueue> {
+        self.patch(&format!("/api/agent/queue/{}", enc(item)), json!({ "text": text }))
+    }
+
+    /// Moves a message before another (None: to the end).
+    pub fn queue_move(&self, item: &str, before: Option<&str>) -> ApiResult<ServerQueue> {
+        self.post(&format!("/api/agent/queue/{}/move", enc(item)), json!({ "before": before }))
+    }
+
+    pub fn queue_remove(&self, item: &str) -> ApiResult<ServerQueue> {
+        self.delete(&format!("/api/agent/queue/{}", enc(item)))
+    }
+
+    pub fn queue_resume(&self, conversation: &str) -> ApiResult<QueueChange> {
+        self.post(&format!("/api/agent/conversations/{}/queue/resume", enc(conversation)), json!({}))
+    }
+
+    /// Sends a message next: the turn under way stops and the queue is released.
+    pub fn queue_send_now(&self, item: &str) -> ApiResult<QueueChange> {
+        self.post(&format!("/api/agent/queue/{}/send-now", enc(item)), json!({}))
+    }
+
     pub fn cancel_request(&self, request: &str) -> ApiResult<()> {
         self.post::<Value>(&format!("/api/agent/requests/{}/cancel", enc(request)), json!({})).map(|_| ())
     }
@@ -885,6 +1214,24 @@ impl Client {
 
     pub fn catalog(&self) -> ApiResult<Vec<ModelOption>> {
         Ok(model_options(&self.get::<Value>("/api/agent/providers")?))
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::{ModelOption, is_alias_twin};
+
+    fn opt(value: &str, name: &str) -> ModelOption {
+        ModelOption { value: value.into(), name: name.into(), provider: "claude".into(), instance: Some("Claude Code".into()), brand: String::new(), vendor: String::new(), efforts: Vec::new() }
+    }
+
+    #[test]
+    fn it_hides_the_default_alias_only_beside_its_twin() {
+        let list = vec![opt("cl:default", "Opus 5.5"), opt("cl:opus", "Opus 5.5"), opt("cl:sonnet", "Sonnet 5.5")];
+        assert!(is_alias_twin(&list[0], &list));
+        assert!(!is_alias_twin(&list[1], &list));
+        let alone = vec![opt("cl:default", "Opus 5.5"), opt("cl:sonnet", "Sonnet 5.5")];
+        assert!(!is_alias_twin(&alone[0], &alone));
     }
 }
 
@@ -924,12 +1271,13 @@ mod tests {
     }
 
     #[test]
-    fn replies_reveal_word_by_word() {
+    fn replies_use_words_fade_timing() {
         use std::time::Duration;
-        let text = "one two three four five six seven eight nine ten";
-        let early = reveal_prefix(text, Duration::from_millis(50)).unwrap();
-        assert!(early.len() < text.len() && text.starts_with(&early));
-        assert_eq!(reveal_prefix(text, Duration::from_millis(500)), None, "short replies finish in 450ms");
+        let short = "hi there";
+        assert!(words_reveal_active(Duration::from_millis(50), short));
+        assert!(!words_reveal_active(Duration::from_millis(500), short));
+        let long = "one two three four five six seven eight nine ten";
+        assert_eq!(words_reveal_ms(long), 10 * WORDS_FADE_MS);
     }
 
     #[test]
@@ -953,6 +1301,45 @@ mod tests {
     fn memory_note() {
         let c = ContextUse { history_chars: 95, budget_chars: 100, verbatim: 1, compacted: 3, omitted: 0 };
         assert_eq!(c.note(), "Chat memory 95% full. 1 recent message go to the model in full; 3 older ones are summarized to make room. Start a new chat for a fresh topic.");
+    }
+
+    #[test]
+    fn the_headline_turns_through_tools_running_side_by_side() {
+        use super::{Progress, RunEvent};
+        let ev = |seq, kind: &str, payload| RunEvent { seq, kind: kind.into(), payload };
+        let mut p = Progress::default();
+        assert_eq!(p.doing(0), None);
+        p.apply(&[
+            ev(1, "TOOL_STARTED", serde_json::json!({ "invocationId": "a", "tool": "read_web_page", "label": "Browsing tonychen.xyz" })),
+            ev(2, "TOOL_STARTED", serde_json::json!({ "invocationId": "b", "tool": "search_web", "label": "Searching the web" })),
+        ]);
+        assert_eq!(p.doing(0).unwrap().1, "Browsing tonychen.xyz");
+        assert_eq!(p.doing(2400).unwrap().1, "Searching the web");
+        // One finishing leaves the other still shown, not a blank "Working".
+        p.apply(&[ev(3, "TOOL_COMPLETED", serde_json::json!({ "invocationId": "a", "tool": "read_web_page", "summary": "Read" }))]);
+        assert_eq!(p.doing(0).unwrap().1, "Searching the web");
+        assert_eq!(p.current.as_deref(), Some("Searching the web"));
+        p.apply(&[ev(4, "TOOL_COMPLETED", serde_json::json!({ "invocationId": "b", "tool": "search_web", "summary": "3 results" }))]);
+        assert_eq!(p.doing(0), None);
+        p.apply(&[ev(5, "MODEL_REQUESTED", serde_json::json!({}))]);
+        assert_eq!(p.doing(0), None);
+    }
+
+    #[test]
+    fn step_icons_match_the_tool_or_summary() {
+        use super::{step_icon, tool_icon};
+        use crate::icons::{self as i, CIRCLE_DOT, CHART_LINE, FILE_TEXT, GLOBE, RADAR, TELESCOPE, USERS};
+        assert!(std::ptr::eq(step_icon("find_research_capabilities", ""), &RADAR));
+        assert!(std::ptr::eq(step_icon("research_company", ""), &TELESCOPE));
+        assert!(std::ptr::eq(step_icon("open_investigation", ""), &TELESCOPE));
+        assert!(std::ptr::eq(step_icon("read_business_truth", ""), &FILE_TEXT));
+        assert!(std::ptr::eq(step_icon("read_competitors", ""), &CHART_LINE));
+        assert!(std::ptr::eq(step_icon("delegate_task", ""), &USERS));
+        assert!(std::ptr::eq(step_icon("", "Helper finished comparing competitors"), &USERS));
+        assert!(std::ptr::eq(step_icon("", "8 approved facts read"), &FILE_TEXT));
+        assert!(std::ptr::eq(step_icon("", "Read cueup.io homepage"), &GLOBE));
+        assert!(std::ptr::eq(step_icon("unknown_tool", ""), &CIRCLE_DOT));
+        assert!(std::ptr::eq(tool_icon("search_web"), &i::SEARCH));
     }
 
     #[test]
@@ -1036,5 +1423,35 @@ mod tests {
         buf.push_str("ne\ndata: {\"status\":\"COMPLETED\"}\n\n");
         assert_eq!(sse_events(&mut buf), vec![("done".to_string(), "{\"status\":\"COMPLETED\"}".to_string())]);
         assert!(buf.is_empty());
+    }
+}
+
+/// The request OpenRecord sends to write the weekly brief (apps/api/src/growth-brief.ts, BRIEF_PROMPT).
+pub fn is_brief_request(text: &str) -> bool {
+    text.starts_with("Write this week's growth brief for this business")
+}
+
+#[cfg(test)]
+mod brief_request_tests {
+    #[test]
+    fn only_the_scheduled_brief_request_is_recognised() {
+        assert!(super::is_brief_request("Write this week's growth brief for this business (today is 2026-11-15). It is for the owner"));
+        assert!(!super::is_brief_request("Can you write this week's growth brief?"));
+    }
+
+    #[test]
+    fn the_live_plan_follows_the_latest_update_and_survives_on_the_reply() {
+        use super::{Plan, Progress, RunEvent};
+        use serde_json::{Value, json};
+        let ev = |seq, kind: &str, payload: Value| RunEvent { seq, kind: kind.into(), payload };
+        let mut p = Progress::default();
+        p.apply(&[ev(1, "TOOL_COMPLETED", json!({ "tool": "update_plan", "summary": "Plan: 0 of 2 done", "plan": { "steps": [{ "step": "Read the site", "status": "in_progress" }, { "step": "Draft the page", "status": "pending" }] } }))]);
+        assert_eq!(p.plan.as_ref().map(Plan::done), Some(0));
+        p.apply(&[ev(2, "TOOL_COMPLETED", json!({ "tool": "read_website", "summary": "Read" }))]);
+        assert_eq!(p.plan.as_ref().map(|x| x.steps.len()), Some(2), "a tool without a plan keeps the last one");
+        p.apply(&[ev(3, "TOOL_COMPLETED", json!({ "tool": "update_plan", "plan": { "steps": [{ "step": "Read the site", "status": "completed" }, { "step": "Draft the page", "status": "in_progress" }] } }))]);
+        assert_eq!(p.plan.as_ref().map(Plan::done), Some(1));
+        let m: crate::api::Message = serde_json::from_value(json!({ "role": "agent", "text": "Done", "plan": { "steps": [{ "step": "Read the site", "status": "completed" }] } })).expect("message");
+        assert_eq!(m.plan.map(|x| x.done()), Some(1));
     }
 }

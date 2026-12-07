@@ -45,8 +45,10 @@ fn items(s: &App) -> Vec<Item> {
     if bid.is_some() {
         let name = s.active_business().map(|x| x.name.clone()).unwrap_or_else(|| "Workspace".into());
         let review = |topic: &str| Go::Ask(format!("Review {topic} for this business using the available tools. Show what you checked and what needs my attention."));
-        let pages: [(&str, Go, &'static rune::Icon, &str); 11] = [
+        let pages: [(&str, Go, &'static rune::Icon, &str); 13] = [
             ("Agent", Go::View(View::Agent), &icons::LAYOUT_GRID, "chat setup status plan report"),
+            ("Prospects", Go::Page(Page::Prospects), &icons::NAV_CAMPAIGNS, "lead lists outreach email monitoring"),
+            ("Library", Go::Page(Page::Ugc), &icons::NAV_UGC, "ugc creator short form tiktok video hooks formats library content"),
             ("Channels", Go::Page(Page::Channels), &icons::GLOBE, "channels connect integrations google ads meta stripe wordpress analytics"),
             ("Work", Go::Page(Page::Campaigns), &icons::INBOX, "initiatives approvals executions campaigns"),
             ("Overview", Go::Page(Page::Overview), &icons::LAYOUT_GRID, "results today dashboard analytics overview"),
@@ -244,7 +246,11 @@ pub fn layers(s: &App, t: &Theme, layer: &mut Vec<El>) {
                 }
             })
             .on_press_tx(move |s: &mut App, tx| run(s, go.clone(), tx))
-            .child(ico(item.icon, 16.0, t.muted_foreground))
+            // A business shows its logo, as the sidebar and the picker do.
+            .child(match &item.go {
+                Go::Business(id) => crate::ui::widgets::business_logo(s, t, id, &item.label, 16.0, 4.0),
+                _ => ico(item.icon, 16.0, t.muted_foreground),
+            })
             .child(label(item.label.clone(), type_::XS_MEDIUM, t.foreground).truncate().grow(1.0).min_w(0.0));
         if let Some(b) = &item.badge {
             r = r.child(badge(t, b));

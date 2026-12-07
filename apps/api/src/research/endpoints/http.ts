@@ -5,7 +5,7 @@
 import { isForbiddenIp, readCapped, defaultTransport, type HttpTransport } from "@openrecord/representation"
 import { ACCOUNT_HOST, type Provider, type Request } from "./types.js"
 
-export type CallFailure = "NOT_ALLOWED" | "NOT_PUBLIC" | "AUTH" | "FORBIDDEN" | "NOT_FOUND" | "RATE_LIMITED" | "REDIRECTED" | "INVALID_REQUEST" | "UNAVAILABLE" | "MALFORMED" | "NOT_CONFIGURED"
+export type CallFailure = "NOT_ALLOWED" | "NOT_PUBLIC" | "AUTH" | "FORBIDDEN" | "NOT_FOUND" | "RATE_LIMITED" | "REDIRECTED" | "INVALID_REQUEST" | "UNAVAILABLE" | "MALFORMED" | "NOT_CONFIGURED" | "PAYMENT_REQUIRED"
 export type CallResult = { readonly ok: true; readonly json: unknown } | { readonly ok: false; readonly failure: CallFailure; readonly retryAfterS: number | null }
 
 const MAX_RESPONSE = 6_000_000
@@ -23,7 +23,13 @@ export const scrub = <T>(value: T, secrets: ReadonlyArray<string>): T => {
   if (!live.length) return value
   const json = JSON.stringify(value)
   let out = json
-  for (const s of live) out = out.split(s).join("[credential removed]").split(encodeURIComponent(s)).join("[credential removed]")
+  for (const s of live) {
+    // Match the serialized form first so a trailing backslash cannot leave
+    // a partial JSON escape behind. Auth echoes may also use Basic/base64.
+    const forms = [...new Set([s, JSON.stringify(s).slice(1, -1), encodeURIComponent(s), Buffer.from(s).toString("base64")])]
+      .sort((a, b) => b.length - a.length)
+    for (const form of forms) out = out.split(form).join("[credential removed]")
+  }
   return out === json ? value : JSON.parse(out) as T
 }
 
@@ -59,7 +65,7 @@ export const prepare = (provider: Provider, req: Request, creds: Credentials, en
   return { url: url.toString(), method: req.method, headers, ...(body !== undefined ? { body } : {}) }
 }
 
-export async function send(provider: Provider, prepared: { url: string; method: "GET" | "POST"; headers: Record<string, string>; body?: string },
+export async function send(provider: Provider, prepared: { url: string; method: Request["method"]; headers: Record<string, string>; body?: string },
   transport: HttpTransport = defaultTransport(25_000)): Promise<CallResult> {
   if (!hostAllowed(provider, prepared.url)) return fail("NOT_ALLOWED")
   const u = new URL(prepared.url)
@@ -77,12 +83,14 @@ export async function send(provider: Provider, prepared: { url: string; method: 
   const retryAfterS = Number.isFinite(retry) && retry >= 0 ? Math.min(Math.ceil(retry), 3600) : null
   if (res.status >= 300 && res.status < 400) return fail("REDIRECTED")
   if (res.status === 401) return fail("AUTH")
+  if (res.status === 402) return fail("PAYMENT_REQUIRED")
   if (res.status === 403) return fail("FORBIDDEN")
   if (res.status === 404) return fail("NOT_FOUND")
   if (res.status === 429) return fail("RATE_LIMITED", retryAfterS)
   if (res.status === 400 || res.status === 422) return fail("INVALID_REQUEST")
   if (res.status < 200 || res.status >= 300) return fail("UNAVAILABLE")
   if (read.truncated) return fail("MALFORMED")
+  if (res.status === 204 || res.status === 205) return { ok: true, json: null }
   try { return { ok: true, json: JSON.parse(Buffer.from(read.bytes).toString("utf8")) } } catch { return fail("MALFORMED") }
 }
 

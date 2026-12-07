@@ -14,7 +14,7 @@ authored fixture responses. Reference-label counts come from the private G2
 closeout and a read-only current-head query on 2026-10-18. A frozen reference
 corpus and provenance audit remain missing. None of these
 numbers measures live Jev accuracy. The research package is
-[`research/jev-review-assay`](../../research/jev-review-assay/README.md).
+[`research/jev-review-assay`](jev-review-assay-harness.md).
 
 ## 1. Question and boundary
 

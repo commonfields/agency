@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { HarnessJob, type HarnessJobProgress, type HarnessJobResult, type HarnessReport } from "@openrecord/contracts"
 import { BridgeFailure } from "./process.js"
+import { AgentMediaData } from "@openrecord/contracts"
 
 export function serverOrigin(value: string): string {
   const url = new URL(value)
@@ -114,6 +115,17 @@ export class BridgeClient {
   }
   async progress(id: string, progress: HarnessJobProgress) {
     await this.request(`/api/bridge/jobs/${id}/progress`, progress)
+  }
+  /** One file the job refers to, through the job's own lease; files can be up to 20 MiB. */
+  async media(id: string, lease: string, upload: string): Promise<import("@openrecord/contracts").AgentMediaData> {
+    const response = await fetch(new URL(`/api/bridge/jobs/${id}/media`, this.server), {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.token}` },
+      body: JSON.stringify({ lease, upload }), redirect: "error", signal: AbortSignal.timeout(60000)
+    })
+    if (!response.ok) { await response.body?.cancel(); throw new BridgeFailure(response.status === 401 ? "UNAUTHENTICATED" : "UNAVAILABLE") }
+    const length = Number(response.headers.get("content-length") ?? 0)
+    if (length > 30_000_000) { await response.body?.cancel(); throw new BridgeFailure("MALFORMED") }
+    return Schema.decodeUnknownSync(AgentMediaData)(await response.json())
   }
   async complete(id: string, result: HarnessJobResult) {
     await this.request(`/api/bridge/jobs/${id}/result`, result)

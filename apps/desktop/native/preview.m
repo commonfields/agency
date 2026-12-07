@@ -1,7 +1,11 @@
+#import <UserNotifications/UserNotifications.h>
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+
+static NSColor *browserPanel;
+static void passThrough(NSView *host);
 
 // A document renderer, never an application browser. It has no app cookies,
 // persistent storage, script execution, popups, or external navigation.
@@ -20,6 +24,25 @@ static NSString *document;
 // the card's own "Rendering document" shows instead of a blank white flash.
 static BOOL painted;
 static BOOL animate = YES;
+static NSView *previewBox;
+static NSView *previewHost;
+static BOOL previewPassThrough = YES;
+static NSRect previewKeep[4];
+static int previewKeeps;
+static NSNumber *previewLight;
+// The page has been moved to where its slot was drawn (`or_preview_place`):
+// from then on only that moves it, so a rebuild mid-slide never snaps it to
+// where the spring will end and back.
+static BOOL placed;
+// While the panel moves, the app draws a picture of the page in its place
+// and the page itself stays hidden: a native view lands a frame after the
+// app's drawing, and WebKit lays the page out again at every width, so a
+// page moved with the panel trails its tabs and shows the window at its edge.
+static BOOL concealed;
+static unsigned char *shotData;
+static int shotW, shotH, shotState;
+static double shotPtW, shotPtH;
+static NSUInteger shotGeneration;
 
 // Fades the view up once it is on screen and its document has painted.
 static void reveal(void) {
@@ -32,16 +55,87 @@ static void reveal(void) {
     } completionHandler:nil];
 }
 
+static void probePreviewLight(WKWebView *view) {
+    NSString *js = @"(function(){function c(e){while(e&&e.nodeType===1){var m=(getComputedStyle(e).backgroundColor.match(/[\\d.]+/g)||[]).map(Number);if(m.length>=3&&(m.length<4||m[3]>0.5))return m;e=e.parentElement}return null}var e=document.elementFromPoint(innerWidth/2,Math.max(0,innerHeight-40));var m=c(e)||c(document.body)||c(document.documentElement);if(!m)return 1;return(0.299*m[0]+0.587*m[1]+0.114*m[2])>140?1:0})()";
+    [view evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+        if (!error && [result isKindOfClass:[NSNumber class]]) previewLight = result;
+    }];
+}
+
 @implementation ORPreviewPolicy (Reveal)
 - (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
     painted = YES;
+    probePreviewLight(view);
     reveal();
 }
 @end
 
 // Hidden at once: a menu or dialog drawn by the app must never sit under it.
-void or_preview_hide(void) { [preview setHidden:YES]; preview.alphaValue = 0.0; }
-void or_preview_clear(void) { [preview stopLoading]; [preview removeFromSuperview]; preview = nil; policy = nil; document = nil; painted = NO; }
+void or_preview_hide(void) {
+    [preview setHidden:YES];
+    preview.alphaValue = 0.0;
+    placed = NO;
+    if (previewBox) [previewBox setHidden:YES];
+}
+
+void or_preview_pass_through(int on) { previewPassThrough = on != 0; }
+
+void or_preview_keep(const double *rects, int count) {
+    previewKeeps = count < 0 ? 0 : (count > 4 ? 4 : count);
+    for (int i = 0; i < previewKeeps; i++) previewKeep[i] = NSMakeRect(rects[i * 4], rects[i * 4 + 1], rects[i * 4 + 2], rects[i * 4 + 3]);
+}
+
+int or_preview_page_light(void) {
+    if (preview) probePreviewLight(preview);
+    return previewLight ? previewLight.intValue : -1;
+}
+void or_preview_clear(void) {
+    [preview stopLoading];
+    [preview removeFromSuperview];
+    preview = nil;
+    policy = nil;
+    document = nil;
+    painted = NO;
+    previewLight = nil;
+    previewKeeps = 0;
+    placed = NO;
+    if (previewBox) [previewBox setHidden:YES];
+}
+
+// The page's own colour behind it: while WebKit lays the page out again at a
+// new width, the uncovered edge shows this rather than the window.
+static NSColor *previewBackdrop;
+void or_preview_backdrop(double r, double g, double b) {
+    previewBackdrop = [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0];
+    if (previewBox) previewBox.layer.backgroundColor = previewBackdrop.CGColor;
+    if (preview) {
+        if (@available(macOS 12.0, *)) preview.underPageBackgroundColor = previewBackdrop;
+    }
+}
+
+// Moves the page to where the app drew its slot this frame (`follow_drawn`), without loading anything.
+void or_preview_place(double x, double y, double w, double h) {
+    if (!preview || !previewHost || w <= 0 || h <= 0) return;
+    // Cover subpixel gaps at the right and bottom (light pages showed a dark seam).
+    w += 1.0;
+    h += 1.0;
+    NSView *host = previewHost;
+    NSView *frameView = host.superview;
+    CGFloat top = host.isFlipped ? y : host.bounds.size.height - y - h;
+    NSRect frame = [host convertRect:NSMakeRect(x, top, w, h) toView:frameView];
+    if (!NSEqualRects(previewBox.frame, frame)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [previewBox setFrame:frame];
+        [preview setFrame:previewBox.bounds];
+        [CATransaction commit];
+    }
+    placed = YES;
+    if (concealed) return;
+    if (previewBox.hidden) [previewBox setHidden:NO];
+    if (preview.hidden) { [preview setHidden:NO]; }
+    reveal();
+}
 
 void or_preview_show(const char *html, double x, double y, double w, double h, int motion) {
     animate = motion != 0;
@@ -65,10 +159,29 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         preview.navigationDelegate = policy;
         preview.allowsBackForwardNavigationGestures = NO;
     }
-    if (preview.superview != host) { [preview removeFromSuperview]; [host addSubview:preview]; }
+    if (!previewBox) {
+        previewBox = [[NSView alloc] initWithFrame:NSZeroRect];
+        previewBox.wantsLayer = YES;
+        previewBox.layer.cornerRadius = 10.0;
+        // Bottom corners only: the top runs flush under the tab strip, which
+        // takes the page's colour, so a rounded top left a notch at the header.
+        // The bottom ones keep the slot clip from leaving a window-coloured hairline.
+        previewBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        previewBox.layer.masksToBounds = YES;
+        if (browserPanel) previewBox.layer.backgroundColor = browserPanel.CGColor;
+    }
+    if (previewBackdrop) {
+        previewBox.layer.backgroundColor = previewBackdrop.CGColor;
+        if (@available(macOS 12.0, *)) preview.underPageBackgroundColor = previewBackdrop;
+    }
+    if (preview.superview != previewBox) { [preview removeFromSuperview]; [previewBox addSubview:preview]; }
+    NSView *frameView = host.superview;
+    if (previewBox.superview != frameView) { [previewBox removeFromSuperview]; [frameView addSubview:previewBox positioned:NSWindowBelow relativeTo:host]; }
+    passThrough(host);
+    previewHost = host;
     CGFloat top = host.isFlipped ? y : host.bounds.size.height - y - h;
-    NSRect frame = NSMakeRect(x, top, w, h);
-    if (!NSEqualRects(preview.frame, frame)) [preview setFrame:frame];
+    NSRect frame = [host convertRect:NSMakeRect(x, top, w, h) toView:frameView];
+    if (!placed && !NSEqualRects(previewBox.frame, frame)) { [previewBox setFrame:frame]; [preview setFrame:previewBox.bounds]; }
     NSString *next = [NSString stringWithUTF8String:html];
     if (![next isEqualToString:document]) {
         // Another version keeps the one on screen until it has painted.
@@ -77,7 +190,83 @@ void or_preview_show(const char *html, double x, double y, double w, double h, i
         [preview loadHTMLString:next baseURL:nil];
     }
     if (preview.hidden) { preview.alphaValue = 0.0; [preview setHidden:NO]; }
+    if (concealed) { [previewBox setHidden:YES]; return; }
+    if (previewBox.hidden) [previewBox setHidden:NO];
     reveal();
+}
+
+// Hides the page under the app's picture of it, or shows it again in place.
+// Embedded UGC media occupies an opaque workspace card, so its view sits
+// above the renderer. The app hides it whenever a menu or dialog is present.
+void or_preview_front(void) {
+    if (previewBox.superview && previewHost) {
+        [previewBox.superview addSubview:previewBox positioned:NSWindowAbove relativeTo:previewHost];
+    }
+}
+
+void or_preview_conceal(int on) {
+    concealed = on != 0;
+    if (!previewBox) return;
+    if (concealed) [previewBox setHidden:YES];
+    else if (preview && !preview.hidden && placed) [previewBox setHidden:NO];
+}
+
+int or_preview_painted(void) { return preview && painted ? 1 : 0; }
+
+// Starts a picture of the page as it shows now: 1 when one is on its way.
+// `width` > 0 takes only that many points about the page's middle.
+int or_preview_snapshot(double width) {
+    if (!preview || preview.hidden || previewBox.hidden || !painted || preview.alphaValue < 1.0) return 0;
+    free(shotData);
+    shotData = NULL;
+    shotState = 1;
+    NSUInteger generation = ++shotGeneration;
+    NSRect rect = preview.bounds;
+    if (width > 0 && width < rect.size.width) rect = NSMakeRect(NSMidX(rect) - width / 2.0, rect.origin.y, width, rect.size.height);
+    CGSize points = rect.size;
+    WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+    config.rect = rect;
+    // What is on screen now, without waiting for the next screen update.
+    config.afterScreenUpdates = NO;
+    [preview takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *error) {
+        if (generation != shotGeneration) return;
+        CGImageRef cg = (image && !error) ? [image CGImageForProposedRect:NULL context:nil hints:nil] : NULL;
+        if (!cg) { shotState = -1; return; }
+        // One pixel per screen pixel of this window: the app draws the picture
+        // at that density, and WebKit may hand back another (2x on a 1x screen),
+        // which drew the page larger than itself while the panel moved.
+        CGFloat density = preview.window.backingScaleFactor > 0 ? preview.window.backingScaleFactor : 1.0;
+        size_t w = MAX((size_t)1, (size_t)llround(points.width * density)), h = MAX((size_t)1, (size_t)llround(points.height * density));
+        unsigned char *buf = calloc(w * h * 4, 1);
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, w * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        if (ctx) { CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh); CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg); }
+        if (ctx) CGContextRelease(ctx);
+        CGColorSpaceRelease(space);
+        if (!ctx) { free(buf); shotState = -1; return; }
+        shotData = buf;
+        shotW = (int)w;
+        shotH = (int)h;
+        shotPtW = points.width;
+        shotPtH = points.height;
+        shotState = 2;
+    }];
+    return 1;
+}
+
+// The picture's state: 0 none, 1 on its way, 2 ready (its pixels, RGBA rows
+// top first, and size in pixels and points), -1 failed.
+int or_preview_snapshot_state(const unsigned char **data, int *w, int *h, double *pw, double *ph) {
+    if (shotState == 2) { *data = shotData; *w = shotW; *h = shotH; *pw = shotPtW; *ph = shotPtH; }
+    return shotState;
+}
+
+// Lets the picture go once it has been read.
+void or_preview_snapshot_done(void) {
+    shotGeneration++;
+    free(shotData);
+    shotData = NULL;
+    shotState = 0;
 }
 
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -166,10 +355,16 @@ static NSView *browserHost;
 // corner, the box only at the foot where the panel itself is rounded, so the
 // page's top corners show the panel and its foot follows the panel's curve.
 static NSView *browserBox;
-static NSColor *browserPanel;
 static BOOL browserPassThrough = YES;
 static NSRect browserKeep[4];
 static int browserKeeps;
+static WKWebView *words;
+static NSView *wordsBox;
+static NSView *wordsHost;
+static BOOL wordsPassThrough = NO;
+static BOOL wordsReady = NO;
+@class ORWordsPolicy;
+static ORWordsPolicy *wordsPolicy;
 static IMP hostHitTest;
 
 // Over the page, a click or scroll goes to the page; over what the app draws
@@ -181,6 +376,16 @@ static NSView *hostHitTestThrough(NSView *self, SEL cmd, NSPoint point) {
         BOOL kept = NO;
         for (int i = 0; i < browserKeeps; i++) if (NSPointInRect(NSMakePoint(local.x, y), browserKeep[i])) kept = YES;
         if (!kept) return [browserBox hitTest:point] ?: [browser hitTest:point];
+    }
+    if (self == previewHost && previewPassThrough && previewBox && !previewBox.hidden && previewBox.superview == self.superview && NSPointInRect(point, previewBox.frame)) {
+        NSPoint local = [self convertPoint:point fromView:self.superview];
+        CGFloat y = self.isFlipped ? local.y : self.bounds.size.height - local.y;
+        BOOL kept = NO;
+        for (int i = 0; i < previewKeeps; i++) if (NSPointInRect(NSMakePoint(local.x, y), previewKeep[i])) kept = YES;
+        if (!kept) return [previewBox hitTest:point] ?: [preview hitTest:point];
+    }
+    if (self == wordsHost && !wordsPassThrough && wordsBox && !wordsBox.hidden && wordsBox.superview == self.superview && NSPointInRect(point, wordsBox.frame)) {
+        return [wordsBox hitTest:point] ?: [words hitTest:point];
     }
     return ((NSView *(*)(NSView *, SEL, NSPoint))hostHitTest)(self, cmd, point);
 }
@@ -300,7 +505,8 @@ void or_browser_show(const char *url, double x, double y, double w, double h) {
         browser.UIDelegate = browserPolicy;
         browser.allowsBackForwardNavigationGestures = YES;
         browser.wantsLayer = YES;
-        browser.layer.cornerRadius = 10.0;
+        // Square: the page meets the toolbar flat; the box rounds its foot.
+        browser.layer.cornerRadius = 0.0;
         browser.layer.masksToBounds = YES;
         browser.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         if (!browsers) browsers = [NSMutableDictionary new];
@@ -310,11 +516,15 @@ void or_browser_show(const char *url, double x, double y, double w, double h) {
         browserBox = [[NSView alloc] initWithFrame:NSZeroRect];
         browserBox.wantsLayer = YES;
         browserBox.layer.cornerRadius = 10.0;
-        // Unflipped layer: min Y is the foot.
+        // Unflipped layer: min Y is the foot. Only the foot is rounded, to the
+        // panel's corners; the top runs flat under the toolbar.
         browserBox.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         browserBox.layer.masksToBounds = YES;
-        if (browserPanel) browserBox.layer.backgroundColor = browserPanel.CGColor;
+    if (browserPanel) {
+        browserBox.layer.backgroundColor = browserPanel.CGColor;
+        if (previewBox) previewBox.layer.backgroundColor = browserPanel.CGColor;
     }
+}
     if (browser.superview != browserBox) { [browser removeFromSuperview]; [browserBox addSubview:browser]; }
     // Behind the app's own view, not on it: the app draws over the page (the
     // chat box floats on it) and leaves the rest of the page's place clear.
@@ -357,4 +567,144 @@ const char *or_browser_url(void) {
     return browserURL;
 }
 int or_browser_state(void) { return (browser.canGoBack ? 1 : 0) | (browser.canGoForward ? 2 : 0) | (browser.loading ? 4 : 0); }
+double or_browser_progress(void) { return browser ? browser.estimatedProgress : 0.0; }
 
+// ---- Agent transcript (@pierre/words in a local bundle) ----------------------
+@interface ORWordsPolicy : NSObject <WKNavigationDelegate>
+@end
+@implementation ORWordsPolicy
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    (void)view;
+    (void)navigation;
+    wordsReady = YES;
+}
+@end
+
+void or_words_hide(void) {
+    if (wordsBox) [wordsBox setHidden:YES];
+}
+
+void or_words_clear(void) {
+    if (words) {
+        [words stopLoading];
+        [words removeFromSuperview];
+        words = nil;
+    }
+    wordsPolicy = nil;
+    wordsReady = NO;
+    if (wordsBox) {
+        [wordsBox removeFromSuperview];
+        wordsBox = nil;
+    }
+    wordsHost = nil;
+}
+
+void or_words_pass_through(int on) { wordsPassThrough = on != 0; }
+
+void or_words_show(double x, double y, double w, double h) {
+    if (w <= 0 || h <= 0) return;
+    NSWindow *window = NSApp.mainWindow ?: NSApp.keyWindow;
+    if (!window) for (NSWindow *candidate in NSApp.windows) {
+        if (candidate.visible && candidate.canBecomeMainWindow) { window = candidate; break; }
+    }
+    if (!window) return;
+    NSView *host = window.contentView;
+    if (!words) {
+        WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        [config.preferences setValue:@YES forKey:@"javaScriptEnabled"];
+        config.defaultWebpagePreferences.allowsContentJavaScript = YES;
+        words = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:config];
+        words.allowsBackForwardNavigationGestures = NO;
+        wordsPolicy = [ORWordsPolicy new];
+        words.navigationDelegate = wordsPolicy;
+        NSURL *url = [[NSBundle mainBundle] URLForResource:@"index" withExtension:@"html" subdirectory:@"WordsPane"];
+        if (!url) {
+            NSString *env = [NSProcessInfo.processInfo.environment objectForKey:@"OPENRECORD_WORDS_PANE"];
+            if (env.length) url = [NSURL fileURLWithPath:env];
+        }
+        if (!url) {
+            NSString *dev = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"words-pane/dist/index.html"];
+            if ([NSFileManager.defaultManager fileExistsAtPath:dev]) url = [NSURL fileURLWithPath:dev];
+        }
+        if (url) {
+            [words loadFileURL:url allowingReadAccessToURL:url.URLByDeletingLastPathComponent];
+        }
+    }
+    if (!wordsBox) {
+        wordsBox = [[NSView alloc] initWithFrame:NSZeroRect];
+        wordsBox.wantsLayer = YES;
+        wordsBox.layer.masksToBounds = YES;
+    }
+    if (words.superview != wordsBox) [wordsBox addSubview:words];
+    NSView *frameView = host.superview;
+    if (wordsBox.superview != frameView) [frameView addSubview:wordsBox positioned:NSWindowBelow relativeTo:host];
+    passThrough(host);
+    wordsHost = host;
+    CGFloat top = host.isFlipped ? y : host.bounds.size.height - y - h;
+    NSRect frame = [host convertRect:NSMakeRect(x, top, w, h) toView:frameView];
+    if (!NSEqualRects(wordsBox.frame, frame)) {
+        [wordsBox setFrame:frame];
+        [words setFrame:wordsBox.bounds];
+    }
+    if (wordsBox.hidden) [wordsBox setHidden:NO];
+}
+
+void or_words_update(const char *json) {
+    if (!words || !wordsReady || !json) return;
+    NSString *raw = [NSString stringWithUTF8String:json];
+    if (!raw) return;
+    NSData *data = [raw dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *b64 = data ? [data base64EncodedStringWithOptions:0] : nil;
+    if (!b64) return;
+    NSString *js = [NSString stringWithFormat:
+        @"(function(){try{var p=JSON.parse(atob('%@'));window.__openrecord&&window.__openrecord(p)}catch(e){}})()",
+        b64];
+    [words evaluateJavaScript:js completionHandler:nil];
+}
+
+
+// Only generic progress is sent to Notification Center; client names,
+// prompts, evidence, credentials and model reasoning never leave the app.
+static NSInteger orNotificationPermission = 0;
+void or_notifications_enable(void) {
+    [[UNUserNotificationCenter currentNotificationCenter] requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound) completionHandler:^(BOOL granted, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{ orNotificationPermission = error ? 3 : (granted ? 1 : 2); });
+    }];
+}
+int or_notifications_status(void) { return (int)orNotificationPermission; }
+void or_notify(const char *identity, int needsInput) {
+    if (NSApp.isActive) return;
+    NSString *identifier = identity ? [NSString stringWithUTF8String:identity] : nil;
+    if (!identifier.length || identifier.length>100) return;
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = @"OpenRecord";
+    content.body = needsInput ? @"The agent needs your review. Open OpenRecord to continue." : @"The agent finished a turn. Open OpenRecord to read the result.";
+    content.sound = [UNNotificationSound defaultSound];
+    UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:identifier content:content trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:request withCompletionHandler:^(NSError *error) {}];
+}
+
+// Called only by the user's local browser-import action, never by agent tools.
+#import <Security/Security.h>
+#import <CommonCrypto/CommonCrypto.h>
+static void or_cookie_zero(void *bytes,size_t length) { volatile unsigned char *p=bytes; while(length--)*p++=0; }
+int or_cookie_key(const char *service, const char *account, unsigned char *out) {
+    UInt32 length=0; void *data=NULL;
+    OSStatus status=SecKeychainFindGenericPassword(NULL,(UInt32)strlen(service),service,(UInt32)strlen(account),account,&length,&data,NULL);
+    if(status!=errSecSuccess || !data || !length)return -1;
+    int result=CCKeyDerivationPBKDF(kCCPBKDF2,data,length,(const unsigned char *)"saltysalt",9,kCCPRFHmacAlgSHA1,1003,out,16);
+    or_cookie_zero(data,length);SecKeychainItemFreeContent(NULL,data);
+    return result;
+}
+long or_cookie_decrypt(const unsigned char *key,const unsigned char *bytes,size_t length,const char *host,int version,unsigned char *out,size_t capacity) {
+    if(length<3 || memcmp(bytes,"v10",3)!=0 || capacity<length)return -1;
+    unsigned char iv[16];memset(iv,0x20,16);size_t written=0;
+    if(CCCrypt(kCCDecrypt,kCCAlgorithmAES,kCCOptionPKCS7Padding,key,16,iv,bytes+3,length-3,out,capacity,&written)!=kCCSuccess){or_cookie_zero(out,capacity);return -1;}
+    if(version>=24){
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];CC_SHA256(host,(CC_LONG)strlen(host),digest);
+        if(written<32 || memcmp(out,digest,32)!=0){or_cookie_zero(out,capacity);return -1;}
+        memmove(out,out+32,written-32);written-=32;
+    }
+    return (long)written;
+}

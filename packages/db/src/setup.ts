@@ -54,6 +54,25 @@ const toRow = (r: typeof Row.Type): SetupRow => ({
 /** The host a setup is keyed on: one setup per website per account. */
 export const setupHost = (url: string): string => new URL(url).hostname.toLowerCase().replace(/^www\./, "")
 
+/** A first name for a business from its website, until the site is read: "ramp.com" is "Ramp", "acme-labs.co.uk" "Acme Labs". */
+export const nameFromHost = (host: string): string => {
+  const labels = host.toLowerCase().replace(/^www\./, "").split(".").filter(Boolean)
+  const n = labels.length
+  const second = n >= 3 && labels[n - 1]!.length === 2 && ["co", "com", "org", "net", "ac", "gov", "edu"].includes(labels[n - 2]!)
+  const word = (second ? labels[n - 3] : n >= 2 ? labels[n - 2] : labels[0]) ?? host
+  const name = word.split(/[-_]+/).filter(Boolean).map(w => w[0]!.toUpperCase() + w.slice(1)).join(" ")
+  return name || host
+}
+
+/** The name a site gives itself, when it reads as a name and not a slogan or page title. */
+export const discoveredName = (signals: DiscoverySignals): string | null => {
+  for (const raw of [signals.siteName, signals.organization?.name]) {
+    const name = raw?.replace(/\s+/g, " ").trim()
+    if (name && name.length <= 40 && !/[|•·–—:]/.test(name) && name.split(" ").length <= 4) return name
+  }
+  return null
+}
+
 /** A stable UUID for an idempotency key derived from a setup and a purpose,
  * so a retried request replays instead of writing twice. */
 export const setupKey = (setupId: string, purpose: string): string => {
@@ -139,7 +158,7 @@ export const SetupRepositoryLive = Layer.effect(SetupRepository, Effect.map(PgCl
           const adopted = yield* byBusiness(session.accountId, String(match["business_id"]))
           if (adopted) return { setup: adopted, created: false }
         }
-        businessId = match ? String(match["business_id"]) : (yield* (yield* RecordRepository).createClient(session, { name: input.name?.trim() || host, websiteUrl: input.websiteUrl, engagement: input.engagement ?? "CLIENT" })).businessId
+        businessId = match ? String(match["business_id"]) : (yield* (yield* RecordRepository).createClient(session, { name: input.name?.trim() || nameFromHost(host), websiteUrl: input.websiteUrl, engagement: input.engagement ?? "CLIENT" })).businessId
       }
       yield* sql`INSERT INTO business_setups (account_id, business_id, website_url, website_host, goal_statement, started_by_user_id, auto_advance)
         VALUES (${session.accountId}, ${businessId}, ${input.websiteUrl}, ${host}, ${input.goalStatement}, ${session.userId}, true)`
@@ -163,9 +182,13 @@ export const SetupRepositoryLive = Layer.effect(SetupRepository, Effect.map(PgCl
       const current = yield* sql`SELECT discovery_status, claim_token FROM business_setups WHERE id = ${claimed.id} FOR UPDATE`
       // A run that lost its claim (timed out, re-queued) must not overwrite a newer one.
       if (current[0]?.["discovery_status"] !== "FETCHING" || current[0]?.["claim_token"] !== claimed.claimToken) return
-      if ("signals" in result)
+      if ("signals" in result) {
         yield* sql`UPDATE business_setups SET discovery_status = 'DONE', discovery = ${JSON.stringify(result.signals)}::jsonb, discovered_at = now(),
           discovery_failure = NULL, claim_token = NULL, revision = revision + 1, updated_at = now() WHERE id = ${claimed.id}`
+        // The site's own name replaces the one guessed from its address, unless someone renamed it since.
+        const name = discoveredName(result.signals)
+        if (name) yield* sql`UPDATE businesses SET name = ${name} WHERE id = ${claimed.businessId} AND name IN (${claimed.websiteHost}, ${nameFromHost(claimed.websiteHost)})`
+      }
       else
         yield* sql`UPDATE business_setups SET discovery_status = 'FAILED', discovery_failure = ${result.failure.slice(0, 200)}, claim_token = NULL,
           revision = revision + 1, updated_at = now() WHERE id = ${claimed.id}`

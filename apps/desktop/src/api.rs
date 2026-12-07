@@ -39,6 +39,17 @@ impl ApiError {
             _ => "Something went wrong. Check your connection and try again.".into(),
         }
     }
+
+    /// Like [`message`](Self::message), but names the server when the API could not be reached.
+    pub fn message_for_server(&self, server: &str) -> String {
+        match self {
+            ApiError::Offline(_) => format!(
+                "OpenRecord's server can't be reached at {server}. \
+                 On this Mac, start it with scripts/dev-up.sh (or point the account menu at the server that is running), then try again."
+            ),
+            _ => self.message(),
+        }
+    }
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -47,6 +58,14 @@ pub type ApiResult<T> = Result<T, ApiError>;
 pub struct Business {
     pub id: String,
     pub name: String,
+    /// Its numbers are sample data (a demo workspace), not the business's own.
+    #[serde(default)]
+    pub sample: bool,
+    #[serde(default, rename = "websiteUrl")]
+    pub website_url: Option<String>,
+    /// The icon its homepage declared, for its logo.
+    #[serde(default, rename = "iconUrl")]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -100,6 +119,12 @@ pub struct Message {
     /// Questions the run left for the person, with what it assumed.
     #[serde(default)]
     pub blanks: Vec<crate::chat::Blank>,
+    /// The plan the run showed, as it stood at the end.
+    #[serde(default)]
+    pub plan: Option<crate::chat::Plan>,
+    /// Set when the turn paused for the owner's decision on these cards.
+    #[serde(default)]
+    pub waiting: Option<crate::chat::Waiting>,
     #[serde(default)]
     pub context: Option<crate::chat::ContextUse>,
 }
@@ -122,6 +147,8 @@ impl Message {
             attachments: Vec::new(),
             notes: Vec::new(),
             blanks: Vec::new(),
+            plan: None,
+            waiting: None,
             context: None,
         }
     }
@@ -143,6 +170,64 @@ pub struct ToolCall {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RollbackItem {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+/// What undoing a chat changed, as the server reports it.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Rollback {
+    #[serde(default, rename = "removedMessages")]
+    pub removed_messages: usize,
+    #[serde(default)]
+    pub withdrawn: Vec<RollbackItem>,
+    /// Cards already decided (approved, published, done), left as they are.
+    #[serde(default, rename = "keptCards")]
+    pub kept_cards: Vec<RollbackItem>,
+    #[serde(default, rename = "restoredArtifacts")]
+    pub restored_artifacts: Vec<RollbackItem>,
+    #[serde(default, rename = "archivedArtifacts")]
+    pub archived_artifacts: Vec<RollbackItem>,
+    /// Pieces someone edited since, or that are on a campaign page.
+    #[serde(default, rename = "keptArtifacts")]
+    pub kept_artifacts: Vec<RollbackItem>,
+    #[serde(default, rename = "stoppedTasks")]
+    pub stopped_tasks: usize,
+}
+
+impl Rollback {
+    /// One plain sentence or two for the notice after an undo.
+    pub fn summary(&self) -> String {
+        let n = |k: usize, one: &str, many: &str| if k == 1 { format!("1 {one}") } else { format!("{k} {many}") };
+        let mut done = Vec::new();
+        if !self.withdrawn.is_empty() {
+            done.push(format!("withdrew {}", n(self.withdrawn.len(), "pending item", "pending items")));
+        }
+        if !self.restored_artifacts.is_empty() {
+            done.push(format!("put {} back as it was", n(self.restored_artifacts.len(), "piece", "pieces")));
+        }
+        if !self.archived_artifacts.is_empty() {
+            done.push(format!("archived {} it wrote", n(self.archived_artifacts.len(), "piece", "pieces")));
+        }
+        if self.stopped_tasks > 0 {
+            done.push(format!("stopped {}", n(self.stopped_tasks, "helper", "helpers")));
+        }
+        let mut out = if done.is_empty() { "Undone.".to_string() } else {
+            let last = done.pop().unwrap_or_default();
+            let head = if done.is_empty() { last } else { format!("{} and {last}", done.join(", ")) };
+            format!("Undone. OpenRecord {head}.")
+        };
+        let kept = self.kept_cards.len() + self.kept_artifacts.len();
+        if kept > 0 {
+            out.push_str(&format!(" {} stayed because {} already decided or edited since.", n(kept, "item", "items"), if kept == 1 { "it was" } else { "they were" }));
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Conversation {
     pub id: String,
@@ -155,6 +240,16 @@ pub struct Conversation {
     /// Set on a helper session: the session that started it.
     #[serde(default)]
     pub session: Option<crate::chat::SessionInfo>,
+    /// Messages a guest sent from a shared link, waiting for Send or Dismiss.
+    #[serde(default, rename = "guestMessages")]
+    pub guest_messages: Vec<GuestMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct GuestMessage {
+    pub id: String,
+    pub name: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
@@ -327,6 +422,58 @@ pub struct AnswerDetail {
     /// The business's active approved facts.
     pub facts: Vec<Fact>,
     pub actions: Vec<Intervention>,
+    /// What happened after a fix: the re-checks and the latest before and after.
+    pub fix: Option<FixLoop>,
+}
+
+/// One side of a before/after comparison: what an assistant answered, and when.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoopSide {
+    pub answer_text: String,
+    pub collected_at: String,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoopComparison {
+    pub before: LoopSide,
+    pub after: LoopSide,
+    /// The server's own words for what was observed; never a claim about why.
+    pub display_copy: String,
+    pub comparability_explanation: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoopAttempt {
+    pub intervention_id: Option<String>,
+    /// QUEUED, RUNNING, FINALIZING, FAILED or COMPLETED.
+    pub state: String,
+    pub queued_at: Option<String>,
+    pub completed_at: Option<String>,
+    pub failure_detail_safe: Option<String>,
+}
+
+/// The issue loop (`/issues/:id/loop`): re-check attempts and the latest comparison.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FixLoop {
+    pub reobservation_attempts: Vec<LoopAttempt>,
+    pub latest_comparison: Option<LoopComparison>,
+}
+
+impl FixLoop {
+    /// The newest re-check, by when it was queued.
+    pub fn latest_attempt(&self) -> Option<&LoopAttempt> {
+        self.reobservation_attempts.iter().max_by(|a, b| a.queued_at.cmp(&b.queued_at))
+    }
+
+    /// A re-check is waiting or running, so another would be refused.
+    pub fn checking(&self) -> bool {
+        self.reobservation_attempts.iter().any(|a| matches!(a.state.as_str(), "QUEUED" | "RUNNING" | "FINALIZING"))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -340,6 +487,86 @@ pub struct Channel {
     pub note: String,
     #[serde(default)]
     pub active: Vec<String>,
+}
+
+/// One thing on the content calendar: an account action (a LinkedIn post, a
+/// review reply, an ad change) at a time, or a campaign date on a day.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CalendarItem {
+    pub id: String,
+    /// True for an account action; false for a campaign launch, review or deliverable.
+    pub action: bool,
+    pub kind: String,
+    /// The platform for an action (linkedin, google_business, google_ads); a
+    /// deliverable's channel (SOCIAL, EMAIL, ...) for a campaign item.
+    pub channel: String,
+    pub status: String,
+    /// Seconds since the epoch, for an action; None for a campaign date.
+    pub at: Option<i64>,
+    /// The local day (YYYY-MM-DD): an action's own, or a campaign date.
+    pub day: String,
+    pub title: String,
+    pub text: String,
+    pub url: Option<String>,
+    pub failure: Option<String>,
+}
+
+/// One week of the content calendar (`GET /api/businesses/:id/calendar`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Calendar {
+    /// The local Monday this week starts on, in seconds.
+    pub start: i64,
+    pub items: Vec<CalendarItem>,
+    /// Proposed actions with no time yet.
+    pub unscheduled: Vec<CalendarItem>,
+}
+
+impl Calendar {
+    /// Proposed actions planned for a time still ahead: what "Approve the week" approves.
+    pub fn planned(&self, now: i64) -> Vec<String> {
+        self.items.iter().filter(|i| i.action && i.status == "PROPOSED" && i.at.is_some_and(|t| t > now)).map(|i| i.id.clone()).collect()
+    }
+}
+
+fn calendar_action(v: &Value) -> CalendarItem {
+    let at = s(v, &["at"]).and_then(|a| crate::format::parse_iso(&a));
+    CalendarItem {
+        id: s(v, &["id"]).unwrap_or_default(),
+        action: true,
+        kind: s(v, &["kind"]).unwrap_or_default(),
+        channel: s(v, &["channel"]).unwrap_or_default(),
+        status: s(v, &["status"]).unwrap_or_default(),
+        at,
+        day: at.map(|t| crate::format::local_day_time(t).0).unwrap_or_default(),
+        title: s(v, &["title"]).unwrap_or_default(),
+        text: s(v, &["text"]).unwrap_or_default(),
+        url: s(v, &["url"]),
+        failure: s(v, &["failure"]),
+    }
+}
+
+fn calendar_campaign(v: &Value) -> CalendarItem {
+    CalendarItem {
+        id: format!("{}:{}:{}", s(v, &["campaignId"]).unwrap_or_default(), s(v, &["kind"]).unwrap_or_default(), s(v, &["title"]).unwrap_or_default()),
+        action: false,
+        kind: s(v, &["kind"]).unwrap_or_default(),
+        channel: s(v, &["channel"]).unwrap_or_default(),
+        status: s(v, &["status"]).unwrap_or_default(),
+        at: None,
+        day: s(v, &["date"]).unwrap_or_default(),
+        title: s(v, &["title"]).unwrap_or_default(),
+        text: s(v, &["campaignTitle"]).unwrap_or_default(),
+        url: None,
+        failure: None,
+    }
+}
+
+pub fn read_calendar(v: &Value, start: i64) -> Calendar {
+    let list = |k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut items: Vec<CalendarItem> = list("items").iter().map(calendar_action).chain(list("campaignItems").iter().map(calendar_campaign)).collect();
+    // By day, campaign dates first (they have no time), then by time.
+    items.sort_by(|a, b| a.day.cmp(&b.day).then(a.at.is_some().cmp(&b.at.is_some())).then(a.at.cmp(&b.at)));
+    Calendar { start, items, unscheduled: list("unscheduled").iter().map(calendar_action).collect() }
 }
 
 /// A campaign as the list returns it: its saved brief (`CampaignBrief` in
@@ -395,12 +622,113 @@ pub struct CampaignRun {
     pub stale: bool,
     pub tasks: Vec<CampaignRunTask>,
 }
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 pub struct CampaignRunTask {
+    #[serde(default)]
+    pub account_action_id: Option<String>,
+    /// The deliverable's task, so the owner can report it sent.
+    #[serde(default, rename = "taskId")]
+    pub task_id: Option<String>,
+    /// For an email or post: its own link to the campaign page.
+    #[serde(default, rename = "trackedLink")]
+    pub tracked_link: Option<String>,
+    /// For an email or post: SENT or POSTED, as the owner reported it.
+    #[serde(default, rename = "handoffStatus")]
+    pub handoff: Option<String>,
+    #[serde(default)]
+    pub web: bool,
+    #[serde(default, rename = "artifactId")]
+    pub artifact_id: Option<String>,
+    #[serde(default, rename = "publicationId")]
+    pub publication_id: Option<String>,
+    #[serde(default, rename = "liveUrl")]
+    pub live_url: Option<String>,
+    #[serde(default)]
+    pub inquiries: u64,
     pub title: String,
     pub state: String,
     #[serde(rename = "nextMove")]
     pub next: String,
+}
+
+/// When one deliverable was added, started, waited on approval and finished; unrecorded moments are absent.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskTimes {
+    pub task_id: String,
+    pub added: Option<String>,
+    pub started: Option<String>,
+    pub waiting_from: Option<String>,
+    pub waiting_until: Option<String>,
+    pub finished: Option<String>,
+}
+
+/// A day of views and inquiries on the campaign's live pages.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct TimelineDay {
+    pub day: String,
+    pub views: f64,
+    pub inquiries: f64,
+}
+
+/// What a campaign's own tagged links brought in, read by the server from GA4, and the links to share.
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct CampaignResults {
+    #[serde(default)]
+    pub traffic: CampaignTraffic,
+    #[serde(default)]
+    pub tracking: CampaignTracking,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignTraffic {
+    /// READ, NOT_CONNECTED, NOT_STARTED or UNAVAILABLE.
+    pub status: String,
+    #[serde(default)]
+    pub campaign_tag: String,
+    #[serde(default)]
+    pub sessions: u64,
+    #[serde(default)]
+    pub key_events: u64,
+    #[serde(default)]
+    pub date_start: String,
+    #[serde(default)]
+    pub thresholded: bool,
+    #[serde(default)]
+    pub sources: Vec<TrafficSource>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficSource {
+    pub source: String,
+    pub medium: String,
+    pub sessions: u64,
+    pub key_events: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CampaignTracking {
+    #[serde(default)]
+    pub campaign_tag: String,
+    pub destination: Option<String>,
+    #[serde(default)]
+    pub links: Vec<TrackedLink>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct TrackedLink {
+    pub title: String,
+    pub channel: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+pub struct CampaignTimeline {
+    pub tasks: Vec<TaskTimes>,
+    pub days: Vec<TimelineDay>,
 }
 
 /// One deliverable of a campaign.
@@ -480,6 +808,10 @@ impl Client {
             .build();
         let session = std::sync::Arc::new(std::sync::Mutex::new(load_session()));
         Client { base: base.into().trim_end_matches('/').to_string(), agent, session }
+    }
+
+    pub(crate) fn browser_signin_transport(&self)->ApiResult<()> {
+        server_url(&self.base).map(|_|()).map_err(|_|ApiError::Decode("Browser sign-ins require an HTTPS server or localhost. Nothing was imported.".into()))
     }
 
     pub fn has_session(&self) -> bool {
@@ -578,6 +910,14 @@ impl Client {
         self.call("POST", path, Some(body))
     }
 
+    pub(crate) fn patch<T: DeserializeOwned>(&self, path: &str, body: Value) -> ApiResult<T> {
+        self.call("PATCH", path, Some(body))
+    }
+
+    pub(crate) fn delete<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
+        self.call("DELETE", path, None)
+    }
+
     fn forget_session(&self) {
         self.set_session(None);
     }
@@ -618,6 +958,20 @@ impl Client {
         Ok(self.get::<R>("/api/businesses")?.businesses)
     }
 
+    /// The account's archived businesses, for restoring.
+    pub fn archived_businesses(&self) -> ApiResult<Vec<Business>> {
+        #[derive(Deserialize)]
+        struct R {
+            businesses: Vec<Business>,
+        }
+        Ok(self.get::<R>("/api/businesses?archived=1")?.businesses)
+    }
+
+    /// Archives or restores a business; nothing is deleted.
+    pub fn set_business_archived(&self, id: &str, archived: bool) -> ApiResult<()> {
+        self.post::<Value>(&format!("/api/businesses/{}/archive", enc(id)), json!({ "archived": archived })).map(|_| ())
+    }
+
     pub fn chats(&self) -> ApiResult<Vec<ChatSummary>> {
         #[derive(Deserialize)]
         struct R {
@@ -627,6 +981,12 @@ impl Client {
         // Helper sessions open from the chat that started them, so the history
         // lists only the person's own chats, as the web sidebar does.
         Ok(all.into_iter().filter(|c| c.parent_session_id.is_none()).collect())
+    }
+
+    /// Answers a guest's message: Send returns its name and text to run as a turn; Dismiss drops it.
+    pub fn guest_message(&self, business: &str, conversation: &str, id: &str, send: bool) -> ApiResult<Option<(String, String)>> {
+        let v: Value = self.post(&format!("/api/businesses/{}/agent/conversations/{}/guest-messages/{}/{}", enc(business), enc(conversation), enc(id), if send { "send" } else { "dismiss" }), json!({}))?;
+        Ok(send.then(|| (v["name"].as_str().unwrap_or("Guest").to_string(), v["text"].as_str().unwrap_or_default().to_string())))
     }
 
     pub fn conversation(&self, business: &str, id: Option<&str>) -> ApiResult<Option<Conversation>> {
@@ -662,6 +1022,20 @@ impl Client {
         Ok(self.post::<R>(&path, json!({ "conversationId": id, "from": { "conversationId": from, "through": through } }))?.conversation)
     }
 
+    /// Undoes a chat from the person's message `from`: that message and every
+    /// later one leave the chat, and the pending work those turns saved is
+    /// withdrawn. `request` makes a retried call return the same result.
+    pub fn rollback_conversation(&self, business: &str, conversation: &str, from: usize, revision: i64, request: &str) -> ApiResult<(Conversation, Rollback)> {
+        #[derive(Deserialize)]
+        struct R {
+            conversation: Conversation,
+            rollback: Rollback,
+        }
+        let path = format!("{}/conversations/{}/rollback", agent_base(business), enc(conversation));
+        let r = self.post::<R>(&path, json!({ "from": from, "revision": revision, "requestId": request }))?;
+        Ok((r.conversation, r.rollback))
+    }
+
     /// Queues a turn and returns once the API has accepted it.
     pub fn send(&self, business: &str, conversation: &str, revision: i64, request_id: &str, out: &crate::chat::Outgoing) -> ApiResult<()> {
         let path = format!("{}/requests", agent_base(business));
@@ -672,15 +1046,41 @@ impl Client {
         if let Some(style) = &out.style {
             body["style"] = json!(style);
         }
+        if let Some(h) = &out.helpers {
+            body["helpers"] = h.clone();
+        }
         if !out.viewing.is_empty() {
             body["viewing"] = json!({ "artifacts": out.viewing });
         }
         // This app draws generated views, so the agent may answer with ```ui blocks.
         body["surfaces"] = json!(["ui"]);
         if !out.attachments.is_empty() {
-            body["attachments"] = json!(out.attachments.iter().map(|a| json!({ "name": a.name, "type": a.kind, "text": a.text })).collect::<Vec<_>>());
+            body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": if a.text.trim().is_empty() { a.name.clone() } else { a.text.clone() } });if let Some(image)=&a.image {value["image"]=json!(image);}if let Some(id)=&a.upload {value["upload"]=json!(id);}value}).collect::<Vec<_>>());
         }
         self.post::<Value>(&path, body).map(|_| ())
+    }
+
+    /// Uploads one prepared image or PDF; returns its ID and a line saying what it is.
+    pub fn upload(&self, business: &str, file: &crate::uploads::Prepared) -> ApiResult<(String, String)> {
+        let mut req = self.agent.request("POST", &format!("{}/api/businesses/{}/agent/uploads?name={}", self.base, enc(business), enc(&file.name)))
+            .set("Accept", "application/json").set("X-OpenRecord-Desktop", "1").set("Content-Type", file.mime);
+        if let Some(s) = self.session() {
+            req = req.set("Cookie", &format!("{SESSION_COOKIE}={s}"));
+        }
+        let v: Value = match req.send_bytes(&file.bytes) {
+            Ok(r) => r.into_json().map_err(|e| ApiError::Decode(e.to_string()))?,
+            Err(ureq::Error::Status(401, _)) => { self.forget_session(); return Err(ApiError::Unauthorized); }
+            Err(ureq::Error::Status(code, r)) => return Err(ApiError::Status(code, r.into_string().unwrap_or_default())),
+            Err(ureq::Error::Transport(t)) => return Err(ApiError::Offline(t.to_string())),
+        };
+        let id = v["id"].as_str().ok_or_else(|| ApiError::Decode("upload id".into()))?.to_string();
+        let what = match (v["mimeType"].as_str(), v["pages"].as_i64(), v["readable"].as_bool()) {
+            (Some("application/pdf"), Some(n), Some(false)) => format!("PDF, {n} pages, scanned"),
+            (Some("application/pdf"), Some(n), _) => format!("PDF, {n} pages"),
+            (Some("application/pdf"), _, _) => "PDF".into(),
+            _ => "Image".into(),
+        };
+        Ok((id, what))
     }
 
     pub fn job(&self, request_id: &str) -> ApiResult<AgentJob> {
@@ -729,7 +1129,14 @@ impl Client {
         let complete = facts.is_ok() && actions.is_ok();
         let facts = facts.map(|f| f.facts.into_iter().filter(|f| f.status == "ACTIVE").collect()).unwrap_or_default();
         let actions = actions.map(|a| a.interventions).unwrap_or_default();
-        Ok((AnswerDetail { issue, facts, actions }, complete))
+        #[derive(Deserialize)]
+        struct L {
+            #[serde(rename = "loop")]
+            fix: FixLoop,
+        }
+        // Best effort, as the facts are: the claim shows without it.
+        let fix = self.get::<L>(&format!("/api/businesses/{}/issues/{}/loop", enc(business), enc(claim))).ok().map(|l| l.fix);
+        Ok((AnswerDetail { issue, facts, actions, fix }, complete))
     }
 
     /// The playbooks the "/" menu offers: built-in ones and the account's own.
@@ -808,6 +1215,13 @@ impl Client {
         self.post::<Value>("/api/judgments", json!({ "claimId": claim, "verdict": verdict, "factIds": facts, "notes": notes })).map(|_| ())
     }
 
+    /// Asks the assistants the same question again, tied to the latest recorded fix.
+    pub fn recheck(&self, business: &str, claim: &str, intervention: Option<&str>) -> ApiResult<()> {
+        let path = format!("/api/businesses/{}/issues/{}/reobservations", enc(business), enc(claim));
+        let body = match intervention { Some(id) => json!({ "interventionId": id }), None => json!({}) };
+        self.post::<Value>(&path, body).map(|_| ())
+    }
+
     /// Logs an action taken for an issue.
     pub fn record_action(&self, business: &str, claim: &str, kind: &str, target: &str, notes: Option<&str>) -> ApiResult<()> {
         let path = format!("/api/businesses/{}/issues/{}/interventions", enc(business), enc(claim));
@@ -830,7 +1244,45 @@ impl Client {
         #[derive(Deserialize)]
         struct Response { runs: Vec<CampaignRun> }
         let v: Response = self.get(&format!("/api/businesses/{}/campaigns/{}/runs", enc(business), enc(campaign)))?;
-        Ok(v.runs)
+        #[derive(Deserialize)]
+        struct Progress { revision: i64, deliverables: Vec<PublicationProgress> }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Handoff { status: String }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PublicationProgress { title: String, state: String, stale: bool, next_action: String, artifact_id: String, publication_id: Option<String>, live_url: Option<String>, inquiries: u64,
+            task_id: String, #[serde(default)] channel: Option<String>, #[serde(default)] tracked_link: Option<String>, #[serde(default)] handoff: Option<Handoff> }
+        let mut progress: Progress = self.get(&format!("/api/businesses/{}/campaign-publications/campaigns/{}", enc(business), enc(campaign)))?;
+        let mut runs = v.runs;
+        let bound_social: std::collections::HashSet<String> = runs.iter().filter(|r| !r.stale).flat_map(|r| r.tasks.iter()).filter(|t| t.account_action_id.is_some()).filter_map(|t| t.task_id.clone()).collect();
+        progress.deliverables.retain(|d| !bound_social.contains(&d.task_id));
+        if !progress.deliverables.is_empty() {
+            let stale = progress.deliverables.iter().any(|d| d.stale);
+            let status = if progress.deliverables.iter().all(|d| d.state == "LIVE") { "LIVE" } else { "IN_PROGRESS" };
+            runs.insert(0, CampaignRun { campaign_revision: progress.revision, status: status.into(), stale,
+                tasks: progress.deliverables.into_iter().map(|d| CampaignRunTask { title: d.title, state: d.state, next: d.next_action, artifact_id: Some(d.artifact_id), publication_id: d.publication_id, live_url: d.live_url, inquiries: d.inquiries,
+                    web: d.channel.as_deref().unwrap_or("WEBSITE") == "WEBSITE", task_id: Some(d.task_id), tracked_link: d.tracked_link, handoff: d.handoff.map(|h| h.status), account_action_id: None }).collect() });
+        }
+        Ok(runs)
+    }
+
+    pub fn campaign_results(&self, business: &str, campaign: &str) -> ApiResult<CampaignResults> {
+        self.get(&format!("/api/businesses/{}/campaign-results/{}", enc(business), enc(campaign)))
+    }
+
+    pub fn campaign_timeline(&self, business: &str, campaign: &str) -> ApiResult<CampaignTimeline> {
+        self.get(&format!("/api/businesses/{}/campaigns/{}/timeline", enc(business), enc(campaign)))
+    }
+
+    /// Suggested brief lines from the person's own words; the server saves nothing.
+    pub fn suggest_brief(&self, business: &str, text: &str, today: &str, selection: Option<Value>) -> ApiResult<Value> {
+        let mut body = json!({ "text": text, "today": today });
+        if let Some(sel) = selection {
+            body["selection"] = sel;
+        }
+        let v: Value = self.post(&format!("/api/businesses/{}/campaign-brief/suggest", enc(business)), body)?;
+        v.get("brief").cloned().filter(Value::is_object).ok_or_else(|| ApiError::Decode("missing brief".into()))
     }
 
     pub fn save_campaign(&self, business: &str, id: &str, revision: i64, brief: Value) -> ApiResult<Campaign> {
@@ -846,6 +1298,25 @@ impl Client {
         Ok(list.iter().map(campaign).collect())
     }
 
+    /// The content calendar for the local week starting at `start` (a Monday midnight).
+    pub fn calendar(&self, business: &str, start: i64) -> ApiResult<Calendar> {
+        let end = crate::format::week_start(start + 3 * 86_400, 1);
+        let v: Value = self.get(&format!(
+            "/api/businesses/{}/calendar?from={}&to={}",
+            enc(business),
+            enc(&crate::format::local_iso(start)),
+            enc(&crate::format::local_iso(end))
+        ))?;
+        Ok(read_calendar(&v, start))
+    }
+
+    /// Approves the planned items at once; how many were approved and skipped comes back.
+    pub fn approve_planned(&self, business: &str, ids: &[String]) -> ApiResult<(usize, usize)> {
+        let v: Value = self.post(&format!("/api/businesses/{}/calendar/approve", enc(business)), json!({ "actionIds": ids }))?;
+        let n = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        Ok((n("approved"), n("skipped")))
+    }
+
     pub fn decisions(&self) -> ApiResult<Vec<Decision>> {
         let v: Value = self.get("/api/decisions")?;
         let list = v.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -857,6 +1328,10 @@ impl Client {
     pub fn decide(&self, d: &Decision, approve: bool, model: Option<&str>, reason: Option<&str>) -> ApiResult<()> {
         let (path, body) = if approve { d.approve_call(model) } else { d.decline_call(reason) };
         self.post::<Value>(&path, body)?;
+        // A connection card records its own answer on the server.
+        if matches!(d.act, crate::decisions::Act::Connect { .. }) {
+            return Ok(());
+        }
         let (path, body) = d.feedback(approve, reason);
         let _ = self.post::<Value>(&path, body);
         Ok(())
@@ -1285,17 +1760,52 @@ mod server_tests {
 pub fn turn_failure(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "PAYMENT_REQUIRED" => "The hosted model's provider account has run out of credit or billing. Add billing for it, or pick your own model under the chat box.",
-        "UNCONFIGURED" => "The hosted model isn't set up on this server. Pick your own model under the chat box.",
+        "UNCONFIGURED" => "No agent model was ready for this message. Pick one under the chat box, or connect a provider in Settings → Agent.",
         "UNAVAILABLE" => "The model didn't answer. Try again, or pick another model under the chat box.",
         "RATE_LIMITED" => "The model is limiting requests right now. Try again in a minute.",
         "TIMEOUT" => "The model took too long to answer. Try again, or ask for one part at a time.",
         "CONTEXT_LIMIT" => "This chat has grown too long for the model. Start a new chat, or branch from an earlier reply.",
         "TOOL_LIMIT" => "The agent ran out of steps before it could answer. Ask for one part at a time.",
+        "SPEND_LIMIT" => "This account reached its spending limit on the hosted model. It resets at midnight UTC, or on the 1st for the monthly limit. Until then, pick your own model under the chat box.",
         "MALFORMED" => "The model's answer couldn't be read. Try again, or pick another model.",
         "INTERRUPTED" => "The agent stopped before it finished, because the server restarted. Send it again.",
         "QUEUE_EXPIRED" => "The request waited too long to start. Send it again.",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::read_calendar;
+    use serde_json::json;
+
+    #[test]
+    fn reads_a_week_by_day_campaign_dates_first_and_approves_only_planned_items() {
+        let now = crate::format::now();
+        let day = |t: i64| crate::format::local_day_time(t).0;
+        let iso = |t: i64| format!("{}Z", crate::format::iso_date(t) + "T" + &format!("{:02}:{:02}:00", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60));
+        let soon = now + 3600;
+        let later = now + 7200;
+        let v = json!({
+            "items": [
+                { "id": "b", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(later), "title": "Later", "text": "" },
+                { "id": "a", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(soon), "title": "Soon", "text": "" },
+                { "id": "c", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "SCHEDULED", "at": iso(later), "title": "Already", "text": "" },
+                { "id": "d", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(now - 600), "title": "Past", "text": "" }
+            ],
+            "campaignItems": [{ "campaignId": "k", "campaignTitle": "Spring", "kind": "DELIVERABLE", "title": "Write it", "channel": "SOCIAL", "status": "TODO", "date": day(soon) }],
+            "unscheduled": [{ "id": "u", "kind": "PUBLISH_POST", "channel": "linkedin", "status": "PROPOSED", "at": iso(now), "title": "No time", "text": "" }]
+        });
+        let cal = read_calendar(&v, crate::format::week_start(now, 0));
+        let same_day: Vec<&str> = cal.items.iter().filter(|i| i.day == day(soon) && i.day == day(later)).map(|i| i.title.as_str()).collect();
+        if day(soon) == day(later) {
+            assert_eq!(same_day.first().copied(), Some("Write it"), "a campaign date comes before timed items on its day");
+        }
+        let mut planned = cal.planned(now);
+        planned.sort();
+        assert_eq!(planned, vec!["a", "b"], "only proposed items with a time still ahead");
+        assert_eq!(cal.unscheduled.len(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -1306,10 +1816,49 @@ mod turn_failure_tests {
     fn a_stopped_turn_says_why_and_what_to_do() {
         assert!(ApiError::Status(503, "PAYMENT_REQUIRED".into()).message().contains("billing"));
         assert!(ApiError::Status(503, "CONTEXT_LIMIT".into()).message().contains("new chat"));
-        for r in ["UNCONFIGURED", "UNAVAILABLE", "RATE_LIMITED", "TIMEOUT", "TOOL_LIMIT", "MALFORMED", "INTERRUPTED", "QUEUE_EXPIRED"] {
+        for r in ["UNCONFIGURED", "UNAVAILABLE", "RATE_LIMITED", "TIMEOUT", "TOOL_LIMIT", "SPEND_LIMIT", "MALFORMED", "INTERRUPTED", "QUEUE_EXPIRED"] {
             assert!(turn_failure(r).is_some(), "{r} has no message");
         }
         // Anything else keeps the general message.
         assert_eq!(ApiError::Status(500, "boom".into()).message(), "The server could not complete the request. Try again shortly.");
+        assert!(
+            ApiError::Offline("refused".into())
+                .message_for_server("http://localhost:3001")
+                .contains("localhost:3001")
+        );
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::Rollback;
+
+    #[test]
+    fn an_undo_says_what_changed_and_what_stayed() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Rollback>(v).expect("rollback");
+        assert_eq!(parse(serde_json::json!({ "removedMessages": 2 })).summary(), "Undone.");
+        let r = parse(serde_json::json!({
+            "removedMessages": 4,
+            "withdrawn": [{ "type": "WORDPRESS_CHANGE", "id": "a" }, { "type": "MARKETING_STRATEGY", "id": "b" }],
+            "keptCards": [{ "type": "WORDPRESS_CHANGE", "id": "c", "status": "PUBLISHED" }],
+            "restoredArtifacts": [{ "id": "d", "title": "Pricing page", "version": 4, "restoredFrom": 1 }],
+            "archivedArtifacts": [], "keptArtifacts": [], "stoppedTasks": 1
+        }));
+        assert_eq!(r.removed_messages, 4);
+        assert_eq!(r.summary(), "Undone. OpenRecord withdrew 2 pending items, put 1 piece back as it was and stopped 1 helper. 1 item stayed because it was already decided or edited since.");
+        assert!(!r.summary().contains('·'));
+    }
+}
+
+impl Client {
+    pub(crate) fn browser_recording_bytes(&self,business:&str,recording:&str)->ApiResult<Vec<u8>> {
+        use std::io::Read;
+        let path=format!("/api/businesses/{}/browser/recordings/{}",enc(business),enc(recording));
+        let mut request=self.agent.get(&format!("{}{}",self.base,path));
+        if let Some(session)=self.session(){request=request.set("Cookie",&format!("{SESSION_COOKIE}={session}"));}
+        let response=match request.call(){Ok(value)=>value,Err(ureq::Error::Status(401,_))=>{self.forget_session();return Err(ApiError::Unauthorized)},Err(ureq::Error::Status(code,_))=>return Err(ApiError::Status(code,"Recording unavailable".into())),Err(_)=>return Err(ApiError::Offline("Recording download failed".into()))};
+        if response.content_type()!="video/webm"{return Err(ApiError::Decode("Invalid recording format".into()))}
+        let mut bytes=Vec::new();response.into_reader().take(33_554_433).read_to_end(&mut bytes).map_err(|_|ApiError::Decode("Recording download failed".into()))?;
+        if bytes.len()>33_554_432 || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]){return Err(ApiError::Decode("Invalid or oversized recording".into()))}Ok(bytes)
     }
 }

@@ -4,6 +4,14 @@ import { extractBusinessSignals } from "../src/business-signals.js"
 const page = (body: string, head = "") => `<!doctype html><html><head>${head}</head><body>${body}</body></html>`
 
 describe("extractBusinessSignals", () => {
+  it("keeps the site's own icon: an apple-touch-icon first, then the largest, else /favicon.ico", () => {
+    const icon = (head: string) => extractBusinessSignals(page("", head), "https://ramp.test/home").iconUrl
+    expect(icon(`<link rel="icon" href="/i-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/touch.png"><link rel="icon" href="/i-192.png" sizes="192x192">`)).toBe("https://ramp.test/touch.png")
+    expect(icon(`<link rel="icon" href="/i-32.png" sizes="32x32"><link rel="icon" href="https://cdn.ramp.test/i-192.png" sizes="192x192">`)).toBe("https://cdn.ramp.test/i-192.png")
+    expect(icon(`<link rel="icon" href="/logo.svg" type="image/svg+xml">`)).toBe("https://ramp.test/favicon.ico")
+    expect(icon(`<link rel="icon" href="javascript:alert(1)">`)).toBe("https://ramp.test/favicon.ico")
+  })
+
   it("reads identity, pages, profile links and structured data from a homepage", () => {
     const s = extractBusinessSignals(
       page(

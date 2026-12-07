@@ -24,7 +24,8 @@ export interface DnsRecords { readonly mx: ReadonlyArray<string>; readonly txt: 
 
 export interface ResearchNetService {
   readonly page: (url: string, kind?: "page" | "xml") => Promise<PageResult>
-  readonly api: (url: string, accept: "json" | "xml" | "html") => Promise<ApiResult>
+  /** A documented public endpoint. `timeoutMs` (default 15 seconds) is for the few known to answer slowly. */
+  readonly api: (url: string, accept: "json" | "xml" | "html", options?: { readonly timeoutMs?: number }) => Promise<ApiResult>
   readonly dns: (host: string) => Promise<DnsRecords>
   /** Pages this network read from the public web archive because the site blocked automated reading. */
   readonly archivedReads?: () => ReadonlyArray<{ readonly url: string; readonly capturedAt: string | null }>
@@ -38,6 +39,8 @@ export const PUBLIC_API_HOSTS: ReadonlyArray<string> = [
   "web.archive.org", "archive.org", "data.iana.org", ".rdap.org", "rdap.org", ".nic", ".registry",
   "hn.algolia.com", "public.api.bsky.app", "www.youtube.com", "boards-api.greenhouse.io", "api.lever.co", "api.ashbyhq.com", "apply.workable.com",
   "graph.facebook.com",
+  // OpenStreetMap's public query servers (places.search).
+  "overpass-api.de", "nominatim.openstreetmap.org",
 ]
 /** RDAP servers come from IANA's bootstrap file; any https host it names is a registry and may be asked. */
 const rdapHosts = new Set<string>()
@@ -113,13 +116,13 @@ export const makeResearchNet = (web: WebAccessService, transport?: HttpTransport
       }
       return result
     },
-    api: async (url, accept) => {
+    api: async (url, accept, options) => {
       let host: string
       try { const u = new URL(url); if (u.protocol !== "https:") return { status: null, body: null, failure: "NOT_ALLOWED" }; host = u.hostname } catch { return { status: null, body: null, failure: "INVALID_URL" } }
       if (!isPublicApiHost(host)) return { status: null, body: null, failure: "NOT_ALLOWED" }
       const ev = await safeFetch(url, {
         ...(transport ? { transport } : {}), userAgent: AGENT_USER_AGENT,
-        limits: { timeoutMs: 15_000, maxRedirects: 3, maxBytes: 3_000_000, acceptedContentTypes: ACCEPT[accept], allowMissingContentType: true },
+        limits: { timeoutMs: Math.min(options?.timeoutMs ?? 15_000, 120_000), maxRedirects: 3, maxBytes: 3_000_000, acceptedContentTypes: ACCEPT[accept], allowMissingContentType: true },
         redirectPolicy: { maxRedirects: 3, allowCrossOrigin: true, isAllowedRedirect: (next: string) => { try { const u = new URL(next); return u.protocol === "https:" && isPublicApiHost(u.hostname) } catch { return false } } },
       })
       return { status: ev.status, body: ev.body ? Buffer.from(ev.body).toString("utf8") : null, failure: ev.failure, finalUrl: ev.finalUrl }

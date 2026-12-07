@@ -23,8 +23,14 @@ import type { SqlError } from "@effect/sql/SqlError"
 import {
   GrowthExecutionRepository, GrowthExecutionRefused, type ExecutionJob, type ExecutionWork, type RowDecodeError,
 } from "@openrecord/db"
-import { EXECUTION_MERGE_WINDOW_DAYS, executionEdit, executionPathAllowed, executionRepositoryDenied, type ExecutionOperation, type ExecutionStopCode } from "@openrecord/contracts"
+import { EXECUTION_MERGE_WINDOW_DAYS, executionEdit, executionPathAllowed, newPageMarker, executionRepositoryDenied, type ExecutionOperation, type ExecutionStopCode } from "@openrecord/contracts"
 import { safeFetch, type HttpTransport } from "@openrecord/representation"
+
+/** A page's visible text with tags removed, common entities decoded and whitespace collapsed. */
+export const htmlText = (html: string): string => html
+  .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;/g, " ").replace(/&quot;/g, '"').replace(/&#0?39;|&#x27;|&apos;/gi, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  .replace(/\s+/g, " ")
 import { isInScope } from "@openrecord/discovery"
 import {
   GitHubError, GitHubExecution, resolveGitHubTransport, executionHeadBranch, executionPullRequestText, githubEffect, githubOutcomeUncertain, inspectPage, pageEditLabel, pageEditObserved, sha256Text, type GitHubExecutionConfig, type GitHubPullRequest,
@@ -129,7 +135,9 @@ export const makeExecutionRunnerLive = (opts: ExecutionRunnerOptions = {}) => La
     if (!head.right) { yield* stop(op, "FAILED", "PROVIDER_NOT_FOUND", "The base branch no longer exists"); return DONE }
     const current = yield* gh(() => transport.file(owner, repository, op.filePath, head.right!))
     if (current._tag === "Left") return yield* fail(current.left, "page")
-    if (current.right.kind !== "file" || current.right.blobSha !== op.baseBlobSha) {
+    // A new page needs its path still free; an edit needs the page still to be the reviewed bytes.
+    const creating = op.actionKind === "CREATE_PAGE"
+    if (creating ? current.right.kind !== "missing" : current.right.kind !== "file" || current.right.blobSha !== op.baseBlobSha) {
       // The branch may have already been merged by another route: a missing file or changed blob is the same stop.
       const alreadyBranch = yield* gh(() => transport.branchHead(owner, repository, branch))
       if (alreadyBranch._tag === "Right" && alreadyBranch.right) { /* our own branch exists: continue with it below */ } else { yield* stop(op, "BLOCKED", "SOURCE_CHANGED", "The page changed after it was reviewed"); return DONE }
@@ -146,12 +154,12 @@ export const makeExecutionRunnerLive = (opts: ExecutionRunnerOptions = {}) => La
     // Commit: write only the authorized bytes, only over the reviewed blob.
     const onBranch = yield* gh(() => transport.file(owner, repository, op.filePath, branch))
     if (onBranch._tag === "Left") return yield* fail(onBranch.left, "page")
-    if (onBranch.right.kind !== "file") { yield* stop(op, "BLOCKED", "BRANCH_CONFLICT", "The working branch does not hold the page"); return DONE }
-    if (onBranch.right.blobSha === work.afterBlobSha) { /* the authorized commit is already there */ }
-    else if (onBranch.right.blobSha === op.baseBlobSha) {
+    if (onBranch.right.kind !== "file" && !(creating && onBranch.right.kind === "missing")) { yield* stop(op, "BLOCKED", "BRANCH_CONFLICT", "The working branch does not hold the page"); return DONE }
+    if (onBranch.right.kind === "file" && onBranch.right.blobSha === work.afterBlobSha) { /* the authorized commit is already there */ }
+    else if (creating ? onBranch.right.kind === "missing" : onBranch.right.kind === "file" && onBranch.right.blobSha === op.baseBlobSha) {
       const text = executionPullRequestText({ operationId: op.id, filePath: op.filePath, patchSha256: op.patchSha256, diff: op.diff, rationale: op.rationale, liveUrl: op.liveUrl })
       writeAttempted = true
-      const put = yield* gh(() => transport.putFile(owner, repository, { path: op.filePath, branch, content: work.afterContent, expectedBlobSha: op.baseBlobSha, message: text.commitMessage }))
+      const put = yield* gh(() => transport.putFile(owner, repository, { path: op.filePath, branch, content: work.afterContent, expectedBlobSha: creating ? null : op.baseBlobSha, message: text.commitMessage }))
       if (put._tag === "Left") {
         if (put.left.kind === "CONFLICT") { yield* stop(op, "BLOCKED", "BRANCH_CONFLICT", "The working branch changed while writing"); return DONE }
         return yield* fail(put.left, "commit")
@@ -291,6 +299,12 @@ export const makeExecutionRunnerLive = (opts: ExecutionRunnerOptions = {}) => La
     if (op.state !== "VERIFIED") return DONE
     const record = (result: "CHANGE_OBSERVED" | "CHANGE_NOT_OBSERVED" | "INCONCLUSIVE", detail: string, httpStatus: number | null, bodyDigest: string | null) =>
       repo.recordLiveCheck(op.id, op.businessId, { result, httpStatus, detail, bodyDigest })
+    // A new HTML page carries its own <title>; a Markdown/MDX page is rendered by the site, so look for its title or first heading.
+    const marker = op.actionKind === "CREATE_PAGE" ? newPageMarker(op.filePath, work.afterContent) : null
+    if (op.actionKind === "CREATE_PAGE" && marker === null) {
+      yield* record("INCONCLUSIVE", "The new page merged, but it has no title or heading to look for on the live site. Review the live page separately.", null, null)
+      return DONE
+    }
     if (op.actionKind === "REPLACE_MARKDOWN") {
       yield* record("INCONCLUSIVE", "The approved Markdown source merged, but its rendered deployment is not automatically verified. Review the live page separately; a merge is not evidence of deployment or impact.", null, null)
       return DONE
@@ -315,9 +329,15 @@ export const makeExecutionRunnerLive = (opts: ExecutionRunnerOptions = {}) => La
         blocked ? "The live page still carries a noindex directive" : "The live page no longer carries a noindex directive", ev.status, ev.bodyDigest)
       return DONE
     }
+    if (op.actionKind === "CREATE_PAGE") {
+      const seen = htmlText(html).includes(marker!.replace(/\s+/g, " "))
+      yield* record(seen ? "CHANGE_OBSERVED" : "CHANGE_NOT_OBSERVED",
+        seen ? `The new page is live and shows "${marker}"` : `The address answers, but does not show "${marker}" yet`, ev.status, ev.bodyDigest)
+      return DONE
+    }
     // Page edits: the live page must show exactly what was written.
     const edit = executionEdit(op.actionKind, op.actionValue, op.liveUrl)
-    if (!edit || edit.kind === "REMOVE_NOINDEX_META" || edit.kind === "REPLACE_MARKDOWN") { yield* record("INCONCLUSIVE", "The stored change could not be read back", ev.status, ev.bodyDigest); return DONE }
+    if (!edit || edit.kind === "REMOVE_NOINDEX_META" || edit.kind === "REPLACE_MARKDOWN" || edit.kind === "CREATE_PAGE") { yield* record("INCONCLUSIVE", "The stored change could not be read back", ev.status, ev.bodyDigest); return DONE }
     const seen = pageEditObserved(html, edit)
     yield* record(seen ? "CHANGE_OBSERVED" : "CHANGE_NOT_OBSERVED",
       seen ? `The live page shows ${pageEditLabel(edit)}` : `The live page does not show ${pageEditLabel(edit)} yet`, ev.status, ev.bodyDigest)

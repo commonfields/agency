@@ -4,9 +4,11 @@ import { Cause, Data, Effect, Schema } from "effect"
 import { agentWorkflow, DEFAULT_RUN_BUDGET, handleAgentMessage, type AgentHistory, type RunBudget } from "./agent.js"
 import { finishRun, settleRuns, startRun, type RunJournal, type RunOutcome } from "./agent-run.js"
 import type { HarnessSelection } from "@openrecord/contracts"
-import { HarnessReasoningEffort, type AgentAttachment, type AgentResponseStyle } from "@openrecord/contracts"
+import { HarnessReasoningEffort, AgentImage, type AgentAttachment, type AgentMessageRequest, type AgentResponseStyle } from "@openrecord/contracts"
 import { AgentModelError } from "./agent-model.js"
 import { ArtifactRefSchema } from "./artifacts.js"
+import { markResumed, savePause } from "./agent-pause.js"
+import { resolveUploads } from "./agent-uploads.js"
 
 export class AgentConversationRefused extends Data.TaggedError("AgentConversationRefused")<{
   readonly reason: "NOT_FOUND" | "BUSY" | "STALE"
@@ -16,7 +18,9 @@ const Usage = Schema.Struct({ observedModel: Schema.NullOr(Schema.String), promp
 // The run that produced an agent message: its outcome, or how it stopped.
 const RunRef = Schema.Struct({ id: Schema.UUID, status: Schema.Literal("COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"),
   outcome: Schema.optional(Schema.Literal("ANSWERED", "ANSWERED_WITH_GAPS")), gaps: Schema.optional(Schema.Array(Schema.String)) })
-const DecisionRef = Schema.Struct({ type: Schema.Literal("AGENT_PROPOSAL", "GROWTH_OPPORTUNITY", "WORDPRESS_CHANGE", "WEBFLOW_CHANGE", "ACCOUNT_ACTION"), id: Schema.UUID })
+// Every card type a reply can carry (DecisionRef in agent-registry.ts); a chat
+// holding one this schema did not list could not be opened.
+const DecisionRef = Schema.Struct({ type: Schema.Literal("CAMPAIGN_PUBLICATION", "CAMPAIGN_REVIEW", "MARKETING_STRATEGY", "AGENT_PROPOSAL", "GROWTH_OPPORTUNITY", "WORDPRESS_CHANGE", "WEBFLOW_CHANGE", "GITHUB_CHANGE", "ACCOUNT_ACTION", "CONNECTION_REQUEST"), id: Schema.UUID })
 const TaskStatus = Schema.Literal("RUNNING", "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED")
 const TaskRef = Schema.Struct({ id: Schema.UUID, sessionId: Schema.UUID, title: Schema.String, role: Schema.String, status: TaskStatus, model: Schema.optional(Schema.String) })
 // A message another session sent: a task it asked for, a follow-up,
@@ -28,12 +32,12 @@ export type MessageOrigin = typeof MessageOrigin.Type
 const Activity = Schema.Union(
   Schema.Struct({ kind: Schema.Literal("thought"), text: Schema.String.pipe(Schema.maxLength(2000)), ms: Schema.Number }),
   Schema.Struct({ kind: Schema.Literal("tool"), tool: Schema.String, text: Schema.String.pipe(Schema.maxLength(500)), failed: Schema.optional(Schema.Boolean) }))
-const Attachment = Schema.Struct({ name: Schema.String, type: Schema.String, text: Schema.String })
+const Attachment = Schema.Struct({ image: Schema.optional(AgentImage), name: Schema.String, type: Schema.String, text: Schema.String })
 const ContextUse = Schema.Struct({ historyChars: Schema.Number, budgetChars: Schema.Number, verbatim: Schema.Number, compacted: Schema.Number, omitted: Schema.Number })
 const Message = Schema.Struct({ context: Schema.optional(ContextUse), attachments: Schema.optional(Schema.Array(Attachment).pipe(Schema.maxItems(3))), activity: Schema.optional(Schema.Array(Activity).pipe(Schema.maxItems(24))), durationMs: Schema.optional(Schema.Number), role: Schema.Literal("user", "agent"), text: Schema.String, citations: Schema.optional(Schema.Array(Citation)), toolCalls: Schema.optional(Schema.Array(Schema.Struct({ tool: Schema.String, summary: Schema.String }))), run: Schema.optional(RunRef),
-  decisions: Schema.optional(Schema.Array(DecisionRef).pipe(Schema.maxItems(10))), tasks: Schema.optional(Schema.Array(TaskRef).pipe(Schema.maxItems(10))), artifacts: Schema.optional(Schema.Array(ArtifactRefSchema).pipe(Schema.maxItems(10))), origin: Schema.optional(MessageOrigin), notes: Schema.optional(Schema.Array(Schema.String).pipe(Schema.maxItems(10))), blanks: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, question: Schema.String, options: Schema.Array(Schema.String), assumed: Schema.String })).pipe(Schema.maxItems(3))), inference: Schema.optional(Schema.Struct({ provider: Schema.String, requestedModel: Schema.String, instanceId: Schema.optional(Schema.UUID), reasoningEffort: Schema.optional(HarnessReasoningEffort), usage: Schema.Array(Usage) })) })
+  decisions: Schema.optional(Schema.Array(DecisionRef).pipe(Schema.maxItems(10))), tasks: Schema.optional(Schema.Array(TaskRef).pipe(Schema.maxItems(10))), artifacts: Schema.optional(Schema.Array(ArtifactRefSchema).pipe(Schema.maxItems(10))), origin: Schema.optional(MessageOrigin), notes: Schema.optional(Schema.Array(Schema.String).pipe(Schema.maxItems(10))), blanks: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, question: Schema.String, options: Schema.Array(Schema.String), assumed: Schema.String })).pipe(Schema.maxItems(3))), waiting: Schema.optional(Schema.Struct({ itemIds: Schema.Array(Schema.UUID) })), plan: Schema.optional(Schema.Struct({ steps: Schema.Array(Schema.Struct({ step: Schema.String, status: Schema.Literal("pending", "in_progress", "completed") })).pipe(Schema.maxItems(8)), note: Schema.optional(Schema.String) })), inference: Schema.optional(Schema.Struct({ provider: Schema.String, requestedModel: Schema.String, instanceId: Schema.optional(Schema.UUID), reasoningEffort: Schema.optional(HarnessReasoningEffort), usage: Schema.Array(Usage) })) })
 const Session = Schema.Struct({ parentSessionId: Schema.NullOr(Schema.UUID), title: Schema.NullOr(Schema.String), role: Schema.NullOr(Schema.String), depth: Schema.Number })
-const Conversation = Schema.Struct({ id: Schema.UUID, messages: Schema.Array(Message), revision: Schema.Number, session: Schema.optional(Session),
+const Conversation = Schema.Struct({ initialRequest: Schema.optional(Schema.NullOr(Schema.String)), id: Schema.UUID, messages: Schema.Array(Message), revision: Schema.Number, session: Schema.optional(Session),
   title: Schema.optional(Schema.NullOr(Schema.String.pipe(Schema.maxLength(80)))) })
 const parse = Schema.decodeUnknown(Conversation)
 /** Sums a turn's per-step token counts; null when no step reported that count. */
@@ -47,16 +51,16 @@ const recordUsage = (scope: ConversationScope, runId: string, reply: { readonly 
   const usage = reply.usage.filter((u): u is Record<string, unknown> => typeof u === "object" && u !== null)
   const observed = usage.map(u => u["observedModel"]).find((m): m is string => typeof m === "string" && m.length > 0)
   const model = (observed ?? reply.requestedModel ?? "unknown").slice(0, 200)
-  yield* sql`INSERT INTO agent_usage(account_id, business_id, user_id, run_id, provider, model, model_steps, tool_calls, prompt_tokens, output_tokens, thought_tokens, total_tokens, duration_ms)
+  yield* sql`INSERT INTO agent_usage(account_id, business_id, user_id, run_id, provider, model, model_steps, tool_calls, prompt_tokens, output_tokens, thought_tokens, total_tokens, cached_tokens, duration_ms)
     VALUES (${scope.accountId}, ${scope.businessId}, ${scope.userId}, ${runId}, ${(reply.provider || "unknown").slice(0, 60)}, ${model}, ${usage.length}, ${reply.toolCalls?.length ?? 0},
-      ${sumOf(usage, "promptTokens")}, ${sumOf(usage, "outputTokens")}, ${sumOf(usage, "thoughtTokens")}, ${sumOf(usage, "totalTokens")}, ${reply.durationMs === undefined ? null : Math.max(0, Math.round(reply.durationMs))})
+      ${sumOf(usage, "promptTokens")}, ${sumOf(usage, "outputTokens")}, ${sumOf(usage, "thoughtTokens")}, ${sumOf(usage, "totalTokens")}, ${sumOf(usage, "cachedTokens")}, ${reply.durationMs === undefined ? null : Math.max(0, Math.round(reply.durationMs))})
     ON CONFLICT (run_id) DO NOTHING`
 })
 export type ConversationScope = { readonly accountId: string; readonly userId: string; readonly businessId: string | null }
 export const loadConversation = (scope: ConversationScope, conversationId?: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   yield* settleConversation(scope, conversationId)
-  const rows = yield* sql`SELECT id, messages, revision, last_reply->>'title' AS title, json_build_object('parentSessionId', parent_conversation_id, 'title', task_title, 'role', task_role, 'depth', depth) AS session
+  const rows = yield* sql`SELECT id, messages, revision, initial_request AS "initialRequest", last_reply->>'title' AS title, json_build_object('parentSessionId', parent_conversation_id, 'title', task_title, 'role', task_role, 'depth', depth) AS session
     FROM agent_conversations WHERE account_id = ${scope.accountId}
     AND business_id IS NOT DISTINCT FROM ${scope.businessId}::uuid AND user_id = ${scope.userId} AND expires_at > now()
     AND (${conversationId ?? null}::uuid IS NOT NULL AND id=${conversationId ?? null}::uuid
@@ -133,9 +137,12 @@ export type ConversationSummary = {
 export const listConversations = (scope: { readonly accountId: string; readonly userId: string }, archived = false) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const rows = yield* sql`SELECT c.id, c.business_id, b.name, (rp.business_id IS NOT NULL) AS is_client, c.updated_at, c.last_reply->>'title' AS generated_title, c.last_reply ? 'title' AS has_title_metadata,
-      c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now()) AS working, c.user_archived_at,
+      c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now() OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
+        AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now()))) AS working, c.user_archived_at,
       jsonb_array_length(c.messages) AS message_count,
-      (SELECT m->>'text' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i) WHERE m->>'role' = 'user' ORDER BY i LIMIT 1) AS first_message,
+      -- The first question asked, or while the first turn still runs (its message is stored when it ends), what was sent.
+      coalesce((SELECT m->>'text' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i) WHERE m->>'role' = 'user' ORDER BY i LIMIT 1),
+        (SELECT j.payload->>'message' FROM agent_request_jobs j WHERE j.conversation_id = c.id ORDER BY j.created_at LIMIT 1)) AS first_message,
       (SELECT m->'inference'->>'provider' FROM jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i)
         WHERE m->>'role' = 'agent' ORDER BY i DESC LIMIT 1) AS last_provider,
       (SELECT coalesce(jsonb_agg(p ORDER BY first), '[]'::jsonb) FROM (SELECT m->'inference'->>'provider' AS p, min(i) AS first
@@ -145,7 +152,12 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
     JOIN account_users au ON au.account_id = c.account_id AND au.user_id = c.user_id
     LEFT JOIN record_profiles rp ON rp.business_id = c.business_id
     WHERE c.account_id = ${scope.accountId} AND c.user_id = ${scope.userId}
-      AND c.expires_at > now() AND jsonb_array_length(c.messages) > 0
+      AND c.expires_at > now()
+      -- A chat shows from its first message: stored, or still being answered.
+      AND (jsonb_array_length(c.messages) > 0 OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
+        AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now())))
+      -- Setup's own drafting run (its instructions and a JSON brief) is not a chat the person had.
+      AND NOT EXISTS (SELECT 1 FROM business_setups s WHERE s.draft_conversation_id = c.id)
       AND (c.user_archived_at IS NOT NULL) = ${archived}
     ORDER BY c.updated_at DESC LIMIT ${archived ? 100 : 30}`
   return rows.map((r): ConversationSummary => ({
@@ -197,7 +209,7 @@ export const createConversation = (scope: ConversationScope, id: string, from?: 
     // keeps its lease and can safely save its reply to the original ID.
     yield* sql`UPDATE agent_conversations SET archived_at=now() WHERE account_id=${scope.accountId}
       AND business_id IS NOT DISTINCT FROM ${scope.businessId}::uuid AND user_id=${scope.userId} AND archived_at IS NULL`
-    yield* sql`INSERT INTO agent_conversations(id,account_id,business_id,user_id,messages,last_reply) VALUES(${id},${scope.accountId},${scope.businessId},${scope.userId},${JSON.stringify(copied)}::jsonb,
+    yield* sql`INSERT INTO agent_conversations(id,account_id,business_id,user_id,messages,initial_request,last_reply) VALUES(${id},${scope.accountId},${scope.businessId},${scope.userId},${JSON.stringify(copied)}::jsonb,${from ? sql`(SELECT initial_request FROM agent_conversations WHERE id=${from.conversationId})` : null},
       ${from ? sql`(SELECT jsonb_build_object('title', last_reply->'title') FROM agent_conversations WHERE id=${from.conversationId})` : null})`
     return copied.length ? (yield* loadConversation(scope, id))! : { id, messages: [], revision: 0 }
   }))
@@ -213,6 +225,8 @@ export const deleteConversation = (scope: ConversationScope, conversationId?: st
  * gaps come from the run loop; the journal records the run as it happens. */
 /** Where a turn runs: its session, its run and which session started it. Session tools use it. */
 export interface TurnContext {
+  readonly images?: ReadonlyArray<typeof AgentImage.Type> | undefined;
+  readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined;
   readonly conversationId: string; readonly runId: string; readonly depth: number
   readonly origin: MessageOrigin | undefined; readonly selection: HarnessSelection | undefined
   /** When the turn's own time limit runs out (epoch ms). */
@@ -223,12 +237,18 @@ export interface TurnContext {
   readonly style?: AgentResponseStyle | undefined
   /** What the client draws beyond Markdown (`AgentMessageRequest.surfaces`). */
   readonly surfaces?: ReadonlyArray<"ui"> | undefined
+  /** The model helpers run on, from the person's settings (`AgentMessageRequest.helpers`). */
+  readonly helpers?: AgentMessageRequest["helpers"]
+  /** The turn may pause for the owner's decision on cards it saves (top-level chats only). */
+  readonly pausable?: boolean
+  /** A paused turn's own model conversation, ending with the decisions, to continue from. */
+  readonly resume?: ReadonlyArray<import("./agent-model.js").ModelContent> | undefined
 }
 export type Responder<R = Effect.Effect.Context<ReturnType<typeof handleAgentMessage>>> = (accountId: string, userId: string, businessId: string | null, message: string, history: AgentHistory, selection: HarnessSelection | undefined,
   assertActive: Effect.Effect<void, AgentModelError, SqlClient.SqlClient>, journal: RunJournal, turn: TurnContext) => Effect.Effect<{
     readonly reply: string; readonly citations: ReadonlyArray<unknown>; readonly toolCalls: ReadonlyArray<unknown>; readonly usage: ReadonlyArray<unknown>
     readonly provider: string; readonly requestedModel: string; readonly outcome?: RunOutcome | undefined; readonly gaps?: ReadonlyArray<string> | undefined
-    readonly decisions?: ReadonlyArray<{ readonly type: "AGENT_PROPOSAL" | "GROWTH_OPPORTUNITY" | "WORDPRESS_CHANGE" | "WEBFLOW_CHANGE" | "ACCOUNT_ACTION"; readonly id: string }> | undefined
+    readonly decisions?: ReadonlyArray<{ readonly type: "CAMPAIGN_PUBLICATION" | "CAMPAIGN_REVIEW" | "MARKETING_STRATEGY" | "AGENT_PROPOSAL" | "GROWTH_OPPORTUNITY" | "WORDPRESS_CHANGE" | "WEBFLOW_CHANGE" | "GITHUB_CHANGE" | "CONNECTION_REQUEST" | "ACCOUNT_ACTION"; readonly id: string }> | undefined
     readonly tasks?: ReadonlyArray<{ readonly id: string; readonly sessionId: string; readonly title: string; readonly role: string; readonly status: string }> | undefined
     readonly artifacts?: ReadonlyArray<import("./artifacts.js").ArtifactRef> | undefined
     readonly activity?: ReadonlyArray<unknown> | undefined; readonly durationMs?: number | undefined; readonly title?: string | undefined
@@ -237,10 +257,15 @@ export type Responder<R = Effect.Effect.Context<ReturnType<typeof handleAgentMes
     readonly notes?: ReadonlyArray<string> | undefined
     /** Questions the run left for the person, with what it assumed. */
     readonly blanks?: ReadonlyArray<{ readonly id: string; readonly question: string; readonly options: ReadonlyArray<string>; readonly assumed: string }> | undefined
+    /** The plan the run showed, as it stood at the end. */
+    readonly plan?: import("./agent-plan.js").PlanRef | undefined
+    /** Set when the turn paused for decisions; kept beside the reply, never sent to the client. */
+    readonly pause?: import("./agent-pause.js").Pause | undefined
   }, unknown, R>
 /** The agent without session tools; the turn context is not passed on. */
 const plainResponder: Responder = (accountId, userId, businessId, message, history, selection, assertActive, journal, turn) =>
-  handleAgentMessage(accountId, userId, businessId, message, history, selection, assertActive, journal, undefined, turn.generateTitle === true, turn.style, turn.surfaces)
+  handleAgentMessage(accountId, userId, businessId, message, history, selection, assertActive, journal, undefined, turn.generateTitle === true, turn.style, turn.surfaces,
+    { images: turn.images, media: turn.media, conversationId: turn.conversationId, pausable: turn.pausable === true, resume: turn.resume })
 const HISTORY_FILE_CHARS = 4000
 /** A message with its attached files, each marked as the person's data rather than instructions. */
 export const withAttachments = (message: string, files: ReadonlyArray<{ readonly name: string; readonly type: string; readonly text: string }> | undefined) =>
@@ -256,11 +281,14 @@ export const TURN_LIMIT_MS = 540000
 export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof handleAgentMessage>>>(scope: ConversationScope, body: {
   readonly message: string; readonly requestId: string; readonly conversationId?: string | undefined; readonly revision: number; readonly selection?: HarnessSelection | undefined
   readonly style?: AgentResponseStyle | undefined
+  readonly helpers?: AgentMessageRequest["helpers"]
   readonly surfaces?: ReadonlyArray<"ui"> | undefined
   readonly attachments?: ReadonlyArray<AgentAttachment> | undefined
   readonly viewing?: { readonly artifacts: ReadonlyArray<string> } | undefined
   /** Set when another session, not the operator, started this turn. */
   readonly origin?: MessageOrigin | undefined
+  /** Continue a paused turn (agent-pause.ts): its run and its conversation ending with the decisions. */
+  readonly resume?: { readonly runId: string; readonly contents: ReadonlyArray<import("./agent-model.js").ModelContent> } | undefined
 }, respond: Responder<R> = plainResponder as unknown as Responder<R>, commitGuard: Effect.Effect<void, AgentModelError, SqlClient.SqlClient> = Effect.void, runBudget: RunBudget = DEFAULT_RUN_BUDGET) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const lease = randomUUID()
@@ -303,10 +331,11 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
   const { current } = conversation
   // Attached files reach the model in full on the turn they came with; later
   // turns see the start of each, so one large file never crowds out the chat.
-  const history: AgentHistory = current.messages.map(m => m.attachments?.length
-    ? { ...m, text: withAttachments(m.text, m.attachments.map(f => f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f)) } : m)
+  const history = current.messages.map(m => m.attachments?.length
+    ? { ...m, text: withAttachments(m.text, m.attachments.map(f => f.image ? { ...f,text: "An image was attached on this earlier turn. Its bytes are not included in this history. Ask the user to attach it again if visual confirmation is needed." } : f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f)) } : m)
     // What the person added while a turn worked belongs to that turn's request.
     .map(m => m.notes?.length ? { ...m, text: `${m.text}\n\nAdded while you were working:\n${m.notes.map(n => `«${n}»`).join("\n")}` } : m)
+  if (current.initialRequest && history[0]?.text !== current.initialRequest) history.unshift({ role: "user",text: current.initialRequest })
   const workflow = agentWorkflow(scope.businessId, body.message)
   const { runId, journal } = yield* startRun(scope, { conversationId: current.id, leaseId: lease, requestId: body.requestId, objective: body.message,
     workflow: workflow ? { id: workflow.id, version: workflow.version } : null, budget: workflow?.budget ?? runBudget })
@@ -318,22 +347,32 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
     yield* settleRuns(current.id)
   })).pipe(Effect.orDie)
   return yield* Effect.gen(function*() {
+    // Uploaded images and PDFs: what they hold is read now; the originals go to the model by reference.
+    const files = scope.businessId === null ? (body.attachments?.some(a => a.upload) ? null : { attachments: body.attachments ?? [], media: [] })
+      : yield* resolveUploads({ accountId: scope.accountId, userId: scope.userId, businessId: scope.businessId }, body.attachments ?? [])
+    // A file that is missing, expired or someone else's refuses the turn rather than being skipped.
+    if (!files) return yield* Effect.fail(new AgentModelError({ reason: "UNAVAILABLE" }))
+    const attachments = body.attachments?.length ? files.attachments : body.attachments
     const assertActive = Effect.gen(function*() {
       const active = yield* sql`SELECT id FROM agent_conversations WHERE id=${current.id} AND lease_id=${lease} AND lease_until>now()`
       if (!active.length) return yield* Effect.fail(new AgentModelError({ reason:"CANCELLED" }))
     }).pipe(Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason:"UNAVAILABLE" })))
-    const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withViewing(withAttachments(body.message, body.attachments), body.viewing), history, body.selection, assertActive, journal,
-      { conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
+    const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withViewing(withAttachments(body.message, attachments), body.viewing), history, body.selection, assertActive, journal,
+      { images: attachments?.flatMap(f=>f.image ? [f.image] : []), media: files.media, conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
         // The operator's first turn in a top-level chat also asks for a topic title.
-        generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces })
+        generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces, helpers: body.helpers,
+        // Only a top-level chat pauses: a helper's turn answers the session that started it.
+        pausable: conversation.depth === 0, resume: body.resume?.contents })
     const run = { id: runId, status: "COMPLETED" as const, outcome: reply.outcome ?? "ANSWERED", gaps: reply.gaps ?? [] }
-    const messages = [...current.messages, { role: "user", text: body.message, ...(body.attachments?.length ? { attachments: body.attachments } : {}), ...(body.origin ? { origin: body.origin } : {}), ...(reply.notes?.length ? { notes: reply.notes.slice(0, 10) } : {}) }, { role: "agent", text: reply.reply, citations: reply.citations, toolCalls: reply.toolCalls, ...(reply.decisions?.length ? { decisions: reply.decisions } : {}), ...(reply.tasks?.length ? { tasks: reply.tasks } : {}), ...(reply.artifacts?.length ? { artifacts: reply.artifacts } : {}), ...(reply.blanks?.length ? { blanks: reply.blanks } : {}), ...(reply.activity?.length ? { activity: reply.activity } : {}), ...(reply.durationMs !== undefined ? { durationMs: reply.durationMs } : {}), ...(reply.context ? { context: reply.context } : {}), run, inference: { provider: reply.provider, requestedModel: reply.requestedModel, usage: reply.usage, ...(body.selection ? { instanceId:body.selection.instanceId, ...(body.selection.reasoningEffort ? { reasoningEffort:body.selection.reasoningEffort } : {}) } : {}) } }].slice(-200)
-    const response = { ...reply, title: current.title ?? reply.title ?? null, outcome: run.outcome, gaps: run.gaps, runId, conversationId: current.id, revision: current.revision + 1 }
+    // A paused turn's conversation is kept beside the reply, never in it.
+    const { pause, ...shown } = reply
+    const messages = [...current.messages, { role: "user", text: body.message, ...(attachments?.length ? { attachments } : {}), ...(body.origin ? { origin: body.origin } : {}), ...(reply.notes?.length ? { notes: reply.notes.slice(0, 10) } : {}) }, { role: "agent", text: reply.reply, ...(pause ? { waiting: { itemIds: pause.itemIds } } : {}), citations: reply.citations, toolCalls: reply.toolCalls, ...(reply.decisions?.length ? { decisions: reply.decisions } : {}), ...(reply.tasks?.length ? { tasks: reply.tasks } : {}), ...(reply.artifacts?.length ? { artifacts: reply.artifacts } : {}), ...(reply.blanks?.length ? { blanks: reply.blanks } : {}), ...(reply.plan?.steps.length ? { plan: reply.plan } : {}), ...(reply.activity?.length ? { activity: reply.activity } : {}), ...(reply.durationMs !== undefined ? { durationMs: reply.durationMs } : {}), ...(reply.context ? { context: reply.context } : {}), run, inference: { provider: reply.provider, requestedModel: reply.requestedModel, usage: reply.usage, ...(body.selection ? { instanceId:body.selection.instanceId, ...(body.selection.reasoningEffort ? { reasoningEffort:body.selection.reasoningEffort } : {}) } : {}) } }].slice(-200)
+    const response = { ...shown, ...(pause ? { waiting: { itemIds: pause.itemIds } } : {}), title: current.title ?? reply.title ?? null, outcome: run.outcome, gaps: run.gaps, runId, conversationId: current.id, revision: current.revision + 1 }
     const updated = yield* sql.withTransaction(Effect.gen(function*() {
       // Background grants may be revoked while the model is answering. The
       // caller can lock and recheck its authority in the same commit transaction.
       yield* commitGuard
-      const rows = yield* sql`UPDATE agent_conversations SET messages = ${JSON.stringify(messages)}::jsonb, revision = revision + 1,
+      const rows = yield* sql`UPDATE agent_conversations SET messages = ${JSON.stringify(messages)}::jsonb, initial_request=coalesce(initial_request,${current.messages.find(m => m.role === "user" && !m.origin)?.text.slice(0,4000) ?? body.message.slice(0,4000)}), revision = revision + 1,
       user_revision = CASE WHEN ${body.origin === undefined} THEN revision + 1 ELSE user_revision END,
       -- Writing in an archived chat brings it back to the history; background turns don't.
       user_archived_at = CASE WHEN ${body.origin === undefined} THEN NULL ELSE user_archived_at END,
@@ -343,7 +382,10 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
         AND (${body.selection === undefined} OR EXISTS(SELECT 1 FROM agent_harness_instances i JOIN agent_bridges b ON b.id=i.bridge_id
           WHERE i.id=${body.selection?.instanceId ?? null} AND i.account_id=${scope.accountId} AND i.user_id=${scope.userId} AND i.enabled AND b.revoked_at IS NULL))
       RETURNING id`
-      // The reply, the run's completion and its usage commit together.
+      // A resumed pause is used once: a second turn resuming the same pause does not commit.
+      if (rows.length && body.resume && !(yield* markResumed(body.resume.runId, runId))) return false
+      // The reply, the run's completion and its usage commit together, and a pause with them.
+      if (rows.length && pause && scope.businessId !== null) yield* savePause({ ...scope, businessId: scope.businessId }, current.id, runId, pause)
       if (rows.length) {
         yield* finishRun(runId, "COMPLETED", { outcome: run.outcome, gaps: run.gaps })
         yield* recordUsage(scope, runId, reply)

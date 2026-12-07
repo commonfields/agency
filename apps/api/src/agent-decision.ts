@@ -15,8 +15,8 @@
 //                that step is spent on the work itself.
 //   3. tools     the turn declares the core tools, every read that takes no
 //                inputs (a line each), the intents' tools and the router's
-//                best matches. Every other registered tool stays
-//                reachable: its name is listed, and tool_details declares it.
+//                best matches. The model can search the remaining eligible
+//                capabilities and load their schemas on demand.
 //
 // Nothing here grants anything: dispatch checks every call as before, and a
 // request no rule recognises keeps every tool, as a turn did before.
@@ -28,7 +28,7 @@ import { connectorStatuses, gapsOf } from "./connections.js"
 
 export const DECISION_VERSION = "rules-v1"
 
-export type Intent = "report" | "visibility" | "write" | "site" | "campaign" | "media" | "review"
+export type Intent = "report" | "visibility" | "write" | "site" | "campaign" | "media" | "social" | "review"
 
 interface IntentRule {
   readonly match: RegExp
@@ -47,7 +47,13 @@ export const CORE_TOOLS = [
   "read_business_truth", "read_growth_goal", "read_proposals", "read_decision_feedback", "read_objective_investigations",
   "read_competitors", "read_search_performance", "read_results", "read_acquisition_overview", "read_marketing_work", "read_marketing_campaigns",
   "find_research_capabilities", "run_research", "read_research_evidence", "read_web_page", "read_web_pages", "search_web",
-  "remember", "leave_blank",
+  "remember", "leave_blank", "update_plan",
+  // What the team shared about how the business really works, searched before the public web.
+  "search_insider_knowledge", "save_insider_source",
+  // Notes about OpenRecord's own tools: a capability it lacks, a result that was wrong.
+  "tool_feedback",
+  // Where each setting lives, so a "turn it off" request is answered with the real place.
+  "read_app_settings",
 ] as const
 
 const RULES: Readonly<Record<Intent, IntentRule>> = {
@@ -62,28 +68,31 @@ const RULES: Readonly<Record<Intent, IntentRule>> = {
     match: /\b(ai (answers?|assistants?|search|visibility|overviews?)|chatgpt|claude|gemini|perplexity|copilot|llms?|aeo|geo|cit(e|es|ed|ing|ations?)|sources?|mentions?|competitors?|compar\w+|alternatives?|buyer questions?|prompts?|visibility|research|reddit|youtube|forums?|review sites?|outreach)\b/,
     tools: ["read_competitors", "read_acquisition_overview", "analyse_prompts", "read_acquisition_citations", "read_buyer_question_results", "read_competitor_appearances",
       "read_ai_referral_evidence", "discover_buyer_questions", "ask_ai_assistants", "propose_question_set", "propose_acquisition_measurement",
-      "compare_acquisition_batches", "propose_check_run", "research_company", "web_research", "cross_source_marketing_investigation",
+      "compare_acquisition_batches", "propose_check_run", "research_company", "crawl_website", "web_research", "cross_source_marketing_investigation",
       "read_representations", "read_open_issues", "read_issue", "read_observation", "draft_source_action", "read_discovery_scopes",
-      "research_timeline", "read_research_credit", "list_connected_tools", "call_connected_tool"],
+      "research_timeline", "read_research_credit", "list_connected_tools", "call_connected_tool",
+      // Fixing a wrong answer on the business's own site, whichever kind it is.
+      "read_wordpress_content", "prepare_wordpress_change", "read_webflow_content", "prepare_webflow_change", "read_connected_execution_targets", "prepare_page_change",
+      "read_growth_goal", "propose_growth_opportunity", "read_growth_opportunities"],
     prefetch: ["read_competitors", "read_business_truth", "read_research_evidence", "read_growth_goal", "read_acquisition_citations"],
   },
   write: {
     match: /\b(write|draft|create|build|design|make|landing page|page copy|article|blog|post|email|newsletter|ad copy|headline|tagline|brief|one-pager|faq|copy)\b/,
-    tools: ["create_artifact", "edit_artifact", "read_artifact", "list_artifacts", "record_campaign_draft", "record_campaign_revision",
+    tools: ["bind_campaign_artifact", "prepare_campaign_publication", "read_campaign_delivery", "open_campaign_prelaunch_test", "create_artifact", "edit_artifact", "read_artifact", "list_artifacts", "record_campaign_draft", "record_campaign_revision",
       "read_marketing_campaigns", "read_competitors", "read_wordpress_content"],
     expand: ["create_artifact", "edit_artifact"],
     prefetch: ["read_business_truth", "read_growth_goal", "read_competitors"],
   },
   site: {
     match: /\b(website|site|seo|audit|homepage|web pages?|pricing page|index\w*|crawl\w*|robots|sitemap|schema|structured data|meta|titles?|canonicals?|speed|core web vitals|wordpress|webflow|publish|deploy|repository|repo)\b/,
-    tools: ["audit_website", "map_website", "assess_web_page", "measure_web_performance", "read_search_performance", "read_wordpress_content",
+    tools: ["audit_website", "map_website", "crawl_website", "assess_web_page", "measure_web_performance", "read_search_performance", "read_wordpress_content",
       "prepare_wordpress_change", "read_webflow_content", "prepare_webflow_change", "read_connected_execution_targets", "prepare_page_change", "read_connected_executions", "read_open_issues",
       "read_issue", "propose_growth_opportunity", "read_growth_opportunities"],
     prefetch: ["read_business_truth", "read_search_performance", "read_connected_execution_targets", "read_growth_goal", "read_growth_opportunities"],
   },
   campaign: {
     match: /\b(campaigns?|launch|run|deliverables?|plan|initiative|opportunit\w+|investigat\w+|next (step|move)s?|what should we|priorit\w+|focus|backlog|blocked|work)\b/,
-    tools: ["record_campaign_draft", "record_campaign_revision", "record_campaign_run", "read_campaign_runs", "record_campaign_delivery",
+    tools: ["bind_campaign_artifact", "prepare_campaign_publication", "read_campaign_delivery", "open_campaign_prelaunch_test", "read_campaign_results", "propose_campaign_review", "read_marketing_strategy", "propose_marketing_strategy", "create_campaign_link", "create_artifact", "read_artifact", "record_campaign_draft", "record_campaign_revision", "record_campaign_run", "read_campaign_runs", "record_campaign_delivery",
       "record_campaign_measurement", "read_campaign_outcome", "read_marketing_campaigns", "read_marketing_work", "propose_growth_opportunity",
       "read_growth_opportunities", "open_investigation", "record_investigation_note", "read_investigation", "wait_for_investigation"],
     prefetch: ["read_results", "read_search_performance", "read_objective_investigations", "read_business_truth", "read_revenue", "read_marketing_work"],
@@ -92,6 +101,11 @@ const RULES: Readonly<Record<Intent, IntentRule>> = {
     match: /\b(ads?|adwords|google ads|meta ads|facebook ads|spend|budget|cpc|cpa|roas|bids?|reviews?|stars?|google business|local|maps|listing)\b/,
     tools: ["read_ad_campaigns", "read_ad_performance", "prepare_account_action", "read_reviews", "read_local_profile"],
     prefetch: ["read_ad_performance", "read_search_performance", "read_results", "read_local_profile", "read_business_truth"],
+  },
+  social: {
+    match: /\b(linkedin|social|posts?|posting|followers?|company page|thought leadership|announce\w*|calendar|schedul\w*|this week|next week|cadence)\b/,
+    tools: ["read_linkedin_posts", "read_content_calendar", "prepare_account_action", "read_marketing_strategy", "read_marketing_campaigns"],
+    prefetch: ["read_content_calendar", "read_linkedin_posts", "read_business_truth", "read_marketing_strategy"],
   },
   review: {
     match: /\b(review(er)?|second opinion|check (this|the|my)|approve|approval|proposals?|decisions?|inbox|pending|rejected|outcomes?)\b/,
@@ -117,6 +131,8 @@ export interface TurnDecision {
   readonly prefetch: ReadonlyArray<Prefetch>
   /** Declared whole from the first step, so using them never costs a tool_details step. */
   readonly expand: ReadonlyArray<string>
+  /** The matched intents' own tools and the router's matches, without the core and light reads. */
+  readonly intentTools?: ReadonlyArray<string>
 }
 
 const route = makeRouter(CAPABILITY_MANIFESTS)
@@ -132,6 +148,13 @@ const ownWords = (message: string) => message.split("\n\n[App context, not writt
 
 /** A read with no inputs: its card is a line, so it is always declared. */
 const lightRead = (t: ToolDeclaration) => toolEffect(t.name) === "read" && !((t.parametersJsonSchema as { required?: ReadonlyArray<string> } | null)?.required?.length)
+export const lightReadNames = (declarations: ReadonlyArray<ToolDeclaration>) => declarations.filter(lightRead).map(d => d.name)
+
+/** Declared on every turn the learned decision makes: orientation, research, memory and asking the person. Everything else comes from what similar turns used. */
+export const LEARNED_CORE = [
+  "read_business_truth", "read_growth_goal", "find_research_capabilities", "run_research", "read_research_evidence",
+  "search_web", "read_web_page", "remember", "recall_memory", "leave_blank", "update_plan", "search_insider_knowledge",
+] as const
 
 /**
  * Decides a business turn. `declarations` is every tool the turn may use; the
@@ -167,15 +190,7 @@ export const decideTurn = (message: string, declarations: ReadonlyArray<ToolDecl
   const wanted = new Set<string>([...CORE_TOOLS, ...declarations.filter(lightRead).map(d => d.name), ...intents.flatMap(i => RULES[i].tools), ...routed, ...prefetch.map(p => p.name)])
   // Registry order, so a routed turn reads like a full one.
   const expand = intents.flatMap(i => RULES[i].expand ?? []).filter(n => has.has(n))
-  return { version: DECISION_VERSION, intents, tools: available.filter(n => wanted.has(n)), prefetch, expand }
-}
-
-/** Names the turn does not declare, for the instructions: any of them can still be used. */
-export const otherToolsNote = (declared: ReadonlyArray<string>, available: ReadonlyArray<string>) => {
-  const rest = available.filter(n => !declared.includes(n))
-  return rest.length
-    ? `\n\nThis turn declares the tools its request needs. These are also available; to use one, call tool_details with its name first: ${rest.join(", ")}.`
-    : ""
+  return { version: DECISION_VERSION, intents, tools: available.filter(n => wanted.has(n)), prefetch, expand, intentTools: [...new Set([...intents.flatMap(i => RULES[i].tools), ...routed])].filter(n => has.has(n)) }
 }
 
 /**

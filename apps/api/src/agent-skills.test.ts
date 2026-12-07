@@ -55,7 +55,13 @@ describe("OpenRecord marketing skill registry (provider-independent contract)", 
     // Keep this narrow workflow under its own conservative prompt budget;
     // the transport ceiling is not a reason to inject unrelated guidance.
     expect(plan.system.length).toBeLessThanOrEqual(16000)
-    expect(turnPlan(null)).toEqual({ tools: agentDeclarations, system: AGENT_SYSTEM })
+    // An ordinary turn carries every tool except the contextual groups it is not about.
+    expect(turnPlan(null).system).toBe(AGENT_SYSTEM)
+    expect(turnPlan(null).tools.map(t => t.name)).not.toContain("find_prospects")
+    const prospecting = turnPlan(null, "Find dentists in Austin as prospects")
+    expect(prospecting.tools.map(t => t.name)).toEqual(expect.arrayContaining(["find_prospects", "check_prospect_websites", "read_outreach_results"]))
+    expect(prospecting.system).toContain("find_prospects")
+    expect(turnPlan(null, "and the next ten?", [{ role: "agent", text: "I used find_prospects." } as never]).tools.map(t => t.name)).toContain("find_prospects")
   })
 })
 

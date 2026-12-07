@@ -7,8 +7,11 @@ Practical notes for running this checkout locally. Architecture lives in
 
 - Desktop first: product and UI work goes into the macOS client,
   `apps/desktop`: Rust + Rune (not GPUI or Tauri), a standalone Cargo package
-  that reads the same API as the web app; see its README. The web app keeps
-  working but gets no new UI unless asked for by name. The legacy `tauri-app`
+  that reads the same API as the web app. See the [desktop guide](docs/operations/desktop.md).
+  After desktop UI changes, rebuild and reinstall (`apps/desktop/scripts/bundle.sh --debug`,
+  copy `dist/OpenRecord.app` to `/Applications/`), quit any running copy, and
+  relaunch; spot-check all seven Analytics section tabs (Summary through AI
+  discovery). The web app keeps working but gets no new UI unless asked for by name. The legacy `tauri-app`
   was removed on 2026-11-06; the separate legacy Rust CLI remains untouched.
   Current milestones: `docs/product/roadmap.md`.
 - Canonical local checkout: `/Users/wira/openrecord`, normally on merged `main`.
@@ -21,14 +24,23 @@ Practical notes for running this checkout locally. Architecture lives in
   dependencies, starts the database, applies migrations, restarts the API if it
   serves an older commit, starts web, and checks the demo login. It ends by
   printing the API's commit next to the checkout's and `origin/main`'s.
+  `OPENRECORD_WEB=0` skips web (desktop-only work). It runs on the Node in
+  `.nvmrc` (24) when nvm has it: the API gives its own Node to the local
+  bridge, and Cursor's SDK fails on older ones. The API runs under a keeper
+  loop that restarts it when it exits and appends to `/tmp/opencode-api.log`;
+  to stop it for good, kill `$(cat /tmp/openrecord-api-keeper.pid)` first.
   It is idempotent but NOT a watcher: if OpenCode's server restarts it kills
   background tasks, so re-run the script to restore the stack.
 - The script loads the git-ignored `.env` before starting anything; that is
   where the hosted agent model (`AGENT_EXTERNAL_PROCESSING_ENABLED`,
   `AGENT_MODEL`, `AGENT_API_KEY`) and provider keys go. Nothing else loads it.
-- The script starts a setup-only worker for website discovery. It does not
-  consume AI-check, publishing, or other worker queues; start the full worker
-  separately when those queues are intended to run.
+- The script starts a setup-only worker for website discovery. AI checks and
+  re-checks (after a fix is published) stay queued unless `OPENRECORD_CHECKS=1`,
+  which starts a checks-only worker: each check is a paid call to an assistant.
+  When `GITHUB_EXECUTION_TOKEN` and `GITHUB_EXECUTION_REPOSITORIES` are set, it
+  also starts the execution worker that opens pull requests for approved
+  code-repository changes. Other queues (discovery, site inspection, GA4 sync)
+  need the full worker.
 - It also starts a standalone agent chat worker (`pnpm --filter
   @openrecord/api agent:worker`). Newly started APIs set
   `AGENT_REQUEST_WORKER_ENABLED=false`; the default remains true for deployments
@@ -82,5 +94,10 @@ Practical notes for running this checkout locally. Architecture lives in
   openrecord_dev`, then `DATABASE_URL=... pnpm db:migrate`, then
   `DATABASE_URL=... pnpm db:seed:demo` (creates the demo login
   `demo@northstar.test` / `password123` plus five demo companies).
+- Integration tests never run against `openrecord_dev`: they write TEST
+  accounts and queued agent work, which a running worker then spends model
+  calls on. The API, worker and db Vitest configs refuse it. Use
+  `scripts/test-db.sh <command>`, which creates a migrated throwaway database,
+  sets `TEST_DATABASE_URL` and `DATABASE_URL`, and drops it afterwards.
 - Do not run `docker system prune` / `docker volume prune` on this machine
   without checking: the volumes above hold the only copies of the dev data.

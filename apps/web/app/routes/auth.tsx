@@ -1,5 +1,6 @@
+import { safeReturnPath } from "@/lib/prompt-links"
 import { useState, type ReactNode } from "react"
-import { Link, useNavigate } from "react-router"
+import { Link, useNavigate,useSearchParams } from "react-router"
 import { CircleAlertIcon } from "lucide-react"
 import { Alert, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,7 @@ function CredentialsForm({ mode }: { mode: "signin" | "signup" }) {
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const nav = useNavigate()
+  const [params]=useSearchParams()
 
   return (
     <form
@@ -53,7 +55,7 @@ function CredentialsForm({ mode }: { mode: "signin" | "signup" }) {
         call
           .then(() => {
             rememberEmail(email)
-            nav("/")
+            nav(safeReturnPath(params.get("next")))
           })
           .catch((err: unknown) => setError(authError(err, mode)))
           .finally(() => setPending(false))

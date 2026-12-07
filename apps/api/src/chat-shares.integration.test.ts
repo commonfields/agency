@@ -72,7 +72,7 @@ suite("shared chats (disposable PostgreSQL)", () => {
     const userId = String((await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST') RETURNING id", [`conn-${randomUUID()}@example.test`])).rows[0].id)
     await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [accountId, userId])
     const businessId = String((await pool.query("INSERT INTO businesses(account_id,name) VALUES($1,'TEST Dental') RETURNING id", [accountId])).rows[0].id)
-    const session = String((await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [accountId, userId])).rows[0].id)
+    const session = String((await pool.query("INSERT INTO sessions(id,account_id,user_id,expires_at,token_digest) SELECT u,$1::uuid,$2::uuid,now()+interval '1 hour',encode(sha256(convert_to(u::text,'UTF8')),'hex') FROM gen_random_uuid() u RETURNING id", [accountId, userId])).rows[0].id)
     return { accountId, userId, businessId, session, ctx: { accountId, userId, businessId } }
   }
 
@@ -125,6 +125,35 @@ suite("shared chats (disposable PostgreSQL)", () => {
       const second = await send(h, base, { session: f.session, body: {} })
       await pool.query("UPDATE agent_chat_shares SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = $1", [second.json.id])
       expect((await send(h, `/api/shared/chats/${second.json.token}`, { method: "GET" })).status).toBe(404)
+    } finally { await h.dispose() }
+  })
+
+  it("lets a guest send a message that waits for the owner's Send or Dismiss", async () => {
+    const f = await fixture(), other = await fixture()
+    const h = web()
+    try {
+      const conv = String((await pool.query("INSERT INTO agent_conversations(account_id, business_id, user_id, messages) VALUES ($1,$2,$3,'[]'::jsonb) RETURNING id", [f.accountId, f.businessId, f.userId])).rows[0].id)
+      const base = `/api/businesses/${f.businessId}/agent/conversations/${conv}`
+      const created = await send(h, `${base}/shares`, { session: f.session, body: {} })
+      const token = created.json.token as string
+      expect((await send(h, `/api/shared/chats/${token}/messages`, { body: { name: "  Dana   Client ", text: "Can you check our Google reviews too?" } })).status).toBe(201)
+      expect((await send(h, `/api/shared/chats/${token}/messages`, { body: { name: "", text: "x" } })).status).toBe(422)
+      expect((await send(h, `/api/shared/chats/orc_${"y".repeat(43)}/messages`, { body: { name: "A", text: "B" } })).status).toBe(404)
+      expect((await send(h, `/api/shared/chats/${token}`, { method: "GET" })).json.waiting).toEqual([expect.objectContaining({ name: "Dana Client", text: "Can you check our Google reviews too?" })])
+      // The owner sees it with the conversation; nobody else can answer it.
+      const owner = await send(h, `/api/businesses/${f.businessId}/agent/conversation?conversationId=${conv}`, { method: "GET", session: f.session })
+      const [waiting] = owner.json.conversation.guestMessages
+      expect(waiting).toMatchObject({ name: "Dana Client", text: "Can you check our Google reviews too?" })
+      expect((await send(h, `${base}/guest-messages/${waiting.id}/send`, { session: other.session })).status).toBe(404)
+      const sent = await send(h, `${base}/guest-messages/${waiting.id}/send`, { session: f.session })
+      expect(sent.json).toEqual({ name: "Dana Client", text: "Can you check our Google reviews too?" })
+      expect((await send(h, `${base}/guest-messages/${waiting.id}/dismiss`, { session: f.session })).status).toBe(404)
+      // At most five wait at once, and ending the link drops what is still waiting.
+      for (let i = 0; i < 5; i++) expect((await send(h, `/api/shared/chats/${token}/messages`, { body: { name: "Dana", text: `Question ${i}` } })).status).toBe(201)
+      expect((await send(h, `/api/shared/chats/${token}/messages`, { body: { name: "Dana", text: "One more" } })).status).toBe(429)
+      await send(h, `${base}/shares/${created.json.id}`, { method: "DELETE", session: f.session })
+      expect((await pool.query("SELECT count(*)::int AS n FROM agent_guest_messages WHERE conversation_id=$1 AND status='PENDING'", [conv])).rows[0].n).toBe(0)
+      expect((await send(h, `/api/shared/chats/${token}/messages`, { body: { name: "Dana", text: "After revoke" } })).status).toBe(404)
     } finally { await h.dispose() }
   })
 })

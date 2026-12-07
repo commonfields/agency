@@ -8,10 +8,20 @@ use serde_json::{Value, json};
 /// What approving or declining a decision calls.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
+    Publication { version: i64, digest: String, destination: String, tested: bool, stale: bool, blocking: u64 },
+    /// A proposed campaign review: approving records the verdict and the next experiment.
+    Review,
+    /// A proposed marketing strategy version: approving makes it the one every campaign follows.
+    Strategy,
     /// A proposed initiative (`/api/growth/clients/:id/opportunities/:id/approve|cancel`).
     Growth { status: String, revision: i64 },
     /// A prepared WordPress change: approving publishes it.
     WordPress,
+    /// A prepared Webflow change: approving publishes it.
+    Webflow,
+    /// A prepared change in a code repository: approving authorizes exactly this
+    /// diff (bound to its hash) and opens its pull request.
+    GitHub { sha: String, revision: i64 },
     /// A Google Business Profile or Google Ads change: approving carries it out.
     Account,
     /// A private draft the agent saved: accepting keeps it, nothing is sent.
@@ -20,6 +30,9 @@ pub enum Act {
     Acquisition { cost: Option<f64>, blocked: bool },
     /// One re-check, run on a measurement model the person picks.
     Check,
+    /// The agent asked to connect something it needs: a data provider's key or an
+    /// account sign-in, made in the same Channels setup as anywhere else.
+    Connect { channel: String, key: bool, help: Option<(String, String)> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +40,17 @@ pub struct Section {
     pub label: String,
     /// What it is now, struck through, when the decision changes something.
     pub before: Option<String>,
+    pub text: String,
+}
+
+/// The agent message that put a decision in the inbox (`agent` on `/api/decisions`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Sender {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    /// The chat's title.
+    pub session: Option<String>,
+    /// The reply as Markdown, with any ```chart, ```ui or ```mermaid blocks.
     pub text: String,
 }
 
@@ -47,6 +71,7 @@ pub struct Decision {
     pub sections: Vec<Section>,
     /// A long draft or plan, shown in a scrolling block.
     pub body: Option<String>,
+    pub artifact: Option<String>,
     /// What approving does, in a sentence.
     pub note: Option<String>,
     pub act: Act,
@@ -55,12 +80,16 @@ pub struct Decision {
     /// The title the decision-feedback record keeps.
     pub feedback_title: String,
     pub feedback_kind: &'static str,
+    pub agent: Option<Sender>,
 }
 
 impl Decision {
     /// Why approving is not possible here, if it isn't.
     pub fn blocked(&self, model: Option<&str>) -> Option<&'static str> {
         match &self.act {
+            Act::Publication { stale: true, .. } => Some("The campaign or artifact changed. Ask the agent to prepare the current revision."),
+            Act::Publication { blocking, .. } if *blocking > 0 => Some("The pre-launch checks found problems that must be fixed first. Ask the agent to fix them in a new version."),
+            Act::Publication { tested: false, .. } => Some("Open the prelaunch test and submit a test inquiry, then refresh this decision."),
             Act::Acquisition { cost: None, .. } => Some("Approval is blocked until a measurement cost bound is configured and a new proposal is prepared."),
             Act::Acquisition { blocked: true, .. } => Some("The measurement plan is missing something it needs, so it can't run yet."),
             Act::Check if model.is_none() => Some("Choose the measurement model the re-check runs on."),
@@ -68,17 +97,31 @@ impl Decision {
         }
     }
 
+    /// Whether one key may approve it: nothing goes live and nothing is paid for.
+    pub fn quick_yes(&self) -> bool {
+        matches!(self.act, Act::Growth { .. } | Act::Review | Act::Strategy | Act::Draft)
+    }
+
     /// The approve call: method path and body.
     pub fn approve_call(&self, model: Option<&str>) -> (String, Value) {
         let b = crate::api::enc(&self.business_id);
         let id = crate::api::enc(&self.id);
         match &self.act {
+            Act::Publication { version, digest, destination, .. } => (format!("/api/businesses/{b}/campaign-publications/{id}/approve"), json!({ "artifactVersion": version, "contentDigest": digest, "destination": destination })),
+            Act::Review => (format!("/api/businesses/{b}/campaign-reviews/{id}/approve"), json!({})),
+            Act::Strategy => (format!("/api/businesses/{b}/marketing-strategy/{id}/approve"), json!({})),
             Act::Growth { status, revision } => (
                 format!("/api/growth/clients/{b}/opportunities/{id}/approve"),
                 json!({ "expectedStatus": status, "expectedRevision": revision, "idempotencyKey": crate::api::uuid(), "reason": "Approved in OpenRecord" }),
             ),
             Act::WordPress => (format!("/api/businesses/{b}/wordpress/changes/{id}/approve"), json!({})),
+            Act::Webflow => (format!("/api/businesses/{b}/webflow/changes/{id}/approve"), json!({})),
+            Act::GitHub { sha, revision } => (
+                format!("/api/growth/clients/{b}/connected-executions/{id}/approve"),
+                json!({ "reviewedPatchSha256": sha, "expectedRevision": revision, "reason": "Approved in the Inbox", "idempotencyKey": crate::api::uuid() }),
+            ),
             Act::Account => (format!("/api/businesses/{b}/account-actions/{id}/approve"), json!({})),
+            Act::Connect { .. } => (format!("/api/businesses/{b}/connection-requests/{id}/connected"), json!({})),
             Act::Draft => (format!("/api/businesses/{b}/agent/proposals/{id}/approve"), json!({ "draftOnly": true })),
             Act::Acquisition { cost, .. } => (
                 format!("/api/businesses/{b}/agent/proposals/{id}/approve"),
@@ -96,6 +139,9 @@ impl Decision {
         let b = crate::api::enc(&self.business_id);
         let id = crate::api::enc(&self.id);
         match &self.act {
+            Act::Publication { .. } => (format!("/api/businesses/{b}/campaign-publications/{id}/reject"), json!({})),
+            Act::Review => (format!("/api/businesses/{b}/campaign-reviews/{id}/reject"), json!({})),
+            Act::Strategy => (format!("/api/businesses/{b}/marketing-strategy/{id}/reject"), json!({})),
             Act::Growth { status, revision } => {
                 let why = match reason {
                     Some(r) => format!("Declined: {r}").chars().take(500).collect(),
@@ -107,7 +153,13 @@ impl Decision {
                 )
             }
             Act::WordPress => (format!("/api/businesses/{b}/wordpress/changes/{id}/reject"), json!({})),
+            Act::Webflow => (format!("/api/businesses/{b}/webflow/changes/{id}/reject"), json!({})),
+            Act::GitHub { revision, .. } => {
+                let why: String = reason.map(|r| format!("Declined: {r}")).unwrap_or_else(|| "Declined in the Inbox".into()).chars().take(500).collect();
+                (format!("/api/growth/clients/{b}/connected-executions/{id}/cancel"), json!({ "expectedRevision": revision, "reason": why, "idempotencyKey": crate::api::uuid() }))
+            }
             Act::Account => (format!("/api/businesses/{b}/account-actions/{id}/reject"), json!({})),
+            Act::Connect { .. } => (format!("/api/businesses/{b}/connection-requests/{id}/decline"), json!({ "reason": reason.unwrap_or_default() })),
             Act::Draft | Act::Acquisition { .. } | Act::Check => (format!("/api/businesses/{b}/agent/proposals/{id}/reject"), json!({})),
         }
     }
@@ -127,15 +179,37 @@ impl Decision {
         (format!("/api/businesses/{}/decision-feedback", crate::api::enc(&self.business_id)), body)
     }
 
+    /// What the agent is asked to do once proposed work is approved: make the
+    /// finished thing, not a plan, and hand it over in a form that can be applied.
+    pub fn work_request(&self) -> Option<String> {
+        if !matches!(self.act, Act::Growth { .. }) {
+            return None;
+        }
+        let change = self.sections.iter().find(|x| x.label == "The change").map(|x| x.text.trim()).filter(|t| !t.is_empty());
+        let mut r = format!("I approved \"{}\". Do it now.", self.title.trim());
+        if let Some(c) = change {
+            r.push_str(&format!(" The change: {c}"));
+        }
+        r.push_str(" Make the finished work in this turn with create_artifact: the actual page, copy or file, not a plan. If our site is connected, prepare the exact change for my approval. If it isn't, end with a handoff I can apply myself: where it goes and the exact text. Then say what to measure, and when to check it.");
+        Some(r)
+    }
+
     /// The sentence shown after a successful decision.
     pub fn done(&self, approved: bool) -> &'static str {
         match (&self.act, approved) {
+            (Act::Publication { .. }, true) => "Published the approved campaign page.",
+            (Act::Review, true) => "Recorded the campaign review.",
+            (Act::Strategy, true) => "This is now the strategy every campaign follows.",
             (Act::WordPress, true) => "Published to WordPress.",
+            (Act::Webflow, true) => "Published to Webflow.",
+            (Act::GitHub { .. }, true) => "Approved. OpenRecord is opening the pull request.",
             (Act::Account, true) if self.approve.contains("post") => "Reply posted.",
             (Act::Account, true) => "Change made in Google Ads.",
             (Act::Draft, true) => "Draft accepted.",
             (Act::Acquisition { .. } | Act::Check, true) => "Approved and queued.",
-            (_, true) => "Approved.",
+            (Act::Growth { .. }, true) => "Approved. The agent is making it now.",
+            (Act::Connect { .. }, true) => "Connected. The agent is carrying on.",
+            (Act::Connect { .. }, false) => "Skipped. The agent will go on without it.",
             (Act::Growth { .. }, false) => "Declined.",
             (_, false) => "Rejected.",
         }
@@ -147,6 +221,12 @@ pub fn refusal(body: &str) -> Option<&'static str> {
     let v: Value = serde_json::from_str(body).ok()?;
     let reason = v.get("reason").and_then(Value::as_str)?;
     Some(match reason {
+        "StaleBinding" => "The campaign or artifact changed. Prepare the current revision before publishing.",
+        "TrackingNotTested" => "Submit a prelaunch test inquiry before publishing.",
+        "ChecksBlocking" => "The pre-launch checks found problems that must be fixed in a new version first.",
+        "ChecksMissing" => "This page wasn't checked before launch. Ask the agent to prepare it again.",
+        "NotAWebsiteDeliverable" => "Only a website deliverable can become a campaign page. Send or post this one yourself.",
+        "PublishingNotConfigured" => "Campaign publishing needs a public server address and encrypted inquiry storage. Ask the workspace administrator to enable it.",
         "ChangedSincePrepared" => "This changed after it was prepared, so it wasn't overwritten. Ask the agent to prepare it again.",
         "NotStoredAsApproved" => "The change wasn't stored exactly as approved, so it isn't counted as done.",
         "SeoNotWritable" => "The site's SEO plugin didn't accept the new title or description through WordPress's API. Set it in WordPress, or allow API writes in the plugin.",
@@ -232,15 +312,87 @@ pub fn parse(v: &Value) -> Option<Decision> {
         summary: String::new(),
         sections: Vec::new(),
         body: None,
+        artifact: None,
         note: None,
         act: Act::Draft,
         approve: "Approve".into(),
         decline: "Reject".into(),
         feedback_title: String::new(),
         feedback_kind: "AGENT_PROPOSAL",
+        agent: v.get("agent").filter(|a| a.is_object()).map(|a| Sender { provider: opt(a, "provider"), model: opt(a, "model"), session: opt(a, "session"), text: s(a, "text") }),
     };
     let sec = |label: &str, text: String| Section { label: label.into(), before: None, text };
     match kind.as_str() {
+        "MARKETING_STRATEGY" => {
+            let r = v.get("strategy")?;
+            d.id = s(r, "id");
+            d.label = "Marketing strategy".into();
+            d.title = format!("Strategy version {}", r["version"].as_i64().unwrap_or(0));
+            d.summary = s(r, "rationale");
+            let list = |key: &str| r[key].as_array().map(|xs| xs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            let before = |key: &str| r["replaces"].get(key).and_then(Value::as_str).map(str::to_string);
+            let mut sections = Vec::new();
+            for (label, key) in [("Audience", "audience"), ("Positioning", "positioning"), ("Offer", "offer"), ("Voice", "voice"), ("Budget limit", "budgetLimit")] {
+                let text = s(r, key);
+                if !text.is_empty() { sections.push(Section { label: label.into(), before: before(key).filter(|b| b != &text), text }); }
+            }
+            let bets = list("priorityBets");
+            if !bets.is_empty() { sections.push(sec("Priority bets", bets)); }
+            let avoid = list("avoidPhrases");
+            if !avoid.is_empty() { sections.push(sec("Phrases to avoid", avoid)); }
+            d.sections = sections;
+            d.note = Some("Approving makes this the strategy every campaign and draft follows. The budget limit is for planning and never approves spending.".into());
+            d.approve = "Approve strategy".into();
+            d.act = Act::Strategy;
+            d.feedback_kind = "MARKETING_STRATEGY";
+            d.feedback_title = d.title.clone();
+        }
+        "CAMPAIGN_REVIEW" => {
+            let r = v.get("review")?;
+            d.id = s(r, "id");
+            d.label = "Campaign review".into();
+            d.title = s(r, "campaignTitle");
+            let verdict = match s(r, "verdict").as_str() { "KEEP" => "Keep it running", "CHANGE" => "Change it", "STOP" => "Stop it", _ => "Too early to judge" };
+            d.summary = format!("Proposed verdict: {verdict}.");
+            let e = &r["evidence"];
+            let totals = &e["totals"];
+            let mut evidence = format!("{} views and {} recorded inquiries on the live pages.", totals["views"].as_u64().unwrap_or(0), totals["inquiries"].as_u64().unwrap_or(0));
+            if let Some(reasons) = e["sufficiency"]["reasons"].as_array() {
+                for reason in reasons.iter().filter_map(Value::as_str) { evidence.push_str(&format!("\n{reason}")); }
+            }
+            d.sections = vec![sec("What the agent found", s(r, "summary")), sec("Recorded evidence", evidence)];
+            let hypothesis = s(r, "nextHypothesis");
+            let change = s(r, "nextChange");
+            if !hypothesis.is_empty() || !change.is_empty() { d.sections.push(sec("Next experiment", [hypothesis, change].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"))); }
+            d.note = Some("Approving records this verdict and the next experiment. Nothing is published, changed or spent. Inquiries are recorded submissions, not qualified leads.".into());
+            d.approve = "Record review".into();
+            d.act = Act::Review;
+            d.feedback_kind = "CAMPAIGN_REVIEW";
+            d.feedback_title = d.title.clone();
+        }
+        "CAMPAIGN_PUBLICATION" => {
+            let p = v.get("publication")?;
+            d.id = s(p, "id");
+            d.label = "Campaign publication".into();
+            d.title = s(p, "title");
+            d.summary = "Publish this exact saved artifact as an OpenRecord-hosted campaign page with an inquiry form.".into();
+            d.artifact = opt(p, "artifactId");
+            let version = p["artifactVersion"].as_i64().unwrap_or_default();
+            d.sections = vec![sec("Destination", s(p, "destination")), sec("Artifact revision", format!("Version {version}")), sec("Inquiry button", s(p, "ctaLabel")), sec("Privacy notice", s(p, "privacyNotice"))];
+            let findings = p["checks"].as_array().cloned().unwrap_or_default();
+            let lines = |severity: &str| findings.iter().filter(|f| f["severity"].as_str() == Some(severity)).filter_map(|f| f["message"].as_str().map(|m| format!("- {m}"))).collect::<Vec<_>>().join("\n");
+            let blocking = lines("BLOCKING");
+            if !blocking.is_empty() { d.sections.push(sec("Must fix before publishing", blocking)); }
+            let warnings = lines("WARNING");
+            if !warnings.is_empty() { d.sections.push(sec("Check before approving", warnings)); }
+            if findings.is_empty() && p["checked"].as_bool() == Some(true) { d.sections.push(sec("Pre-launch checks", "Links, placeholders, headings and claims checked. Nothing found.".into())); }
+            d.note = Some("Approval makes this exact revision public. Inquiries appear in this campaign; no email notification is sent. Test inquiries do not count as results.".into());
+            d.approve = "Approve and publish".into();
+            d.act = Act::Publication { version, digest: s(p, "contentDigest"), destination: s(p, "destination"), tested: p["trackingTested"].as_bool().unwrap_or(false), stale: p["stale"].as_bool().unwrap_or(true), blocking: p["blocking"].as_u64().unwrap_or(0) };
+            d.feedback_kind = "CAMPAIGN_PUBLICATION";
+            d.feedback_title = d.title.clone();
+        }
+
         "GROWTH_OPPORTUNITY" => {
             let o = v.get("opportunity")?;
             d.id = s(o, "id");
@@ -257,7 +409,8 @@ pub fn parse(v: &Value) -> Option<Decision> {
                     if suggested { "Suggested by OpenRecord from your brief and homepage. An idea to try, not a measured result.".into() } else { s(o, "source") },
                 ),
             ];
-            d.note = Some("Approving records your decision. Nothing is published or changed on your site.".into());
+            d.note = Some("Approving starts the work: the agent makes the finished change in a chat. Nothing goes live on your site until you approve that too.".into());
+            d.approve = "Approve and start".into();
             d.act = Act::Growth { status: s(o, "status"), revision: o.get("revision").and_then(Value::as_i64).unwrap_or(1) };
             d.decline = "Not now".into();
             d.feedback_title = d.title.clone();
@@ -318,6 +471,90 @@ pub fn parse(v: &Value) -> Option<Decision> {
                 return None;
             }
         }
+        "WEBFLOW_CHANGE" => {
+            let c = v.get("change")?;
+            d.id = s(c, "id");
+            let ck = s(c, "kind");
+            let target = s(c, "targetTitle");
+            let empty = Value::Null;
+            let after = c.get("after").unwrap_or(&empty);
+            let before = c.get("before").unwrap_or(&empty);
+            d.label = "Website change".into();
+            d.title = match ck.as_str() {
+                "SET_PAGE_SEO" => format!("Search title and description: {target}"),
+                "CREATE_CMS_ITEM" => format!("New post: {target}"),
+                _ => format!("Website change: {target}"),
+            };
+            d.summary = s(c, "rationale");
+            if let Some(seo) = after.get("seo") {
+                for (key, name) in [("title", "Search title"), ("description", "Search description")] {
+                    if let Some(text) = opt(seo, key) {
+                        d.sections.push(Section { label: name.into(), before: before.get("seo").map(|b| s(b, key)), text });
+                    }
+                }
+            }
+            if let Some(Value::Object(fields)) = after.get("fieldData") {
+                for (k, val) in fields {
+                    let text = val.as_str().map(plain).unwrap_or_default();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let old = (ck != "CREATE_CMS_ITEM").then(|| before.get("fieldData").map(|b| plain(&s(b, k)))).flatten();
+                    let mut name = k.replace('-', " ");
+                    if let Some(f) = name.get_mut(0..1) {
+                        f.make_ascii_uppercase();
+                    }
+                    d.sections.push(Section { label: name, before: old, text: clip(text, 1200) });
+                }
+            }
+            if let Some(link) = opt(c, "targetLink") {
+                d.sections.push(sec("Page", link));
+            }
+            d.note = Some("Approving publishes this to your Webflow site. You can undo it afterwards.".into());
+            d.act = Act::Webflow;
+            d.approve = "Approve and publish".into();
+            d.feedback_title = d.title.clone();
+            d.feedback_kind = "WEBFLOW_CHANGE";
+            if s(c, "status") != "PROPOSED" {
+                return None;
+            }
+        }
+        "GITHUB_CHANGE" => {
+            let c = v.get("change")?;
+            d.id = s(c, "id");
+            let file = s(c, "filePath");
+            d.label = "Website change".into();
+            d.title = format!("Website change: {file}");
+            d.summary = s(c, "rationale");
+            d.sections.push(sec("Repository", format!("{}/{} on {}", s(c, "owner"), s(c, "repository"), s(c, "baseBranch"))));
+            if let Some(i) = opt(c, "initiative") {
+                d.sections.push(sec("Part of", i));
+            }
+            d.sections.push(sec("Page", s(c, "liveUrl")));
+            d.body = Some(clip(s(c, "diff"), 6000));
+            d.note = Some("Approving opens a pull request with exactly this change. It goes live when the pull request is merged and your site deploys; OpenRecord then checks the live page.".into());
+            d.act = Act::GitHub { sha: s(c, "patchSha256"), revision: c.get("revision").and_then(Value::as_i64).unwrap_or(1) };
+            d.approve = "Approve and open pull request".into();
+            d.decline = "Not now".into();
+            d.feedback_title = d.title.clone();
+            d.feedback_kind = "GITHUB_CHANGE";
+            if s(c, "state") != "PREPARED" {
+                return None;
+            }
+        }
+        "CONNECTION_REQUEST" => {
+            let r = v.get("request")?;
+            d.id = s(r, "id");
+            d.label = "Needs a connection".into();
+            d.title = format!("Connect {}", s(r, "name"));
+            d.summary = s(r, "purpose");
+            let help = r.get("key").filter(|k| k.is_object()).map(|k| (s(k, "url"), s(k, "example")));
+            d.act = Act::Connect { channel: s(r, "channel"), key: help.is_some(), help };
+            d.approve = "Connect".into();
+            d.decline = "Not now".into();
+            d.feedback_title = d.title.clone();
+            d.feedback_kind = "CONNECTION_REQUEST";
+        }
         "ACCOUNT_ACTION" => {
             let a = v.get("action")?;
             d.id = s(a, "id");
@@ -341,6 +578,7 @@ pub fn parse(v: &Value) -> Option<Decision> {
                     money(after.get("daily").unwrap_or(&empty), &currency)
                 ),
                 "CREATE_SEARCH_AD" => format!("New search ad in \"{}\" ({campaign})", s(target, "adGroupName")),
+                "PUBLISH_POST" => format!("LinkedIn post as {}", s(target, "authorName")),
                 other => other.replace('_', " ").to_lowercase(),
             };
             d.label = "Account change".into();
@@ -352,6 +590,15 @@ pub fn parse(v: &Value) -> Option<Decision> {
                     d.sections.push(sec("The review", if comment.is_empty() { "(no text)".into() } else { comment }));
                     d.sections.push(Section { label: "Your reply".into(), before: opt(before, "reply"), text: s(after, "reply") });
                     d.note = Some("The reply is public on Google, under the review.".into());
+                    d.approve = "Approve and post".into();
+                }
+                "PUBLISH_POST" => {
+                    d.sections.push(sec("The post", s(after, "text")));
+                    d.note = Some(if s(target, "authorKind") == "PAGE" {
+                        "Published publicly on LinkedIn as soon as you approve. Undo deletes it. Its results show up in later reports.".into()
+                    } else {
+                        "Published publicly on LinkedIn as soon as you approve. Undo deletes it. LinkedIn shares no results for profile posts.".into()
+                    });
                     d.approve = "Approve and post".into();
                 }
                 "CREATE_SEARCH_AD" => {
@@ -375,6 +622,16 @@ pub fn parse(v: &Value) -> Option<Decision> {
                     d.approve = "Approve and apply".into();
                 }
                 _ => d.approve = "Approve and apply".into(),
+            }
+            // Planned for later: approving schedules it, and it goes out then.
+            if let Some(at) = a.get("scheduledFor").and_then(Value::as_str).and_then(crate::format::parse_iso).filter(|t| *t > crate::format::now()) {
+                let (day, time) = crate::format::local_day_time(at);
+                let when = format!("{} {} at {time}", crate::format::weekday(&day), crate::format::short_day(&day));
+                d.note = Some(match d.note.take() {
+                    Some(n) => format!("Goes out {when}, once approved. {n}"),
+                    None => format!("Goes out {when}, once approved."),
+                });
+                d.approve = "Approve and schedule".into();
             }
             d.act = Act::Account;
             d.feedback_title = d.title.clone();
@@ -459,6 +716,35 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_request_opens_setup_and_settles_on_the_server() {
+        let d = parse(&item("CONNECTION_REQUEST", "request", json!({ "id": "c1", "channel": "revenue", "name": "Stripe", "purpose": "To pull last month's revenue", "key": null }))).expect("a connection card");
+        assert_eq!(d.act, Act::Connect { channel: "revenue".into(), key: false, help: None });
+        assert_eq!((d.title.as_str(), d.summary.as_str(), d.approve.as_str(), d.decline.as_str()), ("Connect Stripe", "To pull last month's revenue", "Connect", "Not now"));
+        assert_eq!(d.approve_call(None).0, "/api/businesses/b1/connection-requests/c1/connected");
+        assert_eq!(d.decline_call(Some("later")), ("/api/businesses/b1/connection-requests/c1/decline".to_string(), json!({ "reason": "later" })));
+        let keyed = parse(&item("CONNECTION_REQUEST", "request", json!({ "id": "c2", "channel": "apollo", "name": "Apollo", "purpose": "To find buyers", "key": { "how": "Create a key", "url": "https://app.apollo.io", "example": "Your key" } }))).unwrap();
+        assert_eq!(keyed.act, Act::Connect { channel: "apollo".into(), key: true, help: Some(("https://app.apollo.io".into(), "Your key".into())) });
+        assert!(crate::channel_setup::Kind::from_key("apollo").is_some() && crate::channel_setup::Kind::from_key("revenue").is_some(), "every card opens a real setup");
+    }
+
+    #[test]
+    fn a_webflow_change_waits_in_the_inbox_and_approves_through_webflow() {
+        let v = json!({ "type": "WEBFLOW_CHANGE", "business": { "id": "b1", "name": "Cueup" }, "createdAt": "2026-11-26T10:00:00Z",
+            "change": { "id": "wf1", "kind": "SET_PAGE_SEO", "status": "PROPOSED", "targetTitle": "Pricing", "targetLink": "https://cueup.test/pricing", "rationale": "State the real price",
+                "before": { "seo": { "title": "Pricing", "description": "" } }, "after": { "seo": { "description": "Plans from $9 a month" } } } });
+        let d = parse(&v).expect("a pending Webflow change is a decision");
+        assert_eq!(d.act, Act::Webflow);
+        assert_eq!(d.sections[0].label, "Search description");
+        assert_eq!(d.sections[0].text, "Plans from $9 a month");
+        assert_eq!(d.approve_call(None).0, "/api/businesses/b1/webflow/changes/wf1/approve");
+        assert_eq!(d.decline_call(None).0, "/api/businesses/b1/webflow/changes/wf1/reject");
+        assert!(!d.quick_yes(), "publishing is never one key away");
+        let mut done = v.clone();
+        done["change"]["status"] = json!("PUBLISHED");
+        assert!(parse(&done).is_none());
+    }
+
+    #[test]
     fn reads_an_initiative_and_its_decision_calls() {
         let d = parse(&item(
             "GROWTH_OPPORTUNITY",
@@ -477,6 +763,72 @@ mod tests {
         assert_eq!(body["reason"], "Declined: too early");
         let (_, fb) = d.feedback(false, Some(" too early "));
         assert_eq!((fb["verdict"].as_str(), fb["reason"].as_str()), (Some("REJECTED"), Some("too early")));
+    }
+
+    #[test]
+    fn reads_a_code_repository_change_bound_to_its_diff() {
+        let d = parse(&item(
+            "GITHUB_CHANGE",
+            "change",
+            json!({ "id": "g1", "filePath": "app/pricing/page.mdx", "owner": "acme", "repository": "site", "baseBranch": "main", "liveUrl": "https://acme.test/pricing",
+                    "diff": "-Old price\n+New price", "rationale": "Answers quote the old price", "patchSha256": "ab12", "revision": 1, "state": "PREPARED", "initiative": "Fix the price answer" }),
+        ))
+        .unwrap();
+        assert_eq!((d.key.as_str(), d.title.as_str()), ("GITHUB_CHANGE:g1", "Website change: app/pricing/page.mdx"));
+        assert!(d.body.as_deref().unwrap().contains("+New price"));
+        assert!(!d.quick_yes(), "a pull request is never one key away");
+        let (path, body) = d.approve_call(None);
+        assert_eq!(path, "/api/growth/clients/b1/connected-executions/g1/approve");
+        assert_eq!((body["reviewedPatchSha256"].as_str(), body["expectedRevision"].as_i64()), (Some("ab12"), Some(1)));
+        let (path, body) = d.decline_call(Some("wrong page"));
+        assert!(path.ends_with("/connected-executions/g1/cancel"));
+        assert_eq!(body["reason"], "Declined: wrong page");
+        assert_eq!(d.feedback(true, None).1["kind"], "GITHUB_CHANGE");
+        let mut sent = item("GITHUB_CHANGE", "change", json!({ "id": "g1", "state": "DISPATCHING" }));
+        sent["change"]["state"] = json!("DISPATCHING");
+        assert!(parse(&sent).is_none());
+    }
+
+    #[test]
+    fn a_linkedin_post_shows_the_exact_text_and_says_it_goes_public() {
+        let post = "We cut setup to 10 minutes. #Launch";
+        let card = |kind: &str| {
+            parse(&item(
+                "ACCOUNT_ACTION",
+                "action",
+                json!({ "id": "p1", "kind": "PUBLISH_POST", "status": "PROPOSED", "rationale": "Announce the faster setup",
+                        "target": { "author": "urn:li:organization:42", "authorName": "Cueup", "authorKind": kind }, "before": {}, "after": { "text": post } }),
+            ))
+            .expect("a prepared post is a decision")
+        };
+        let d = card("PAGE");
+        assert_eq!(d.title, "LinkedIn post as Cueup");
+        assert_eq!((d.sections[0].label.as_str(), d.sections[0].text.as_str()), ("The post", post));
+        assert_eq!(d.approve, "Approve and post");
+        assert!(d.note.as_deref().unwrap().contains("Undo deletes it"));
+        assert!(!d.quick_yes(), "posting publicly is never one key away");
+        assert_eq!(d.approve_call(None).0, "/api/businesses/b1/account-actions/p1/approve");
+        assert!(card("PROFILE").note.as_deref().unwrap().contains("no results"));
+    }
+
+    #[test]
+    fn a_post_planned_for_later_says_when_it_goes_out() {
+        let later = crate::format::now() + 3 * 86_400;
+        let iso = format!("{}T{}Z", crate::format::iso_date(later), "10:00:00");
+        let d = parse(&item(
+            "ACCOUNT_ACTION",
+            "action",
+            json!({ "id": "p2", "kind": "PUBLISH_POST", "status": "PROPOSED", "rationale": "Weekly cadence", "scheduledFor": iso,
+                    "target": { "author": "urn:li:organization:42", "authorName": "Cueup", "authorKind": "PAGE" }, "before": {}, "after": { "text": "Tip of the week" } }),
+        ))
+        .expect("a planned post is a decision");
+        assert_eq!(d.approve, "Approve and schedule");
+        assert!(d.note.as_deref().unwrap().starts_with("Goes out "));
+        // One planned for a time already past goes out at once, like any other.
+        let mut past = item("ACCOUNT_ACTION", "action", json!({ "id": "p3", "kind": "PUBLISH_POST", "status": "PROPOSED", "rationale": "x", "scheduledFor": "2020-01-01T09:00:00Z",
+            "target": { "authorName": "Cueup", "authorKind": "PAGE" }, "before": {}, "after": { "text": "x" } }));
+        past["action"]["id"] = json!("p3");
+        assert_eq!(parse(&past).unwrap().approve, "Approve and post");
     }
 
     #[test]
@@ -521,5 +873,24 @@ mod tests {
     fn names_refusals() {
         assert_eq!(refusal(r#"{"reason":"ChangeNotPending"}"#), Some("This was already decided."));
         assert_eq!(refusal("nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod work_request_tests {
+    use super::*;
+
+    #[test]
+    fn approved_proposed_work_asks_the_agent_for_the_finished_change() {
+        let d = parse(&serde_json::json!({ "type": "GROWTH_OPPORTUNITY", "business": { "id": "b1", "name": "B" }, "opportunity": {
+            "id": "o1", "title": "Add an FAQ to pricing", "status": "PROPOSED", "revision": 1,
+            "proposedChange": "Answer the five trial questions on the pricing page." } })).unwrap();
+        let r = d.work_request().unwrap();
+        assert!(r.starts_with("I approved \"Add an FAQ to pricing\". Do it now. The change: Answer the five trial questions"));
+        assert!(r.contains("create_artifact"));
+        assert_eq!(d.approve, "Approve and start");
+        let mut other = d.clone();
+        other.act = Act::WordPress;
+        assert!(other.work_request().is_none());
     }
 }

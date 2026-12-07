@@ -1,5 +1,9 @@
 # OpenRecord dogfood V1 (evidence, not marketing)
 
+> Historical (2026-10-04). The assertions below describe the product on that date and no longer
+> hold: AI search tracking, a visibility score, share of voice and citation work now exist. See
+> [ai-search.md](ai-search.md).
+
 Environment: local staging (API :3001, web :3000, worker, PostgreSQL 14 local; CI covers PG16).
 Dates: 2026-10-04. Business: "OpenRecord" (demo account, local DB only — never production).
 LIVE_AI_DOGFOOD = BLOCKED (no provider credentials present or authorized; all AI observations below are mock plumbing).

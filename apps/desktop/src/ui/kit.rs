@@ -1,14 +1,15 @@
-//! Shared pieces of the analytics pages: one card, one grid, one KPI tile,
-//! one table, so every section lines up the same way.
+//! Shared pieces of the workspace pages: one canvas, one section, one strip of
+//! figures, one table, so every page lines up the same way.
 //!
-//! Every row of cards is laid out by [`cols`]: the cards share the row's width
-//! equally and stretch to the tallest one, so neighbours never end at
-//! different edges.
+//! Pages draw straight on the content panel ([`canvas`]): sections, figures
+//! and tables on it, with no sheet behind them and no boxes inside. A row of
+//! sections is laid out by [`cols`]: they share the row's width equally and
+//! stretch to the tallest one, so neighbours never end at different edges.
 
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row};
 
 use crate::state::App;
-use crate::theme::{Theme, shadows, type_};
+use crate::theme::{Theme, type_};
 use crate::ui::widgets::{CONTROL, label};
 
 /// The big number on a tile.
@@ -16,7 +17,47 @@ pub const VALUE: rune::TextStyle = rune::TextStyle::new(24.0, 600.0).lh(30.0).fe
 /// Numbers in tables.
 pub const NUM: rune::TextStyle = type_::SM_13.features("'tnum' 1");
 
-/// Cards side by side at equal widths, stretched to the tallest.
+/// A page on the canvas: straight on the content panel, with no sheet or
+/// card behind it, scrolling as one.
+pub fn canvas(_t: &Theme, key: &str, body: El) -> El {
+    col().key(key.to_string()).w_full().grow(1.0).min_h(0.0).px(12.0).child(body).scroll(ScrollSpec { stick_bottom: false })
+}
+
+/// One figure in a strip: what it counts, the number, an optional change, and a short foot.
+pub struct Figure {
+    pub key: String,
+    pub name: String,
+    pub value: String,
+    pub chip: Option<El>,
+    pub foot: Option<String>,
+}
+
+/// Figures in one row on the canvas, as Home's strip: no frame, the first
+/// lined up with the text, the rest apart by a thin rule; wraps when narrow.
+pub fn figures(t: &Theme, key: &str, list: Vec<Figure>) -> El {
+    let mut r = row().key(key.to_string()).w_full().flex_wrap();
+    for (i, f) in list.into_iter().enumerate() {
+        let mut c = col()
+            .key(f.key)
+            .w(0.0)
+            .grow(1.0)
+            .min_w(150.0)
+            .px(18.0)
+            .py(14.0)
+            .gap(4.0)
+            .child(label(f.name, type_::XS_MEDIUM, t.muted_foreground).truncate())
+            .child(row().gap(8.0).center_y().child(label(f.value, FIGURE, t.foreground).truncate()).children(f.chip))
+            .children(f.foot.map(|x| label(x, type_::XS, t.muted_foreground).truncate()));
+        c = if i == 0 { c.pl(0.0) } else { c.border_sides([0.0, 0.0, 0.0, 1.0], t.border) };
+        r = r.child(c);
+    }
+    r
+}
+
+/// The number in a strip of figures.
+pub const FIGURE: rune::TextStyle = rune::TextStyle::new(26.0, 500.0).lh(32.0).features("'tnum' 1");
+
+/// Sections side by side at equal widths, stretched to the tallest.
 pub fn cols(cards: Vec<El>) -> El {
     let mut r = row().w_full().gap(16.0).items_stretch();
     for c in cards {
@@ -48,8 +89,9 @@ pub fn responsive_cols(s: &App, cards: Vec<El>) -> El {
     r
 }
 
-/// A card with a title, an optional line under it and an optional action on
-/// the right. `height` > 0 fixes its height and scrolls the body inside.
+/// A section on the canvas: a title, an optional line under it and an optional
+/// action on the right, then its body. `height` > 0 fixes its height and
+/// scrolls the body inside.
 pub fn panel(t: &Theme, key: &str, title: &str, sub: Option<String>, action: Option<El>, height: f32, body: El) -> El {
     let mut head = row().w_full().gap(12.0).items_start().child(
         col()
@@ -62,9 +104,10 @@ pub fn panel(t: &Theme, key: &str, title: &str, sub: Option<String>, action: Opt
     if let Some(a) = action {
         head = head.child(a);
     }
-    let c = shadows(col().key(key.to_string()).w_full().radius(12.0).fill(t.card).px(20.0).py(18.0).gap(14.0), &t.card_shadow).child(head);
+    // On the canvas: a heading and what it says, with no box around them.
+    let c = col().key(key.to_string()).w_full().py(8.0).gap(14.0).child(head);
     if height > 0.0 {
-        c.h(height).clip_rounded(12.0).child(col().key(format!("{key}-body")).w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: false }))
+        c.h(height).clip_rounded(0.0).child(col().key(format!("{key}-body")).w_full().grow(1.0).min_h(0.0).child(body).scroll(ScrollSpec { stick_bottom: false }))
     } else {
         c.child(col().key(format!("{key}-body")).w_full().grow(1.0).child(body))
     }
@@ -108,27 +151,30 @@ pub fn change(now: f64, before: f64) -> Option<f64> {
     (before > 0.0).then(|| (now - before) / before)
 }
 
-/// One key number: its name with the change on the right, the value, and a short foot.
+/// One key number, as a figure in a strip: its name, the value with its change, and a short foot.
+/// Lay several out with [`tiles`], which draws the rules between them.
 pub fn tile(t: &Theme, key: &str, name: &str, value: String, change: Option<(f64, bool)>, foot: Option<String>) -> El {
-    let mut head = row().w_full().gap(6.0).center_y().child(label(name.to_string(), type_::XS_MEDIUM, t.muted_foreground).truncate().grow(1.0).min_w(0.0));
-    if let Some((d, up)) = change {
-        head = head.child(change_chip(t, d, up));
-    }
-    let mut c = shadows(col().key(key.to_string()).w(0.0).grow(1.0).min_w(150.0).h(112.0).px(18.0).py(16.0).gap(6.0).radius(12.0).fill(t.card), &t.card_shadow)
-        .child(head)
-        .child(label(value, VALUE, t.figure).truncate());
-    if let Some(f) = foot {
-        c = c.child(el().grow(1.0)).child(label(f, type_::XS, t.muted_foreground).truncate());
-    }
-    c
+    col()
+        .key(key.to_string())
+        .w(0.0)
+        .grow(1.0)
+        .min_w(150.0)
+        .px(18.0)
+        .py(14.0)
+        .gap(4.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], t.border)
+        .child(label(name.to_string(), type_::XS_MEDIUM, t.muted_foreground).truncate())
+        .child(row().gap(8.0).center_y().child(label(value, FIGURE, t.foreground).truncate()).children(change.map(|(d, up)| change_chip(t, d, up))))
+        .children(foot.map(|f| label(f, type_::XS, t.muted_foreground).truncate()))
 }
 
-
-/// Tiles in one row, wrapping on narrow windows.
+/// Figures in one row, wrapping on narrow windows: the first lined up with
+/// the text, the rest apart by a thin rule, as Home's strip.
 pub fn tiles(list: Vec<El>) -> El {
-    let mut r = row().w_full().gap(16.0).flex_wrap();
-    for c in list {
-        r = r.child(c);
+    let mut r = row().w_full().flex_wrap();
+    for (i, c) in list.into_iter().enumerate() {
+        // Each figure draws its rule on the left; the first stands at the edge without one.
+        r = r.child(if i == 0 { c.pl(0.0).border_sides([0.0; 4], Color::TRANSPARENT) } else { c });
     }
     r
 }
@@ -263,8 +309,6 @@ pub fn callout(t: &Theme, key: &str, tone: Color, title: String, body: String, a
         .gap(14.0)
         .px(18.0)
         .py(14.0)
-        .radius(12.0)
-        .fill(tone.alpha(0.08))
         .center_y()
         .child(el().w(3.0).h(36.0).radius(2.0).fill(tone))
         .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(title, type_::SM_MEDIUM, t.foreground).wrap()).child(label(body, type_::XS, t.muted_foreground).wrap()));

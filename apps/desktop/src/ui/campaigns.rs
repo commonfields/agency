@@ -8,11 +8,10 @@ use rune::{Color, Cursor, El, col, el, row};
 
 use crate::api::Campaign;
 use crate::format;
-use crate::icons;
 use crate::state::{App, Load};
 use crate::theme::{Theme, type_};
 use crate::ui::kit::{self, Column, column};
-use crate::ui::widgets::{CONTROL, Variant, button as widget_button, empty_state, failure, label, page_header, skeleton, status_chip};
+use crate::ui::widgets::{CONTROL, Variant, button as widget_button, empty_state_page, empty_viewport_room, failure, label, page_header, skeleton, status_chip};
 
 /// Campaign actions keep their content width even when placed in a full-width column.
 pub(super) fn campaign_button(t: &Theme, key: &str, title: &str, variant: Variant) -> El {
@@ -96,14 +95,22 @@ pub fn view(s: &App, t: &Theme) -> El {
         return detail(s, t, cp);
     }
     if list.is_empty() {
-        return col().w_full().gap(24.0).child(header(t)).child(empty_state(
-            t,
-            "campaigns-empty",
-            &icons::BRIEFCASE,
-            "No campaigns yet",
-            "Start with a brief: define the goal, audience, offer and decision window. Then prepare, distribute, monitor and learn.",
-            Some(campaign_button(t, "new-campaign", "Create campaign brief", Variant::Primary).self_center().on_press(|s: &mut App| s.edit_campaign(None))),
-        ));
+        return col()
+            .key("campaigns-page-empty")
+            .w_full()
+            .gap(24.0)
+            .child(header(t))
+            .child(empty_state_page(
+                "campaigns-empty-shell",
+                empty_viewport_room(s),
+                t,
+                "campaigns-empty",
+                "No campaigns yet",
+                "Start with a brief: define the goal, audience, offer and decision window. Then prepare, distribute, monitor and learn.",
+                Some(campaign_button(t, "new-campaign", "Create campaign brief", Variant::Primary).on_press(|s: &mut App| s.edit_campaign(None))),
+            ))
+            // Posts need no campaign: the calendar shows even before the first brief.
+            .child(super::calendar::panel(s, t));
     }
     let today = today();
     let count = |st: &str| list.iter().filter(|c| c.status == st).count();
@@ -116,7 +123,7 @@ pub fn view(s: &App, t: &Theme) -> El {
         .flat_map(|c| c.tasks.iter())
         .filter(|x| x.status != "DONE" && x.status != "BLOCKED" && !x.due.is_empty() && x.due.as_str() < today.as_str())
         .count();
-    let strip = kit::responsive_cols(s, vec![
+    let strip = kit::tiles(vec![
         kit::tile(t, "cp-live", "Active", count("ACTIVE").to_string(), None, Some(format!("{} in review, {} {}", count("REVIEW"), count("DRAFT"), if count("DRAFT") == 1 { "draft" } else { "drafts" }))),
         kit::tile(t, "cp-deliverables", "Deliverables done", if total > 0 { format!("{:.0}%", done as f64 / total as f64 * 100.0) } else { "—".into() }, None, Some(format!("{done} of {total} across open campaigns"))),
         kit::tile(t, "cp-reviews", "Reviews due", due.to_string(), None, Some(if due > 0 { "Results and a decision to record".into() } else { "Nothing waiting on a review".into() })),
@@ -300,7 +307,7 @@ pub fn view(s: &App, t: &Theme) -> El {
 
     // What closed campaigns taught.
     let learned: Vec<&Campaign> = list.iter().filter(|c| c.status == "CLOSED" && !c.learning.trim().is_empty()).take(4).collect();
-    let mut c = col().w_full().gap(16.0).child(row().w_full().gap(16.0).items_start().flex_wrap().child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t))).child(plan_button(t))).child(strip).child(portfolio).child(kit::responsive_cols(s, vec![stage_card, channel_card, queue_card]));
+    let mut c = col().w_full().gap(16.0).child(row().w_full().gap(16.0).items_start().flex_wrap().child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t))).child(plan_button(t))).child(strip).child(super::calendar::panel(s, t)).child(portfolio).child(kit::responsive_cols(s, vec![stage_card, channel_card, queue_card]));
     if !learned.is_empty() {
         let mut l = col().w_full().gap(14.0);
         for (k, cp) in learned.iter().enumerate() {
@@ -482,9 +489,11 @@ fn detail(s: &App, t: &Theme, c: &Campaign) -> El {
         .child(row().child(back))
         .child(head)
         .child(strip)
+        .children(super::campaign_timeline::view(s, t, c))
         .child(campaign_loop(s, t, c))
         .child(kit::responsive_cols(s, vec![brief, measure]))
         .child(delivery(s, t, c))
+        .children(traffic(s, t, c))
         .child(tasks)
         .child(kit::responsive_cols(s, vec![ready, results]))
         .child(label(
@@ -503,12 +512,62 @@ fn detail(s: &App, t: &Theme, c: &Campaign) -> El {
 }
 
 
+/// Visits and key events that came through this campaign's own tagged links, and the links to share.
+fn traffic(s: &App, t: &Theme, c: &Campaign) -> Option<El> {
+    let (_, r) = s.campaign_results.as_ref().filter(|(id, _)| *id == c.id)?;
+    let tr = &r.traffic;
+    let mut body = col().w_full().gap(16.0);
+    match tr.status.as_str() {
+        "READ" => {
+            let since = if tr.date_start.is_empty() { String::new() } else { format!("Since {}", short(&tr.date_start)) };
+            body = body.child(kit::tiles(vec![
+                kit::tile(t, "cpt-visits", "Visits from campaign links", tr.sessions.to_string(), None, Some(since.clone())).min_w(200.0),
+                kit::tile(t, "cpt-key", "Key events in those visits", tr.key_events.to_string(), None, Some("Signups, purchases or other key events".into())).min_w(200.0),
+            ]));
+            if !tr.sources.is_empty() {
+                const COLS: [Column; 3] = [column("Source", 0.0, false), column("Visits", 90.0, true), column("Key events", 100.0, true)];
+                let rows = tr.sources.iter().map(|x| vec![
+                    kit::text(t, if x.medium.is_empty() { x.source.clone() } else { format!("{} ({})", x.source, x.medium) }),
+                    label(x.sessions.to_string(), type_::SM_13.features("'tnum' 1"), t.foreground),
+                    label(x.key_events.to_string(), type_::SM_13.features("'tnum' 1"), t.foreground),
+                ]).collect();
+                body = body.child(kit::table(t, "cpt-sources", &COLS, rows));
+            }
+            if tr.thresholded {
+                body = body.child(kit::note(t, "Google withheld some small numbers for privacy, so the real totals may be a little higher."));
+            }
+        }
+        "NOT_STARTED" => body = body.child(kit::note(t, "The campaign has not started yet. Visits are counted from its launch date.")),
+        "UNAVAILABLE" => body = body.child(kit::note(t, "Google Analytics could not be read just now. Try again later.")),
+        _ => body = body.child(kit::note(t, "Connect Google Analytics on the Channels page to count visits and signups from this campaign's links."))
+            .child(campaign_button(t, "cpt-connect", "Open Channels", Variant::Outline).on_press(|s: &mut App| s.show_page(crate::state::Page::Channels))),
+    }
+    let links: Vec<_> = r.tracking.links.iter().filter_map(|l| l.url.as_ref().map(|u| (l, u.clone()))).collect();
+    if !links.is_empty() {
+        let mut list = col().w_full().gap(10.0).child(label("Links to use in each post, email or ad", type_::SM_MEDIUM, t.foreground));
+        for (k, (l, url)) in links.into_iter().enumerate() {
+            let copy = url.clone();
+            list = list.child(col().key(format!("cpt-link-{k}")).w_full().gap(4.0)
+                .child(label(l.title.clone(), type_::SM_13, t.foreground).wrap())
+                .child(row().w_full().gap(8.0).center_y()
+                    .child(label(url, type_::XS.mono(), t.muted_foreground).truncate().grow(1.0).min_w(0.0).selectable(true))
+                    .child(label("Copy", type_::XS_MEDIUM, t.foreground).key(format!("cpt-copy-{k}")).role("button").cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut App, tx| { tx.copy(copy.clone()); s.notice = Some("Link copied".into()); }))));
+        }
+        body = body.child(list);
+    } else if r.tracking.destination.is_none() {
+        body = body.child(kit::note(t, "Set the page this campaign sends people to, and each post or email gets its own tagged link here."));
+    }
+    let sub = if tr.campaign_tag.is_empty() { None } else { Some(format!("Counted from links tagged {}. Visits through them, not proof the campaign caused them.", tr.campaign_tag)) };
+    Some(kit::panel(t, "cp-traffic", "Results from your links", sub, None, 0.0, body))
+}
+
 fn campaign_request(c: &Campaign, phase: usize) -> String {
     let work = match phase {
         0 => "Refine the problem, goal, audience fit, baseline, success metric, target and decision window. Ask about unknowns; label suggestions.",
         1 => "Refine the offer, CTA, message, proof points and hypothesis against the selected audience. Do not invent supporting evidence.",
         2 => "Prepare concrete draft assets from the current brief: landing page, creative, emails, forms and follow-up where relevant. Save reviewable artifacts. Record owners, due dates, dependencies and draft references in deliverable notes.",
-        3 => "Read current preparation runs and exact linked changes. Identify missing drafts, tracking checks and channel connections. Prepare only supported changes for exact operator approval; explain manual handoffs for unsupported channels. Never treat a task marked done as delivery evidence.",
+        3 => "Read current preparation runs and exact linked changes. For LinkedIn, use prepare_campaign_distribution to bind a SOCIAL_POST artifact and tracked link to the observed campaign landing page. Identify missing drafts, tracking checks and channel connections. Prepare only supported changes for exact operator approval; explain manual handoffs for unsupported channels. Never treat a task marked done as delivery evidence.",
         4 => "Inspect available early signals, tracking quality and delivery receipts against the baseline and target. Explain unavailable evidence. Recommend creative, offer, channel or budget adjustments for approval; do not change spend automatically.",
         _ => "Review available results for the campaign period against the baseline and target. Separate sourced observations, operator records and measurement gaps. Propose a keep, change, stop or inconclusive decision, learning and next move. Ask before recording a final decision or closing.",
     };
@@ -545,10 +604,77 @@ fn delivery(s: &App, t: &Theme, c: &Campaign) -> El {
         Load::Ready(runs) => {
             let mut list = col().w_full().gap(12.0);
             for run in runs {
-                let mut r = col().w_full().gap(6.0).child(label(format!("Revision {} · {}{}",run.campaign_revision,words(&run.status),if run.stale { " · earlier campaign revision" } else { "" }),type_::SM_MEDIUM,t.foreground));
+                let mut r = col().w_full().gap(6.0).child(label(format!("Revision {}: {}{}",run.campaign_revision,words(&run.status),if run.stale { ", from an earlier campaign revision" } else { "" }),type_::SM_MEDIUM,t.foreground));
                 for task in &run.tasks {
-                    r = r.child(label(format!("{} · {}",task.title,words(&task.state)),type_::SM_13,t.foreground).wrap())
+                    r = r.child(label(format!("{}: {}",task.title,words(&task.state)),type_::SM_13,t.foreground).wrap())
                         .child(label(task.next.clone(),type_::XS,t.muted_foreground).wrap());
+                    let mut actions = row().gap(8.0).flex_wrap();
+                    if let Some(artifact) = &task.artifact_id {
+                        let id = artifact.clone();
+                        actions = actions.child(campaign_button(t, &format!("delivery-artifact-{id}"), "Review artifact", Variant::Outline).on_press(move |s: &mut App| s.open_artifact(&id)));
+                    }
+                    // An email or post the owner sends: its tracked link, and a way to report it went out.
+                    if let Some(id) = &task.account_action_id {
+                        let key = format!("ACCOUNT_ACTION:{id}");
+                        if task.state == "WAITING_FOR_APPROVAL" {
+                            actions = actions.child(campaign_button(t, &format!("delivery-social-{id}"), "Review LinkedIn delivery", Variant::Outline).on_press(move |s: &mut App| {
+                            s.show_page(crate::state::Page::Inbox);
+                            s.select_decision(&key);
+                        }));
+                        }
+                        if let Some(url) = &task.live_url {
+                            let url = url.clone();
+                            actions = actions.child(campaign_button(t, &format!("delivery-social-live-{id}"), "Open LinkedIn post", Variant::Outline).on_press(move |s: &mut App| s.browser_open_page(&url)));
+                        }
+                        let campaign = c.id.clone();
+                        actions = actions.child(campaign_button(t, &format!("delivery-social-results-{id}"), "Review distribution results", Variant::Outline).on_press(move |s: &mut App| {
+                            s.ask_agent(&format!("Read read_campaign_distribution and read_campaign_results for campaign {campaign}. Distinguish observed delivery, LinkedIn activity and tagged GA4 conversions. Propose the next experiment only when supported by evidence."));
+                        }));
+                    }
+                    if !task.web {
+                        if let Some(link) = &task.tracked_link {
+                            r = r.child(label(format!("Tracked link: {link}"), type_::XS, t.muted_foreground).wrap().selectable(true));
+                        }
+                        if let (Some(task_id), None, None) = (&task.task_id, &task.handoff, &task.account_action_id) {
+                            let (campaign, task_id) = (c.id.clone(), task_id.clone());
+                            actions = actions.child(campaign_button(t, &format!("delivery-sent-{task_id}"), "Mark as sent", Variant::Outline).on_press(move |s: &mut App| {
+                                if let Some(b) = s.active.clone() { s.net.campaign_handoff(b, campaign.clone(), task_id.clone(), "SENT"); }
+                            }));
+                        }
+                    }
+                    if let Some(publication) = &task.publication_id {
+                        let id = publication.clone();
+                        if task.state == "NEEDS_TRACKING_TEST" || task.state == "AWAITING_APPROVAL" {
+                            let id = id.clone();
+                            actions = actions.child(campaign_button(t, &format!("delivery-test-{id}"), "Test inquiry form", Variant::Outline).on_press(move |s: &mut App| {
+                                if let Some(b) = s.active.clone() { s.net.campaign_publication(b, id.clone(), crate::net::PublicationAction::Test); }
+                            }));
+                        }
+                        if let Some(url) = &task.live_url {
+                            let url = url.clone();
+                            actions = actions.child(campaign_button(t, &format!("delivery-live-{id}"), "Open live page", Variant::Outline).on_press(move |s: &mut App| s.browser_open_page(&url)));
+                            let contacts_id = id.clone();
+                            actions = actions.child(campaign_button(t, &format!("delivery-inquiries-{id}"), "Read inquiries", Variant::Outline).on_press(move |s: &mut App| {
+                                if let Some(b) = s.active.clone() { s.net.campaign_publication(b, contacts_id.clone(), crate::net::PublicationAction::Inquiries); }
+                            }));
+                            r = r.child(label(format!("{} recorded inquiries, not counting test submissions", task.inquiries), type_::XS, t.muted_foreground).wrap());
+                            let withdraw_id = id.clone();
+                            let confirming = s.campaign_withdraw_confirm.as_deref() == Some(id.as_str());
+                            actions = actions.child(campaign_button(t, &format!("delivery-withdraw-{id}"), if confirming { "Confirm withdrawal" } else { "Withdraw page" }, Variant::Ghost).on_press(move |s: &mut App| {
+                                if confirming { if let Some(b) = s.active.clone() { s.net.campaign_publication(b, withdraw_id.clone(), crate::net::PublicationAction::Withdraw); } s.campaign_withdraw_confirm = None; }
+                                else { s.campaign_withdraw_confirm = Some(withdraw_id.clone()); }
+                            }));
+                            if confirming {
+                                r = r.child(label("This stops public access and new inquiries. Existing inquiries remain available for their retention period.", type_::XS, t.wrong).wrap());
+                                actions = actions.child(campaign_button(t, &format!("delivery-keep-{id}"), "Keep live", Variant::Outline).on_press(|s: &mut App| s.campaign_withdraw_confirm = None));
+                            }
+                        }
+                        if let Some((shown, text)) = &s.campaign_contacts { if shown == &id {
+                            r = r.child(label("Private inquiries, kept for 30 days", type_::XS_MEDIUM, t.foreground))
+                                .child(label(text.clone(), type_::SM_13, t.foreground).wrap().selectable(true));
+                        }}
+                    }
+                    r = r.child(actions);
                 }
                 list=list.child(r);
             }

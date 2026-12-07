@@ -1,27 +1,61 @@
 # Roadmap (current; max 3 active milestones)
 
-Updated 2026-11-15. Product and UI work happens in the macOS app
+Updated 2026-11-30. Product and UI work happens in the macOS app
 (`apps/desktop`, Rust + Rune). The web app (`apps/web`) keeps working against
 the same API but gets no new UI unless asked for by name.
 
-1. The agent does the work from a website and a goal. The person gives only
-   the URL and what they want in the chat; the agent drafts, edits and, with
-   approval, publishes. In place: artifacts in tabs beside the chat and edited
-   from it, steering a running turn, blanks the agent asks about. Not yet
-   dependable end to end; making it so comes before anything else. Next:
-   putting an approved artifact live on a connected site from the chat.
-2. Close the dogfood loop. Run OpenRecord on OpenRecord from the desktop app,
-   end to end, then decide whether to restart the paid-pilot plan below.
-3. Ship the desktop app, only once 1 and 2 hold up. The Desktop workflow
-   already builds a disk image; the first `desktop-v0.1.0` tag, Developer ID
-   signing and notarization wait until the product is usable.
+Product contract: [campaign-wedge-v1.md](campaign-wedge-v1.md).
 
-Paused, not dropped (the roadmap of 2026-10-07): the first 3 paid pilots
-($750 audit offer, 3 to 5 companies with 20 to 30 problems each) and the
-intervention corpus V1 that depended on them.
+## Positioning
 
-Everything else: BACKLOG (before/after compare, matcher study,
-portfolio/agency UI, billing/teams, SOC2, additional providers, Truth Delivery
-scope decision, website fix-or-remove, positioning model) or FROZEN (Jev
-productization, browser crawling, autonomous remediation without approval,
-scores) until customer evidence reactivates it.
+OpenRecord is a headless campaign operator beside the business owner: agents
+prepare work, humans approve, delivery lands on the company's own site or
+property, outcomes are read from connected tools (GA4, Stripe, CRM later).
+
+Hosted campaign pages remain a **fallback** for businesses with no connected
+site—not the default go-to-market path. Do not build CRM features on hosted
+inquiries.
+
+## Milestone 1 — One dependable loop (GitHub first)
+
+The person gives a URL and goal in chat; the agent drafts a campaign and
+artifacts; an approved change goes **live on their site**; the owner
+distributes with tracked links; results are readable enough for
+`propose_campaign_review`.
+
+**First adapter: GitHub** (OpenRecord dogfood on its own repo). WordPress is
+more complete in code but second in sequence so we test on a real site we run
+every week. Next engineering on the repo path: campaign-bound delivery (like
+WordPress today), landing-page-scale changes beyond title/meta, live check after
+deploy.
+
+Agent reliability, artifacts beside chat, steering, and blanks stay in scope.
+Nothing else is merge-critical until this path is boring on dogfood.
+
+## Milestone 2 — Measurement that earns a verdict
+
+Per-campaign attribution: tracked links, GA4 signups or visits in the campaign
+window, Stripe customers when connected, keep/change/stop with explicit limits.
+This is the paid value; workflow alone is not enough.
+
+## Milestone 3 — Dogfood then ship desktop
+
+Run OpenRecord on OpenRecord end to end in the desktop app (milestone 1 + 2),
+then decide whether to restart the paused paid-pilot plan. Ship
+`desktop-v0.1.0` only after that holds up (Developer ID signing and
+notarization wait until the product is usable).
+
+## Next after the milestones (backlog) — Headless and SMB parity
+
+- MCP (or equivalent) so coding agents can read campaigns and results once the
+  loop works.
+- WordPress/Webflow: same campaign loop as GitHub for SMB customers.
+
+Paused, not dropped (2026-10-07): the first 3 paid pilots ($750 audit offer,
+3–5 companies) and intervention corpus V1.
+
+Everything else: BACKLOG (before/after compare, matcher study, portfolio/agency
+UI, billing/teams, SOC2, additional providers, Truth Delivery scope decision,
+website fix-or-remove) or FROZEN (Jev productization, browser crawling,
+autonomous remediation without approval, scores) until customer evidence
+reactivates it.

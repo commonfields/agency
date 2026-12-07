@@ -35,7 +35,7 @@ suite("ad and listing connections over HTTP and for the agent (scripted Meta and
     const accountId = String((await pool.query("INSERT INTO accounts(name) VALUES('TEST Ads') RETURNING id")).rows[0].id)
     const userId = String((await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST-only') RETURNING id", [`ads-${randomUUID()}@example.test`])).rows[0].id)
     await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [accountId, userId])
-    const cookie = String((await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [accountId, userId])).rows[0].id)
+    const cookie = String((await pool.query("INSERT INTO sessions(id,account_id,user_id,expires_at,token_digest) SELECT u,$1::uuid,$2::uuid,now()+interval '1 hour',encode(sha256(convert_to(u::text,'UTF8')),'hex') FROM gen_random_uuid() u RETURNING id", [accountId, userId])).rows[0].id)
     return { accountId, userId, cookie }
   }
   type Acct = Awaited<ReturnType<typeof account>>
@@ -83,7 +83,7 @@ suite("ad and listing connections over HTTP and for the agent (scripted Meta and
     expect(before.data).toMatchObject({ status: "NOT_CONNECTED" })
 
     const status = await ok<{ providers: Record<string, { configured: boolean; reason?: string }> }>(call(a, "GET", `/api/ads/clients/${ba}`))
-    expect(status.providers).toEqual({ meta: { configured: true }, google_ads: { configured: false, reason: "MISSING_APP" }, google_business: { configured: false, reason: "MISSING_APP" } })
+    expect(status.providers).toEqual({ meta: { configured: true }, google_ads: { configured: false, reason: "MISSING_APP" }, google_business: { configured: false, reason: "MISSING_APP" }, linkedin: { configured: false, reason: "MISSING_APP" } })
     const { authorizationUrl } = await ok<{ authorizationUrl: string }>(call(a, "POST", "/api/ads/connect", { provider: "meta", businessId: ba }))
     const state = new URL(authorizationUrl).searchParams.get("state")!
     expect(new URL(authorizationUrl).searchParams.get("scope")).toBe("ads_read")

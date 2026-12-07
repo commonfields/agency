@@ -14,19 +14,29 @@
 import type { ToolDeclaration } from "./agent-registry.js"
 import { CAPABILITY_MANIFESTS } from "./capabilities/catalog.js"
 
-/** Input schemas larger than this are sent only once a tool is expanded. */
+/** Input schemas larger than this are sent only once a tool is expanded. A tool that saves or prepares
+ * defers from a smaller size than one that only reads, so a read can always be called straight away. */
 export const LAZY_SCHEMA_BYTES = 900
-const CARD_SENTENCE_CHARS = 240
+const LAZY_WRITE_SCHEMA_BYTES = 600
+/** Tools nearly every chat needs keep their real schema on the card, whatever its size. */
+const ALWAYS_INLINE = new Set(["leave_blank", "read_artifact"])
+const READS = new Set(CAPABILITY_MANIFESTS.filter(m => m.sideEffect === "none").map(m => m.id))
+const CARD_SENTENCE_CHARS = 200
 const MAX_DETAILS = 6
 
 const NEAR_MISS = new Map(CAPABILITY_MANIFESTS.map(m => [m.id, m.whenNotToUse]))
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8")
 
+/** A long first sentence ends at its last clause break that leaves at least this much, instead of mid-word. */
+const CARD_CLAUSE_MIN = 100
 const firstSentence = (text: string) => {
   const flat = text.replace(/\s+/g, " ").trim()
   const end = flat.search(/[.!?](?:\s|$)/)
   const sentence = end < 0 ? flat : flat.slice(0, end + 1)
-  return sentence.length > CARD_SENTENCE_CHARS ? `${sentence.slice(0, CARD_SENTENCE_CHARS - 1)}…` : sentence
+  if (sentence.length <= CARD_SENTENCE_CHARS) return sentence
+  const head = sentence.slice(0, CARD_SENTENCE_CHARS - 1)
+  const brk = Math.max(head.lastIndexOf(": "), head.lastIndexOf("; "), head.lastIndexOf(" ("), head.lastIndexOf(", "))
+  return `${(brk >= CARD_CLAUSE_MIN ? head.slice(0, brk) : head).trimEnd()}…`
 }
 
 // Effect writes a title and a description for every refinement ("maxLength(300)",
@@ -34,6 +44,10 @@ const firstSentence = (text: string) => {
 // says it (maxLength: 300). The model reads the keyword; the pair only costs bytes.
 const GENERATED_TITLE = /^(int|positive|negative|nonNegative|unknown|[a-zA-Z]+\(.*\))$/
 const GENERATED_DESCRIPTION = /^(an? (string|number|integer|array|positive|non-negative|negative)\b.*)?$/
+// The same for a UUID or a pattern, whose label has no title beside it.
+const repeatsKeyword = (o: Record<string, unknown>, text: string) =>
+  (o["format"] === "uuid" && text === "a Universally Unique Identifier")
+  || (typeof o["pattern"] === "string" && text === `a string matching the pattern ${o["pattern"]}`)
 const withoutGenerated = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(withoutGenerated)
   if (value === null || typeof value !== "object") return value
@@ -41,6 +55,7 @@ const withoutGenerated = (value: unknown): unknown => {
   const generated = typeof o["title"] === "string" && GENERATED_TITLE.test(o["title"])
   return Object.fromEntries(Object.entries(o)
     .filter(([k, v]) => !(generated && (k === "title" || (k === "description" && typeof v === "string" && GENERATED_DESCRIPTION.test(v)))))
+    .filter(([k, v]) => !(k === "description" && typeof v === "string" && repeatsKeyword(o, v)))
     .map(([k, v]) => [k, k === "properties" || k === "patternProperties" || k === "$defs" || k === "definitions"
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([p, s]) => [p, withoutGenerated(s)]))
       : withoutGenerated(v)]))
@@ -56,7 +71,8 @@ const withoutSchemaIds = (schema: unknown) => {
 /** Registered tools have a card; session and extension tools are always declared whole. */
 export const hasCard = (tool: ToolDeclaration) => NEAR_MISS.has(tool.name)
 
-export const hasLazySchema = (tool: ToolDeclaration) => NEAR_MISS.has(tool.name) && bytes(tool.parametersJsonSchema) > LAZY_SCHEMA_BYTES
+export const hasLazySchema = (tool: ToolDeclaration) => NEAR_MISS.has(tool.name) && !ALWAYS_INLINE.has(tool.name)
+  && bytes(tool.parametersJsonSchema) > (READS.has(tool.name) ? LAZY_SCHEMA_BYTES : LAZY_WRITE_SCHEMA_BYTES)
 
 /** The card for one tool. Tools without catalog metadata (session and extension tools) are declared whole. */
 export const toolCard = (tool: ToolDeclaration): ToolDeclaration => {

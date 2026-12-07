@@ -8,11 +8,13 @@ import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { HARNESS_NAMES, HarnessDriver, type HarnessJobResult, type HarnessReport } from "@openrecord/contracts"
 import { LocalInstance, executableFor, execute, probe } from "./adapters.js"
+import { cursorSdk } from "./cursor-sdk.js"
 import { sessions } from "./sessions.js"
 import { UsageLimits } from "./limits.js"
 import { BridgeClient, serverOrigin } from "./client.js"
 import { BridgeFailure, driverEnvironment } from "./process.js"
 import { CLIPROXY_DEFAULT_KEY_ENV, CLIPROXY_DEFAULT_URL, cliProxyOrigin } from "./cliproxy.js"
+import { withMediaBytes } from "./images.js"
 
 const Config = Schema.Struct({
   server: Schema.String,
@@ -147,9 +149,16 @@ export async function main(args = process.argv.slice(2)) {
       throw new BridgeSetupError("Choose --driver codex|claude|opencode|cursor or --instance from local configuration")
     if (instance.driver === "cliproxy")
       throw new BridgeSetupError("Sign in to providers in CLIProxyAPI itself (for example: cli-proxy-api --claude-login)")
+    if (instance.driver === "cursor") {
+      // Cursor signs in through its SDK: a browser sign-in that stores a user key for this computer.
+      const { Cursor } = await cursorSdk().catch(() => { throw new BridgeSetupError("Cursor's SDK is not installed next to this bridge") })
+      const result = await Cursor.auth.login({ onLoginUrl: url => log(`if the browser did not open, sign in here: ${url}`) })
+      log(`signed in to Cursor${result.email ? ` as ${result.email}` : ""}: refresh the provider in OpenRecord`)
+      return
+    }
     const loginDriver = instance.driver
     const binary = await executableFor(instance)
-    const commands = { codex: ["login"], claude: ["auth", "login"], opencode: ["auth", "login"], cursor: ["login"] }
+    const commands = { codex: ["login"], claude: ["auth", "login"], opencode: ["auth", "login"] }
     const env = driverEnvironment(loginDriver)
     if (instance.home) {
       if (instance.driver === "codex") env["CODEX_HOME"] = instance.home
@@ -232,13 +241,21 @@ async function run(config: Config, releaseLock?: () => Promise<void>) {
             let result: HarnessJobResult
             try {
               if (!instance) throw new BridgeFailure("UNAVAILABLE")
-              result = { lease: job.lease, kind: "completed", answer: await execute(instance, job, signal, onThought) }
+              result = { lease: job.lease, kind: "completed", answer: await execute(instance, await withMediaBytes(job, upload => client.media(job.id, job.lease, upload)), signal, onThought) }
               limits.clear(job.localId)
             } catch (e) {
               const reason = e instanceof BridgeFailure ? e.reason : "UNAVAILABLE"
               result = { lease: job.lease, kind: "failed", reason }
-              if (reason === "RATE_LIMITED") limits.hit(job.localId)
-              if (reason === "RATE_LIMITED" || reason === "UNAUTHENTICATED")
+              // What the provider said stays on this computer, in the bridge's log.
+              const said = e instanceof BridgeFailure ? e.diagnostic?.message : undefined
+              log(`${job.driver} run failed (${reason})${said ? `: ${said}` : ""}`)
+              // OpenCode and CLIProxyAPI reach many providers, and a free
+              // model's burst cap is that model's, not the connection's: only
+              // the call fails. A subscription (Claude Code, Codex, Cursor)
+              // has one limit for every model, so the connection is held.
+              const oneLimit = job.driver !== "opencode" && job.driver !== "cliproxy"
+              if (reason === "RATE_LIMITED" && oneLimit) limits.hit(job.localId)
+              if ((reason === "RATE_LIMITED" && oneLimit) || reason === "UNAUTHENTICATED")
                 reports = reports.map((report) =>
                   report.localId === job.localId
                     ? {

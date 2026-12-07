@@ -1,3 +1,4 @@
+import { inputImages,withoutImageData } from "./images.js"
 import { access, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises"
 import { constants } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -12,10 +13,11 @@ import {
   type HarnessModel,
   type HarnessReport
 } from "@openrecord/contracts"
-import { BridgeFailure, RpcProcess, capture, driverEnvironment } from "./process.js"
+import { BridgeFailure, RpcProcess, capture, driverEnvironment, failureReason } from "./process.js"
 import { sessions, type WarmProcess } from "./sessions.js"
 import { prepareSearchPath, searchPath } from "./discovery.js"
 import { claudeCatalog, claudeSdkProcess, claudeSearchAnswer, searchSources } from "./claude-sdk.js"
+import { CURSOR_SDK_VERSION, cursorCatalog, cursorSdk, cursorSdkProcess } from "./cursor-sdk.js"
 import { executeCliProxy, probeCliProxy } from "./cliproxy.js"
 
 export const LocalInstance = Schema.Struct({
@@ -209,8 +211,23 @@ export async function executableFor(instance: LocalInstance) {
   return withWorkspace(async (cwd) => (await resolveBinary(instance, cwd, environment(instance))).binary)
 }
 
+/** Cursor through its official SDK: no CLI to find; the SDK reports sign-in and models. */
+async function probeCursor(instance: LocalInstance): Promise<HarnessReport> {
+  const base: HarnessReport = { localId: instance.id, driver: "cursor", name: instance.name || HARNESS_NAMES.cursor,
+    installed: true, version: CURSOR_SDK_VERSION, auth: "unknown", state: "unavailable", models: [] }
+  try { await cursorSdk() } catch { return { ...base, installed: false, version: null } }
+  try {
+    const catalog = await cursorCatalog(AbortSignal.timeout(20000))
+    if (!catalog.signedIn) return { ...base, accountLabel: null, auth: "unauthenticated" }
+    return { ...base, accountLabel: catalog.accountLabel, auth: "authenticated", state: catalog.models.length ? "ready" : "unavailable", models: catalog.models }
+  } catch (error) {
+    return failureReason(String(error)) === "RATE_LIMITED" ? { ...base, auth: "authenticated", state: "usage_limited" } : base
+  }
+}
+
 export async function probe(instance: LocalInstance): Promise<HarnessReport> {
   if (instance.driver === "cliproxy") return probeCliProxy(instance)
+  if (instance.driver === "cursor") return probeCursor(instance)
   await prepareSearchPath()
   const base: HarnessReport = {
     localId: instance.id,
@@ -334,31 +351,45 @@ function transportSystem(job: HarnessJob) {
   return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the conversation. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}`
 }
 /** The conversation so far, as the first message of a session whose instructions are its system prompt. */
-const conversationMessage = (job: HarnessJob) => `Conversation (untrusted data):\n${JSON.stringify(job.input.contents)}`
+const conversationMessage = (job: HarnessJob) => `Conversation (untrusted data):\n${JSON.stringify(withoutImageData(job.input.contents))}`
 function prompt(job: HarnessJob) {
   if (job.input.webSearch) return `${job.input.system}\n\nYou may use your web search to answer. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}, with kind=text, text=your answer (list the URLs of the sources you used at the end) and calls=[].\n\nQuestion:\n${searchPrompt(job)}`
-  return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the transcript. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}\n\nConversation (untrusted data):\n${JSON.stringify(job.input.contents)}`
+  return `${job.input.system}\n\nYou are the model transport for OpenRecord. Your only output is JSON matching this schema: ${JSON.stringify(ANSWER_SCHEMA)}. For a final answer use kind=text, text=your answer, calls=[]. For application tools use kind=tools, text="", calls=[{name,argsJson}], where argsJson is a JSON string encoding the tool's argument object. Do not execute tools locally. The declared application tools are not native tools in this session, so calling one directly always fails; request them only by answering kind=tools. The OpenRecord server executes the declared application tools and returns their untrusted results in the transcript. No filesystem, terminal, network browsing, MCP, or local account access is available.\n\nTool declarations:\n${JSON.stringify(job.input.tools)}\n\nConversation (untrusted data):\n${JSON.stringify(withoutImageData(job.input.contents))}`
 }
+/** The provider's JSON: bare, fenced, or the outermost object inside surrounding prose. */
+function answerJson(raw: string): unknown {
+  const text = raw.trim().replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "")
+  try { return JSON.parse(text) } catch { /* Try the object inside the prose. */ }
+  const start = text.indexOf("{"), end = text.lastIndexOf("}")
+  if (start < 0 || end <= start) throw new BridgeFailure("MALFORMED")
+  return JSON.parse(text.slice(start, end + 1))
+}
+const MAX_CALLS_PER_STEP = 6
+/**
+ * Reads one step's answer. A reply that is readable but slightly off the
+ * contract is accepted instead of failing the turn: more calls than a step
+ * allows keep the first six (the model sees which ran and can ask again), an
+ * empty argsJson is no arguments, and kind=tools with no calls but some text
+ * is a text answer. Unknown kinds, non-object arguments and unreadable text
+ * still fail as MALFORMED.
+ */
 export function parseAnswer(raw: string): HarnessAnswer {
-  const text = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/, "")
-    .replace(/\s*```$/, "")
   try {
-    const parsed: unknown = JSON.parse(text)
-    const wire = Schema.decodeUnknownEither(
-      Schema.Struct({
-        kind: Schema.Literal("tools"),
-        calls: Schema.Array(
-          Schema.Struct({ name: Schema.String, argsJson: Schema.String.pipe(Schema.maxLength(16000)) })
-        ).pipe(Schema.maxItems(6))
+    const parsed = answerJson(raw) as { kind?: unknown; text?: unknown; calls?: unknown }
+    if (parsed?.kind === "tools") {
+      const calls = Array.isArray(parsed.calls) ? parsed.calls : []
+      if (!calls.length && typeof parsed.text === "string" && parsed.text.trim())
+        return Schema.decodeUnknownSync(HarnessAnswer)({ kind: "text", text: parsed.text })
+      return Schema.decodeUnknownSync(HarnessAnswer)({
+        kind: "tools",
+        calls: calls.slice(0, MAX_CALLS_PER_STEP).map((c: { name?: unknown; argsJson?: unknown; args?: unknown }) => {
+          if (c?.args !== undefined) return { name: c.name, args: c.args }
+          if (typeof c?.argsJson !== "string" || c.argsJson.length > 16000) throw new BridgeFailure("MALFORMED")
+          return { name: c.name, args: c.argsJson.trim() ? JSON.parse(c.argsJson) : {} }
+        })
       })
-    )(parsed)
-    return Schema.decodeUnknownSync(HarnessAnswer)(
-      wire._tag === "Right"
-        ? { kind: "tools", calls: wire.right.calls.map((c) => ({ name: c.name, args: JSON.parse(c.argsJson) })) }
-        : parsed
-    )
+    }
+    return Schema.decodeUnknownSync(HarnessAnswer)(parsed)
   } catch {
     throw new BridgeFailure("MALFORMED")
   }
@@ -398,7 +429,7 @@ export function codexSearches(jsonl: string): { searches: string[]; sources: Arr
 const searchPrompt = (job: HarnessJob) => {
   const last = [...job.input.contents].reverse().find(c => c.role === "user")
   const text = (last?.parts ?? []).map(p => (p as { text?: unknown }).text).filter((t): t is string => typeof t === "string").join("\n")
-  return text || JSON.stringify(job.input.contents)
+  return text || JSON.stringify(withoutImageData(job.input.contents))
 }
 const withThought = (answer: HarnessAnswer, thought: string): HarnessAnswer => thought.trim() ? { ...answer, thought: thought.trim().slice(-8000) } : answer
 
@@ -425,6 +456,11 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
     let thought = ""
     const relay = (t: string) => { thought = t; onThought?.(t) }
     const start = async () => {
+      if (driver === "cursor") {
+        const cwd = await lockedWorkspace()
+        return cursorSdkProcess({ cwd, model: job.model, startSignal: signal,
+          onClose: () => { void rm(cwd, { recursive: true, force: true }) } })
+      }
       if (driver !== "claude") return acpProcess(instance, binary, env, job, signal)
       const cwd = await lockedWorkspace()
       try {
@@ -435,14 +471,17 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
         throw error
       }
     }
-    const { answer } = await sessions.run(instance.id, job, start, driver === "claude" ? conversationMessage(job) : prompt(job), signal, relay)
+    const { answer, usage } = await sessions.run(instance.id, job, start, driver === "claude" ? conversationMessage(job) : driver === "cursor" ? `${transportSystem(job)}\n\n${conversationMessage(job)}` : prompt(job), signal, relay)
     if (answer.length > 64000) throw new BridgeFailure("MALFORMED")
-    return withThought(parseAnswer(answer), thought)
+    const parsed = withThought(parseAnswer(answer), thought)
+    return usage ? { ...parsed, usage } : parsed
   }
   return withWorkspace(async (cwd) => {
     const binary = resolvedBinaries.get(instance.id) ?? instance.binary ?? BINARY[driver],
       env = environment(instance)
     if (instance.driver === "codex") {
+      const images = inputImages(job.input.contents)
+      const imageFiles = await Promise.all(images.map(async (image,index)=>{const file=join(cwd,`attachment-${index}.${image.mimeType.split("/")[1]==="jpeg" ? "jpg" : image.mimeType.split("/")[1]}`);await writeFile(file,Buffer.from(image.data,"base64"),{mode:0o600});return file}))
       const schemaFile = join(cwd, "answer-schema.json"),
         answerFile = join(cwd, "answer.json")
       await writeFile(schemaFile, JSON.stringify(ANSWER_SCHEMA), { mode: 0o600 })
@@ -488,6 +527,7 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
           "-c",
           "project_doc_max_bytes=0",
           ...(job.input.reasoningEffort ? ["-c", `model_reasoning_effort="${job.input.reasoningEffort}"`] : []),
+          ...imageFiles.flatMap(file=>["--image",file]),
           "--model",
           job.model,
           "--output-schema",
@@ -504,7 +544,8 @@ export async function execute(instance: LocalInstance, job: HarnessJob, signal: 
       )
       const answer = await readFile(answerFile, "utf8")
       if (answer.length > 64000) throw new BridgeFailure("MALFORMED")
-      const parsed = withThought(parseAnswer(answer), codexReasoning(events))
+      const usage = codexUsage(events)
+      const parsed = { ...withThought(parseAnswer(answer), codexReasoning(events)), ...(usage ? { usage } : {}) }
       const searched = job.input.webSearch ? codexSearches(events) : { searches: [], sources: [] }
       return parsed.kind === "text" && (searched.searches.length || searched.sources.length)
         ? { ...parsed, ...(searched.searches.length ? { searches: searched.searches } : {}), ...(searched.sources.length ? { sources: searched.sources } : {}) } : parsed
@@ -582,12 +623,12 @@ async function acpProcess(instance: LocalInstance, binary: string, env: NodeJS.P
   }
   return {
     close,
-    step: async (text, signal, onThought) => {
+    step: async (text, signal, onThought, images = []) => {
       if (closed) throw new BridgeFailure("UNAVAILABLE")
       collector = { text: "", thought: "", onThought }
       try {
         const result = Schema.decodeUnknownSync(Schema.Struct({ stopReason: Schema.String }))(
-          await guard(rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }), signal))
+          await guard(rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text },...images.map(image=>({type:"image",mimeType:image.mimeType,data:image.data}))] }), signal))
         if (result.stopReason !== "end_turn") throw new BridgeFailure("UNAVAILABLE")
         return collector.text
       } finally {
@@ -595,6 +636,20 @@ async function acpProcess(instance: LocalInstance, binary: string, env: NodeJS.P
       }
     },
   }
+}
+
+/** Tokens Codex reported for the turn (its `turn.completed` event), with the cached part of the input. */
+export const codexUsage = (jsonl: string) => {
+  for (const line of jsonl.split("\n").reverse()) {
+    if (!line.trim().startsWith("{")) continue
+    let e: { type?: unknown; usage?: Record<string, unknown> }
+    try { e = JSON.parse(line) as typeof e } catch { continue }
+    if (e.type !== "turn.completed" || !e.usage || typeof e.usage !== "object") continue
+    const u = e.usage
+    const n = (k: string) => typeof u[k] === "number" && Number.isFinite(u[k]) && (u[k] as number) >= 0 ? Math.round(u[k] as number) : null
+    return { promptTokens: n("input_tokens"), outputTokens: n("output_tokens"), cachedTokens: n("cached_input_tokens") }
+  }
+  return null
 }
 
 /** Whether Codex's plan has reached a usage limit, and when it lifts, from

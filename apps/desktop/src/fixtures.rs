@@ -8,7 +8,7 @@ use crate::insights::{self, Analytics, Insights, Report, Section, Source, Verdic
 use crate::state::{App, Load, Menu, Page, Screen, Turn, View};
 
 fn business(id: &str, name: &str) -> Business {
-    Business { id: id.into(), name: name.into() }
+    Business { id: id.into(), name: name.into(), sample: false, website_url: None, icon_url: None }
 }
 
 fn ago(minutes: i64) -> Option<String> {
@@ -59,10 +59,38 @@ fn workspace(s: &mut App) {
     s.decisions = decisions();
 }
 
+/// The agent's message behind the first inbox item: prose, a generated view and a diagram.
+const INBOX_MESSAGE: &str = r#"I checked this week's answers against your approved facts. **Three of five** guessed at pricing, and none could describe setup.
+
+```ui
+{"title":"What assistants say about pricing","root":"r","elements":[
+ {"id":"r","type":"column","gap":"md","children":["m","t"]},
+ {"id":"m","type":"row","children":["m1","m2","m3"]},
+ {"id":"m1","type":"metric","label":"Answers that guess pricing","value":"3 of 5","trend":"down"},
+ {"id":"m2","type":"metric","label":"Trial sign-ups","value":184,"trend":"up","hint":"Last 30 days"},
+ {"id":"m3","type":"metric","label":"Pages stating price","value":0,"trend":"flat"},
+ {"id":"t","type":"table","columns":["Assistant","Says","Correct"],"rows":[["ChatGPT","From $99 a month","No"],["Gemini","From $49 a month","Yes"],["Perplexity","Not stated","Unknown"]]}
+]}
+```
+
+Here is where a clear pricing page would sit in the path to a trial:
+
+```mermaid
+flowchart LR
+  A[AI answer] --> B[Pricing page]
+  S[Search result] --> B
+  B --> C{Clear setup steps?}
+  C -- yes --> D[Trial sign-up]
+  C -- no --> E[Leaves]
+```
+
+If you approve, I'll draft the page from your approved facts and set a baseline to measure against."#;
+
 fn decisions() -> Vec<Decision> {
     let northstar = json!({ "id": "b-northstar", "name": "Northstar Analytics" });
     let items = [
-        json!({ "type": "GROWTH_OPPORTUNITY", "business": northstar, "createdAt": ago(90), "conversationId": "c1", "opportunity": {
+        json!({ "type": "GROWTH_OPPORTUNITY", "business": northstar, "createdAt": ago(90), "conversationId": "c1", "agent": {
+            "provider": "claude", "model": "claude-sonnet-5-5", "session": "Next step for the pricing page", "text": INBOX_MESSAGE }, "opportunity": {
             "id": "o1", "title": "Publish a transparent pricing and onboarding guide", "status": "PROPOSED", "revision": 2,
             "problemStatement": "Three of five checked answers guess at pricing. One page with verified prices and setup steps gives assistants something true to quote.",
             "proposedChange": "One public page with each plan's price, what it includes, and the setup steps, built only from approved facts.",
@@ -125,7 +153,7 @@ pub fn agent(s: &mut App) {
     s.chat_id = Some("c1".into());
     s.catalog = Load::Ready(models());
     s.agent_model = Some("i1:claude-sonnet-5-5".into());
-    s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
 }
 
 /// The models the composer offers in scenes.
@@ -142,6 +170,30 @@ fn models() -> Vec<crate::chat::ModelOption> {
 }
 
 /// The reasoning effort picker open, "High" picked.
+/// A guest sent a message from the shared link; it waits for Send or Dismiss.
+pub fn agent_guest(s: &mut App) {
+    agent(s);
+    if let Load::Ready(c) = &mut s.conversation {
+        c.guest_messages.push(crate::api::GuestMessage { id: "g1".into(), name: "Dana from Northstar".into(), text: "Before we publish, can you check what our Google reviews say about pricing?".into() });
+    }
+}
+
+/// The agent asks to connect what it needs: a sign-in and a key, each in its own card.
+pub fn agent_connect(s: &mut App) {
+    agent(s);
+    let northstar = json!({ "id": "b-northstar", "name": "Northstar Analytics" });
+    s.decisions.extend([
+        json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr1", "channel": "google", "name": "Google Analytics and Search Console", "purpose": "To pull last month's visitors and the searches that brought them", "key": null } }),
+        json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr2", "channel": "revenue", "name": "Stripe", "purpose": "To pull last month's revenue and paying customers", "key": null } }),
+        json!({ "type": "CONNECTION_REQUEST", "business": northstar, "createdAt": ago(1), "conversationId": "c1", "request": { "id": "cr3", "channel": "apollo", "name": "Apollo", "purpose": "To find decision makers at the accounts showing buying signals", "key": { "how": "Create an API key", "url": "https://developer.apollo.io/keys", "example": "Your Apollo API key" } } }),
+    ].iter().filter_map(crate::decisions::parse));
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Our metrics".into()), revision: 3, session: None, messages: vec![
+        serde_json::from_value(json!({ "role": "user", "text": "What's our metrics?" })).unwrap(),
+        serde_json::from_value(json!({ "role": "agent", "text": "Could you connect these first? Then I can look into it.",
+            "decisions": [{ "type": "CONNECTION_REQUEST", "id": "cr1" }, { "type": "CONNECTION_REQUEST", "id": "cr2" }, { "type": "CONNECTION_REQUEST", "id": "cr3" }] })).unwrap(),
+    ] });
+}
+
 pub fn agent_reasoning(s: &mut App) {
     agent(s);
     s.reasoning = Some(("i1:claude-sonnet-5-5".into(), "high".into()));
@@ -236,9 +288,23 @@ pub fn agent_compose(s: &mut App) {
             m.context = Some(crate::chat::ContextUse { history_chars: 92_000, budget_chars: 100_000, verbatim: 6, compacted: 4, omitted: 0 });
         }
     }
-    s.queued = vec!["Then draft the FAQ from the approved facts.".into(), "And send me the weekly brief.".into()];
-    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), text: "# Pricing\n\nStarter 49\nTeam 149\n".into() }];
+    let chat = s.chat_id.clone().unwrap_or_default();
+    s.server_queue = Some((chat, crate::chat::ServerQueue { held: false, items: vec![
+        crate::chat::QueuedItem { id: "q1".into(), text: "Then draft the FAQ from the approved facts.".into() },
+        crate::chat::QueuedItem { id: "q2".into(), text: "And send me the weekly brief.".into() },
+    ] }));
+    s.attachments = vec![crate::chat::Attachment { name: "pricing-notes.md".into(), kind: "text/markdown".into(), text: "# Pricing\n\nStarter 49\nTeam 149\n".into(), ..Default::default() }];
     s.composer = rune::TextEdit::new("/camp");
+}
+
+/// A queue paused after the person stopped the turn: the first message offers Resume.
+pub fn agent_queue_held(s: &mut App) {
+    agent_compose(s);
+    s.turn = Turn::Idle;
+    s.composer = rune::TextEdit::new("");
+    if let Some((_, q)) = s.server_queue.as_mut() {
+        q.held = true;
+    }
 }
 
 pub fn agent_archived(s: &mut App) {
@@ -437,6 +503,7 @@ pub fn agent_ui_invalid(s: &mut App) {
 pub fn agent_helper(s: &mut App) {
     agent(s);
     let helper = Conversation {
+        guest_messages: Vec::new(),
         id: "s2".into(),
         title: Some("How others explain onboarding".into()),
         revision: 1,
@@ -494,10 +561,25 @@ fn page(s: &mut App, page: Page) {
 
 pub fn inbox(s: &mut App) {
     page(s, Page::Inbox);
+    s.insights = Load::Ready(insights());
+}
+
+/// A long draft under a long title: the card keeps its size and the draft scrolls.
+pub fn inbox_long(s: &mut App) {
+    inbox(s);
+    if let Some(d) = s.decisions.first_mut() {
+        d.title = "Review buyer-question text. Acceptance does not freeze questions or assert authorization.".into();
+        d.label = "Buyer questions".into();
+        d.sections.clear();
+        let tags = ["category discovery", "problem solving", "alternatives"];
+        d.body = Some(std::iter::once("Proposed buyer questions".to_string())
+            .chain((1..=15).map(|i| format!("{i}. [{}] Which tools show a marketing team what assistants say about their company, and the pages they cite?", tags[(i - 1) / 5])))
+            .collect::<Vec<_>>().join("\n\n"));
+    }
 }
 
 pub fn inbox_wordpress(s: &mut App) {
-    page(s, Page::Inbox);
+    inbox(s);
     s.decision = Some("WORDPRESS_CHANGE:w1".into());
 }
 
@@ -525,13 +607,17 @@ pub fn overview_agent(s: &mut App) {
     s.chat_id = Some("c1".into());
     s.catalog = Load::Ready(models());
     s.agent_model = Some("i1:claude-sonnet-5-5".into());
-    s.conversation = Load::Ready(Conversation { id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
+    s.conversation = Load::Ready(Conversation { guest_messages: Vec::new(), id: "c1".into(), title: Some("Next step for the pricing page".into()), revision: 2, messages: chat_messages(), session: None });
     s.ask_agent("Why did visits from AI assistants dip last week?");
 }
 
 fn section(s: &mut App, sec: Section) {
     overview(s);
     s.section = sec;
+    // AI discovery is the Discovery tab of AI presence now, not an Analytics section.
+    if sec == Section::Answers {
+        s.page = Page::AiDiscovery;
+    }
 }
 
 pub fn overview_answers(s: &mut App) {
@@ -779,6 +865,10 @@ fn insights() -> Insights {
             pages: vec![("Home".into(), 16.0), ("Pricing".into(), 10.0), ("How assistants pick sources".into(), 7.0), ("Quickstart".into(), 5.0), ("Integrations".into(), 3.0)],
             per_minute: (0..30).map(|i| (5.0 + 2.5 * (i as f64 / 3.3).sin().abs()).round()).collect(),
         }),
+        live: vec![
+            crate::insights::LiveChange { day: crate::format::iso_date(crate::format::now() - 12 * 86_400), title: "Pricing".into(), undone: false },
+            crate::insights::LiveChange { day: crate::format::iso_date(crate::format::now() - 4 * 86_400), title: "app/integrations/page.mdx".into(), undone: false },
+        ],
         revenue_data: Some({
             // Thirty days with a weekly rhythm and a gentle climb.
             let day = |i: usize, k: f64| {
@@ -807,6 +897,99 @@ fn insights() -> Insights {
             }
         }),
     }
+}
+
+pub fn ugc_catalog(s: &mut App) {
+    page(s, Page::Ugc);
+    if let Ok(directory) = std::env::var("OPENRECORD_UGC_FIXTURE_COVERS") {
+        for (slug, file) in [
+            ("example-trail", "first.jpg"),
+            ("example-pack", "second.jpg"),
+        ] {
+            if let Ok(bytes) = std::fs::read(std::path::Path::new(&directory).join(file)) {
+                if let Ok(image) = image::load_from_memory(&bytes) {
+                    let rgba = image.thumbnail(500, 900).to_rgba8();
+                    s.ugc_catalog.covers.insert(
+                        slug.into(),
+                        Some(crate::logos::Logo::new(
+                            s.images.as_deref(),
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.into_raw(),
+                        )),
+                    );
+                }
+            }
+        }
+    }
+    s.ugc_catalog.page = Load::Ready(serde_json::from_value(json!({
+        "count": 120, "limited": true,
+        "facets": {
+            "hookType": [{"value": "Tutorial", "count": 48}, {"value": "Listicle", "count": 30}, {"value": "Review", "count": 22}, {"value": "Showcase", "count": 12}, {"value": "Relatable meme", "count": 5}, {"value": "Skit", "count": 2}, {"value": "Comparison", "count": 1}],
+            "style": [{"value": "Photo carousel", "count": 52}, {"value": "Talking head", "count": 40}, {"value": "Text overlay", "count": 28}],
+            "platform": [{"value": "TikTok", "count": 110}, {"value": "Instagram", "count": 10}],
+            "industry": [{"value": "Travel & entertainment", "count": 70}, {"value": "Home & lifestyle", "count": 50}],
+            "creator": [{"value": "Nano (<10K)", "count": 60}, {"value": "Micro (10K–100K)", "count": 40}, {"value": "Mid (100K–1M)", "count": 15}, {"value": "Macro (1M+)", "count": 5}],
+            "category": [{"value": "Acme Outdoors", "count": 18}, {"value": "Northwind Packs", "count": 9}]
+        },
+        "posts": [
+            { "slug": "example-trail", "title": "How I organize a weekend pack", "brand": "Acme Outdoors",
+              "platform": "TikTok", "hook": "Tutorial", "style": "Talking head", "views": 140000,
+              "publishedAt": "2026-12-01", "openingLine": "Packing for two days does not need two bags.",
+              "followers": 12000, "caption": "Two days, one pack. Here is what earns its place.", "region": "US", "likes": 4200, "comments": 86, "saves": 910, "shares": 340,
+              "durationSec": 24, "viewsPerFollower": 11.67, "saveRatePct": 0.65, "creatorSize": "Micro (10K–100K)", "sound": "original sound",
+              "transcript": [{"t":0,"text":"Packing for two days does not need two bags."},{"t":3,"text":"Start with what you will actually use."}],
+              "creator": "trailnotes", "sourceUrl": "https://www.tiktok.com/@trailnotes/video/1234",
+              "coverUrl": "https://www.tiktok.com/@example/video/1/cover.jpg", "videoUrl": null,
+              "url": "https://www.tiktok.com/@example/video/1" },
+            { "slug": "example-pack", "title": "Three ways to pack lighter", "brand": "Acme Outdoors",
+              "platform": "Instagram", "hook": "Listicle", "style": "Photo carousel", "views": 32000,
+              "url": "https://www.tiktok.com/@example/video/2" }
+        ]
+    })).expect("UGC catalog scene"));
+}
+
+pub fn ugc_detail(s: &mut App) {
+    ugc_catalog(s);
+    if let Load::Ready(page) = &s.ugc_catalog.page {
+        s.ugc_catalog.selected = page.posts.first().cloned();
+        if let Some(post) = &s.ugc_catalog.selected {
+            s.ugc_catalog.detail = Load::Ready(crate::ugc::PostDetail { post: post.clone(), related: page.posts.iter().skip(1).cloned().collect() });
+        }
+    }
+}
+pub fn ugc_brands(s: &mut App) {
+    ugc_catalog(s);
+    s.ugc_catalog.section = crate::ugc::Section::Brands;
+    s.ugc_catalog.brands = Load::Ready(serde_json::from_value(json!({"count": 1, "brands": [{
+        "slug": "acme-outdoors", "name": "Acme Outdoors", "category": "Outdoors", "industry": "Travel", "kind": "Product",
+        "about": "Equipment for lighter weekends outside.", "creators": 12, "medianViews": 32000, "posts": 18, "views": 640000, "dataAsOf": "2026-12-01"
+    }]})).expect("UGC brands scene"));
+}
+
+pub fn ugc(s: &mut App) {
+    page(s, Page::Ugc);
+    s.ugc_catalog.section = crate::ugc::Section::Saved;
+    let research: crate::ugc::UgcResearch = serde_json::from_value(json!({
+        "reports": [{
+            "id": "ugc-sample",
+            "question": "Which creator formats should we test for Acme Outdoors?",
+            "observedAt": ago(60),
+            "note": "Hooks and styles are inferred from captions and post metadata. This sample is too small to predict performance.",
+            "sampleSize": 7,
+            "examples": [
+                { "position": 1, "account": "@trailnotes", "caption": "Three things I check before pitching a tent.", "views": 140000, "viewsPerFollower": 11.2, "saveRatePct": 3.6, "hook": "LISTICLE", "style": "PHOTO_CAROUSEL" },
+                { "position": 2, "account": "@campwithjo", "caption": "How to pack for one night without overpacking.", "views": 32000, "viewsPerFollower": 4.8, "saveRatePct": 1.9, "hook": "TUTORIAL", "style": "ORIGINAL_SOUND" }
+            ]
+        }]
+    })).expect("UGC scene");
+    s.ugc_browse.choose_report(&research.reports[0]);
+    s.ugc = Load::Ready(research);
+}
+
+pub fn campaigns_empty(s: &mut App) {
+    page(s, Page::Campaigns);
+    s.campaigns = crate::state::Load::Ready(vec![]);
 }
 
 pub fn campaigns(s: &mut App) {
@@ -946,10 +1129,41 @@ pub fn campaign_open(s: &mut App) {
     }
     s.campaign_open = s.campaigns.ready().and_then(|l| l.first().map(|c| c.id.clone()));
     s.campaign_run_id = s.campaign_open.clone();
+    let on = |d: i64| ago(-d * 24 * 60);
+    let times = |title: &str, added: i64, started: Option<i64>, finished: Option<i64>| crate::api::TaskTimes {
+        task_id: format!("task-{title}"), added: on(added), started: started.and_then(on), finished: finished.and_then(on), ..Default::default()
+    };
+    let timeline = crate::api::CampaignTimeline {
+        tasks: vec![
+            times("Publish the pricing guide", -19, Some(-18), Some(-12)),
+            times("Update pricing facts on the site", -19, Some(-12), Some(-5)),
+            times("Email the trial list", -14, None, Some(-3)),
+            crate::api::TaskTimes { waiting_from: on(-2), ..times("Brand search ads with the new price", -9, Some(-6), None) },
+            times("LinkedIn carousel", -4, None, None),
+        ],
+        days: (0..13).map(|i| crate::api::TimelineDay {
+            day: crate::format::iso_date(crate::format::now() - (12 - i) * 86_400),
+            views: [12.0, 38.0, 64.0, 52.0, 31.0, 22.0, 27.0, 41.0, 46.0, 96.0, 71.0, 48.0, 39.0][i as usize],
+            inquiries: [0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.0, 2.0, 1.0, 4.0, 3.0, 1.0, 1.0][i as usize],
+        }).collect(),
+    };
+    s.campaign_timeline = s.campaign_open.clone().map(|id| (id, timeline));
+    let source = |source: &str, medium: &str, sessions: u64, key_events: u64| crate::api::TrafficSource { source: source.into(), medium: medium.into(), sessions, key_events };
+    let link = |title: &str, channel: &str, src: &str, medium: &str| crate::api::TrackedLink { title: title.into(), channel: channel.into(),
+        url: Some(format!("https://northstar.test/pricing-guide?utm_source={src}&utm_medium={medium}&utm_campaign=or-3f2a1b9c")) };
+    s.campaign_results = s.campaign_open.clone().map(|id| (id, crate::api::CampaignResults {
+        traffic: crate::api::CampaignTraffic { status: "READ".into(), campaign_tag: "or-3f2a1b9c".into(), sessions: 412, key_events: 23,
+            date_start: crate::format::iso_date(crate::format::now() - 18 * 86_400), thresholded: false,
+            sources: vec![source("linkedin", "social", 214, 13), source("newsletter", "email", 151, 9), source("x", "social", 47, 1)] },
+        tracking: crate::api::CampaignTracking { campaign_tag: "or-3f2a1b9c".into(), destination: Some("https://northstar.test/pricing-guide".into()),
+            links: vec![link("Email the trial list", "EMAIL", "newsletter", "email"), link("LinkedIn carousel", "SOCIAL", "linkedin", "social")] },
+    }));
     s.campaign_runs = Load::Ready(vec![crate::api::CampaignRun {
         campaign_revision: 4, status: "WAITING_FOR_APPROVAL".into(), stale: false,
-        tasks: vec![crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into() },
-            crate::api::CampaignRunTask { title: "Email the trial list".into(), state: "HUMAN_HANDOFF".into(), next: "Give the owner the draft and channel handoff.".into() }],
+        tasks: vec![crate::api::CampaignRunTask { title: "LinkedIn launch post".into(), state: "SCHEDULED".into(), next: "Approved; waiting for the scheduled publishing job. Campaign results will distinguish visits from conversions.".into(),
+            task_id: Some("22222222-2222-4222-8222-222222222222".into()), account_action_id: Some("33333333-3333-4333-8333-333333333333".into()), tracked_link: Some("https://northstar.test/pricing-guide?utm_source=linkedin&utm_medium=social&utm_campaign=or-test&utm_content=22222222".into()), ..Default::default() },
+            crate::api::CampaignRunTask { title: "Pricing guide".into(), state: "WAITING_FOR_APPROVAL".into(), next: "Review the exact linked WordPress change before publication.".into(), ..Default::default() },
+            crate::api::CampaignRunTask { title: "Email the trial list".into(), state: "HUMAN_HANDOFF".into(), next: "Give the owner the draft and channel handoff.".into(), ..Default::default() }],
     }]);
 }
 
@@ -1007,7 +1221,22 @@ pub fn ai_answer(s: &mut App) {
         supersedes_id: None,
     }];
     let mut a = crate::state::AnswerView::fixture(issue.claim_id.clone());
-    a.detail = Load::Ready(crate::api::AnswerDetail { issue, facts: answer_facts(), actions });
+    // As the app prefills it when the answer loads: the saved rating, facts and note.
+    a.reviewing = true;
+    a.verdict = Some("CONTRADICTED");
+    a.facts.insert("f2".into());
+    a.notes = rune::TextEdit::new(issue.notes.clone().unwrap_or_default());
+    let side = |text: &str, days: i64| crate::api::LoopSide { answer_text: text.into(), collected_at: ago(60 * 24 * days).unwrap_or_default(), provider: "openai".into() };
+    let fix = crate::api::FixLoop {
+        reobservation_attempts: vec![crate::api::LoopAttempt { intervention_id: Some("a1".into()), state: "COMPLETED".into(), queued_at: ago(60), completed_at: ago(50), failure_detail_safe: None }],
+        latest_comparison: Some(crate::api::LoopComparison {
+            before: side("Northstar does not integrate with Salesforce. Teams usually export CSV files instead.", 6),
+            after: side("Northstar integrates with Salesforce, HubSpot and Slack, according to its integrations page.", 0),
+            display_copy: "AI answer changed afterward".into(),
+            comparability_explanation: "Same question, assistant and model before and after.".into(),
+        }),
+    };
+    a.detail = Load::Ready(crate::api::AnswerDetail { issue, facts: answer_facts(), actions, fix: Some(fix) });
     s.answer = Some(a);
 }
 
@@ -1020,12 +1249,13 @@ pub fn ai_answer_review(s: &mut App) {
     a.verdict = Some("INSUFFICIENT_EVIDENCE");
     a.facts.insert("f1".into());
     a.recording = true;
-    a.detail = Load::Ready(crate::api::AnswerDetail { issue, facts: answer_facts(), actions: vec![] });
+    a.detail = Load::Ready(crate::api::AnswerDetail { issue, facts: answer_facts(), actions: vec![], fix: None });
     s.answer = Some(a);
 }
 
 pub fn channels(s: &mut App) {
     s.channel_status = Load::Ready(crate::channel_status::Status {
+        research: vec![],
         measure: vec![
             crate::channel_status::read_search_console(&serde_json::json!({ "configured": true, "binding": { "siteUrl": "sc-domain:northstar.test" }, "connections": [] })),
             crate::channel_status::Row { key: "revenue", mark: "stripe", title: "Stripe", purpose: "Revenue and new customers, so results are counted in money.", identity: None, state: Some(crate::channel_status::State::Available) },
@@ -1061,7 +1291,7 @@ pub fn collapsed(s: &mut App) {
 pub fn account_update(s: &mut App) {
     inbox(s);
     s.update = crate::update::Update::Available(crate::update::Release { version: "0.2.0".into(), dmg_url: String::new(), page_url: String::new() });
-    s.menu = Some(Menu::Account);
+    s.open_settings(crate::state::SettingsPage::General);
 }
 
 pub fn agent_find(s: &mut App) {
@@ -1071,12 +1301,19 @@ pub fn agent_find(s: &mut App) {
 
 pub fn business_menu(s: &mut App) {
     inbox(s);
-    s.menu = Some(Menu::Businesses);
+    s.open_business_picker();
+    // Every business shows the fixture's AI-answer line, hovered or not.
+    let a = insights().analytics.ok();
+    for b in s.businesses.clone() {
+        if let Some(a) = a.clone() {
+            s.trends.insert(b.id, (s.days, crate::state::Load::Ready(a)));
+        }
+    }
 }
 
 pub fn account_menu(s: &mut App) {
     inbox(s);
-    s.menu = Some(Menu::Account);
+    s.open_settings(crate::state::SettingsPage::General);
 }
 
 pub fn usage(s: &mut App) {
@@ -1090,6 +1327,7 @@ pub fn usage(s: &mut App) {
         tokens_out: Some(o),
         usd,
         priced: usd.is_some(),
+        cache_hit: if p == "claude" { Some(0.82) } else if usd.is_some() { Some(0.41) } else { None },
     };
     s.usage = Load::Ready(crate::account::Usage {
         days: 30,
@@ -1099,6 +1337,8 @@ pub fn usage(s: &mut App) {
         tokens: Some(18_400_000.0),
         tokens_in: Some(16_900_000.0),
         tokens_out: Some(1_500_000.0),
+        cached: Some(11_200_000.0),
+        cache_hit: Some(0.66),
         without_counts: 0.0,
         usd: Some(41.37),
         unpriced: 12.0,
@@ -1195,14 +1435,36 @@ pub fn agent_artifact(s: &mut App) {
 }
 pub fn channels_wordpress(s: &mut App) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::WordPress,
+    s.channel_setup = Some(crate::channel_setup::Setup { mcp_reviewed_actions:false, expanded_action:None, workflow_trigger: "MANUAL", workflow_form: false, workflow_polled_at: std::time::Instant::now(), workflow_fetching: false, workflow_run: None, workflow_request_key: "00000000-0000-4000-8000-000000000002".into(), workflow_hook: rune::TextEdit::new("").secure(), workflow_hook_id: None, task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::WordPress,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, choices: vec![], warning: None }),
         site: rune::TextEdit::new("https://northstar.test"), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
         busy: false, authorizing: false, error: None, confirming_disconnect: false });
 }
+/// A direct research provider with an explicitly granted account key; no network.
+pub fn channels_registered_tools(s: &mut App) {
+    channels(s);
+    s.channel_setup = Some(crate::channel_setup::Setup { mcp_reviewed_actions:false, expanded_action:None, workflow_trigger: "MANUAL", workflow_form: false, workflow_polled_at: std::time::Instant::now(), workflow_fetching: false, workflow_run: None, workflow_request_key: "00000000-0000-4000-8000-000000000002".into(), workflow_hook: rune::TextEdit::new("").secure(), workflow_hook_id: None, task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::NativeTools,
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-tool".into(), id: "fixture-tool".into(), title: "Company research · revision 2".into(), bound: true },
+        ] }), site: rune::TextEdit::new("gtm.accounts"), username: rune::TextEdit::new("Buyer accounts"), secret: rune::TextEdit::new("Find matching company accounts before contact enrichment"),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
+pub fn channels_shared_research(s: &mut App) {
+    channels(s);
+    if let Load::Ready(status) = &mut s.channel_status {
+        status.research.push(crate::channel_status::Row { key: "apollo", mark: "apollo", title: "Apollo", purpose: "Target companies, hiring and decision-maker research.", identity: None, state: Some(crate::channel_status::State::Connected) });
+    }
+    s.channel_setup = Some(crate::channel_setup::Setup { mcp_reviewed_actions:false, expanded_action:None, workflow_trigger: "MANUAL", workflow_form: false, workflow_polled_at: std::time::Instant::now(), workflow_fetching: false, workflow_run: None, workflow_request_key: "00000000-0000-4000-8000-000000000002".into(), workflow_hook: rune::TextEdit::new("").secure(), workflow_hook_id: None, task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Research("apollo"),
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
+            crate::channel_setup::Choice { connection: "fixture-shared".into(), id: "fixture-shared".into(), title: "Agency research".into(), bound: true },
+        ] }), site: rune::TextEdit::new(""), username: rune::TextEdit::new(""), secret: rune::TextEdit::new("").secure(),
+        busy: false, authorizing: false, error: None, confirming_disconnect: false });
+}
+
 pub fn channels_google(s: &mut App) {
     channels(s);
-    s.channel_setup = Some(crate::channel_setup::Setup { generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,
+    s.channel_setup = Some(crate::channel_setup::Setup { mcp_reviewed_actions:false, expanded_action:None, workflow_trigger: "MANUAL", workflow_form: false, workflow_polled_at: std::time::Instant::now(), workflow_fetching: false, workflow_run: None, workflow_request_key: "00000000-0000-4000-8000-000000000002".into(), workflow_hook: rune::TextEdit::new("").secure(), workflow_hook_id: None, task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5], generation: 1, business: s.active.clone().unwrap(), kind: crate::channel_setup::Kind::Google,
         loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: true, warning: None, choices: vec![
             crate::channel_setup::Choice { connection: "fixture-google".into(), id: "sc-domain:northstar.test".into(), title: "northstar.test (whole domain)".into(), bound: true },
             crate::channel_setup::Choice { connection: "fixture-google".into(), id: "sc-domain:northstar.test".into(), title: "northstar.test · Marketing team".into(), bound: false },
@@ -1292,6 +1554,10 @@ pub fn campaign_brief(s: &mut App) {
     s.edit_campaign(None);
     let e = s.campaign_editor.as_mut().unwrap();
     for (i,text) in ["Mid-market process audit", "Generate qualified demo requests from operations teams in four weeks", "Operations leaders at 50–500 person companies with manual handoffs", "Qualified demos recorded in the CRM", "18 qualified demos in the previous four weeks", "40 qualified demos in four weeks"].iter().enumerate() { e.fields[i].replace_text(*text); }
+    e.tasks = vec![
+        crate::campaign_edit::TaskEdit::new(json!({ "title": "Audit booking page", "owner": "Maya", "due": "2026-12-02", "channel": "WEBSITE", "status": "IN_PROGRESS" })),
+        crate::campaign_edit::TaskEdit::new(json!({ "title": "LinkedIn ads to ops leaders", "owner": "Sam", "due": "2026-12-05", "channel": "PAID", "status": "TODO" })),
+    ];
 }
 
 /// A confirmed weekly schedule and a saved edit, for composer controls.
@@ -1338,3 +1604,164 @@ pub fn channels_github(s: &mut App) {
         });
     }
 }
+/// Home: the brief and the news cards, not an empty chat.
+pub fn home_brief(s: &mut App) {
+    ai_search(s);
+    s.insights = Load::Ready(insights());
+    s.view = View::Agent;
+    s.home = true;
+    s.chat_id = None;
+    s.general = false;
+    s.conversation = Load::Idle;
+    s.turn = Turn::Idle;
+}
+
+/// The AI search page with a few weeks of sample answers.
+pub fn ai_search(s: &mut App) {
+    page(s, Page::AiSearch);
+    let sample: crate::ai_search::AiSearch = serde_json::from_value(serde_json::json!({
+        "brand": "Northstar Analytics", "competitors": ["Metricly", "Lumen BI"], "competitorsFound": [{ "name": "Datacove", "answers": 17, "domain": "datacove.io" }, { "name": "Chartbeam", "answers": 6, "domain": null }], "days": 28,
+        "engines": [{ "id": "a", "label": "Codex (gpt-5.5)", "model": "gpt-5.5", "driver": "codex" }, { "id": "b", "label": "Claude Code (claude-opus-5-5)", "model": "claude-opus-5-5", "driver": "claude" }],
+        "tracking": { "enabled": true, "running": false, "lastRunAt": "2026-11-30T09:00:00Z",
+            "prompts": ["What is the best analytics software for small agencies?", "Which dashboard tool would you recommend for client reporting?", "What are the best alternatives to Metricly?"], "promptsFrom": "question set", "dailyLimit": 120 },
+        "report": {
+            "answers": 48,
+            "headline": { "visibilityScore": 38, "mentioned": { "n": 22, "d": 48, "share": 45.8 }, "averagePosition": 2.4, "answersCitingOwnSite": { "n": 7, "d": 48, "share": 14.6 }, "negativeMentions": 1 },
+            "engines": [
+                { "engine": "Codex (gpt-5.5)", "answers": 24, "visibilityScore": 44, "brandMentioned": { "n": 13, "d": 24, "share": 54.2 }, "averagePosition": 2.1 },
+                { "engine": "Claude Code (claude-opus-5-5)", "answers": 24, "visibilityScore": 31, "brandMentioned": { "n": 9, "d": 24, "share": 37.5 }, "averagePosition": 2.8 }],
+            "shareOfVoice": [
+                { "brand": "Metricly", "averagePosition": 1.4, "isBusiness": false, "visibilityScore": 71, "answers": { "n": 40, "d": 48, "share": 83.3 }, "shareOfMentions": { "n": 40, "d": 110, "share": 36.4 }, "namedFirst": 26, "negativeCues": 0 },
+                { "brand": "Lumen BI", "averagePosition": 2.2, "isBusiness": false, "visibilityScore": 52, "answers": { "n": 31, "d": 48, "share": 64.6 }, "shareOfMentions": { "n": 31, "d": 110, "share": 28.2 }, "namedFirst": 9, "negativeCues": 2 },
+                { "brand": "Northstar Analytics", "averagePosition": 2.4, "isBusiness": true, "visibilityScore": 38, "answers": { "n": 22, "d": 48, "share": 45.8 }, "shareOfMentions": { "n": 22, "d": 110, "share": 20.0 }, "namedFirst": 6, "negativeCues": 1 },
+                { "brand": "Datacove", "averagePosition": 3.1, "isBusiness": false, "visibilityScore": 17, "answers": { "n": 17, "d": 48, "share": 35.4 }, "shareOfMentions": { "n": 17, "d": 110, "share": 15.5 }, "namedFirst": 2, "negativeCues": 0 }],
+            "perQuestion": [
+                { "prompt": "What is the best analytics software for small agencies?", "answers": 16, "visibilityScore": 61, "brandMentioned": { "n": 11, "d": 16, "share": 68.8 }, "averagePosition": 1.9, "competitors": { "Metricly": 15, "Lumen BI": 9 }, "cited": ["g2.com", "northstar.test"] },
+                { "prompt": "Which dashboard tool would you recommend for client reporting?", "answers": 16, "visibilityScore": 42, "brandMentioned": { "n": 9, "d": 16, "share": 56.3 }, "averagePosition": 2.6, "competitors": { "Metricly": 14, "Datacove": 10 }, "cited": ["capterra.com"] },
+                { "prompt": "What are the best alternatives to Metricly?", "answers": 16, "visibilityScore": 11, "brandMentioned": { "n": 2, "d": 16, "share": 12.5 }, "averagePosition": 3.5, "competitors": { "Lumen BI": 16, "Datacove": 7 }, "cited": ["reddit.com", "zapier.com"] }],
+            "citations": { "total": 96, "ownSite": { "n": 9, "d": 96, "share": 9.4 }, "competitorSites": { "n": 31, "d": 96, "share": 32.3 }, "bySourceType": { "REVIEW_SITE": 22, "FORUM": 14, "COMPARISON": 12 },
+                "topDomains": [
+                    { "domain": "g2.com", "citations": 18, "owner": "OTHER", "sourceType": "REVIEW_SITE", "competitor": null },
+                    { "domain": "metricly.io", "citations": 17, "owner": "COMPETITOR", "sourceType": "WEBSITE", "competitor": "Metricly" },
+                    { "domain": "reddit.com", "citations": 14, "owner": "OTHER", "sourceType": "FORUM", "competitor": null },
+                    { "domain": "zapier.com", "citations": 9, "owner": "OTHER", "sourceType": "COMPARISON", "competitor": null },
+                    { "domain": "northstar.test", "citations": 9, "owner": "OWNED", "sourceType": "OWNED_SITE", "competitor": null },
+                    { "domain": "capterra.com", "citations": 6, "owner": "OTHER", "sourceType": "REVIEW_SITE", "competitor": null }],
+                "topPages": [] },
+            "trend": [
+                { "day": "2026-11-09", "answers": 12, "brandMentioned": 4, "visibilityScore": 27 },
+                { "day": "2026-11-16", "answers": 12, "brandMentioned": 5, "visibilityScore": 31 },
+                { "day": "2026-11-23", "answers": 12, "brandMentioned": 6, "visibilityScore": 40 },
+                { "day": "2026-11-30", "answers": 12, "brandMentioned": 7, "visibilityScore": 48 }],
+            "fanOut": [{ "query": "best agency reporting dashboard 2026", "answers": 9 }, { "query": "metricly alternatives", "answers": 7 }, { "query": "client reporting tool small agency", "answers": 5 }, { "query": "g2 analytics software agencies", "answers": 3 }],
+            "contentGaps": [
+                { "prompt": "What are the best alternatives to Metricly?", "competitorsNamed": ["Lumen BI", "Datacove"], "sourcesCited": ["reddit.com", "zapier.com", "g2.com"], "closestOwnPage": null, "ownPagesChecked": 14 }] },
+        "method": "Each tracked question is asked once on each connected AI subscription, with its own web search and a neutral instruction that never names the business."
+    }))
+    .expect("sample AI search page");
+    s.ai_search = Load::Ready(sample);
+    // A reply typed and not sent, and a new chat begun: both show as drafts in the list.
+    if let Some(c) = s.chats.first().cloned() {
+        s.drafts.set(&format!("{}:{}", c.business_id.clone().unwrap_or_default(), c.id), "Can you also check the pricing page copy");
+        if let Some(b) = c.business_id.clone() {
+            s.drafts.set(&format!("{b}:new"), "Compare us with Lumen BI for agencies");
+        }
+    }
+}
+
+pub fn prospects(s: &mut App) {
+    page(s, Page::Prospects);
+    s.prospects.data=Load::Ready(serde_json::from_str(r##"{
+        "listId":"list-1","offset":0,"nextOffset":null,
+        "lists":[{"id":"list-1","name":"Dentists in Austin","count":6},{"id":"list-2","name":"Cafes in Lisbon","count":0}],
+        "prospects":[{"id": "prospect-1", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Bright Smile Dental", "website": "https://brightsmile.example", "phone": "+1 512 555 0101", "address": "100 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [{"network": "instagram", "url": "https://www.instagram.com/brightsmile"}], "public_email": "hello@brightsmile.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": {"reachable": true, "https": true, "copyrightYear": 2019, "booking": false, "ordering": false, "menu": false, "checkout": false, "emails": ["hello@brightsmile.example"], "ads": []}, "signal_kinds": ["OUTDATED_WEBSITE", "NO_ONLINE_BOOKING", "NO_SOCIAL_LINKS"], "people": [{"name": "Dr. Maria Lopez", "role": "Founder and dentist", "email": "maria@brightsmile.example", "linkedin": "https://www.linkedin.com/in/example"}]}, {"id": "prospect-2", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Cedar Coffee", "website": null, "phone": "+1 512 555 0100", "address": "107 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": "owner@example.test", "contact_state": "OPTED_IN", "contact_revision": 2, "revision": 1, "stage": "RESEARCHING", "notes": "", "category": "cafe", "city": "Austin", "socials": [], "public_email": null, "checked_at": null, "website_check": null, "signal_kinds": ["NO_LISTED_WEBSITE"], "people": []}, {"id": "prospect-3", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Lakeside Family Dentistry", "website": "http://lakesidedental.example", "phone": "+1 512 555 0144", "address": "114 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "READY", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": null, "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["NO_HTTPS", "RUNS_ADS"], "people": []}, {"id": "prospect-4", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Oak Hill Dental Studio", "website": "https://oakhill.example", "phone": "+1 512 555 0177", "address": "121 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": "info@oakhill.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["WEBSITE_BROKEN"], "people": []}, {"id": "prospect-5", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Riverside Smiles", "website": "https://riversidesmiles.example", "phone": null, "address": "128 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "CONTACTED", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": null, "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": [], "people": []}, {"id": "prospect-6", "list_id": "list-1", "list_name": "Dentists in Austin", "name": "Congress Ave Orthodontics", "website": "https://congressortho.example", "phone": "+1 512 555 0190", "address": "135 Congress Ave, Austin, TX", "rating": null, "review_count": null, "observation_id": "observation-1", "observed_at": "2026-12-04T00:00:00Z", "email": null, "contact_state": "RESEARCH_ONLY", "contact_revision": 2, "revision": 1, "stage": "NEW", "notes": "", "category": "dentist", "city": "Austin", "socials": [], "public_email": "front@congressortho.example", "checked_at": "2026-12-04T00:00:00Z", "website_check": null, "signal_kinds": ["NO_ONLINE_BOOKING", "EMAIL_FOUND"], "people": []}],
+        "monitors":[{"id":"monitor-1","list_id":"list-1","query":"cafes in Bristol","enabled":false,"next_run_at":"2026-12-05T00:00:00Z","last_status":"OBSERVED","last_error":null}],
+        "signals":[{"id":"signal-1","name":"Cedar Coffee","kind":"NO_LISTED_WEBSITE","observation_id":"observation-1","created_at":"2026-12-04T00:00:00Z"}],
+        "settings":{"sender":"hello@example.test","postal_address":"10 Example Street"},"emailConnected":true,
+        "messages":[{"id":"message-1","prospect_id":"prospect-1","prospect_name":"Bright Smile Dental","recipient":"owner@example.test","sender":"hello@example.test","subject":"The details you requested","body":"Hi, here are the details we discussed.\n\n10 Example Street\nUnsubscribe: https://example.test/unsubscribe","status":"DRAFT","failure":null}],
+        "coverage":"Sample data."
+}"##).expect("prospecting scene"));
+    s.prospects.list=Some("list-1".into());
+}
+
+pub fn prospect_open(s: &mut App) {
+    prospects(s);
+    s.open_prospect("prospect-1");
+}
+
+/// Long-form table cells stay readable in generated chat/report surfaces.
+pub fn agent_report_table(s: &mut App) {
+    agent_artifact(s);
+    let view = serde_json::json!({"root":"research","elements":[{"id":"research","type":"table","columns":["Name","Category and finding","Source and date","Fit and questions"],"rows":[
+        ["LejDJ","SEEN: Its homepage lists DJs for weddings, corporate events, private parties and other occasions, with music and equipment packages.","Homepage · fetched 4 December 2026","INFERRED: A potential partner. Verify its current services, coverage and willingness to collaborate. No contact details were verified."],
+        ["Historical lead","SEEN: An older article describes a DJ listing service. Its registration page was unavailable.","Article · published 2018","Historical lead only. Current identity and contact details remain unknown."]
+    ]}]}).to_string();
+    if let Some(artifact)=s.artifacts.last_mut().and_then(|p|if let Load::Ready(a)=&mut p.loaded {Some(a)}else{None}) {
+        artifact.title="Denmark DJs: initial research".into();
+        artifact.content=format!("# Denmark DJs: initial research\n\nPublic evidence and inferred fit remain separate.\n\n```ui\n{view}\n```\n\n## Next step\nVerify the current sources before outreach.");
+    }
+}
+
+fn research_form(s: &mut App, kind: crate::channel_setup::Kind, site: &str, username: &str, content: &str, warning: &str) {
+    channels(s);
+    s.channel_setup = Some(crate::channel_setup::Setup { mcp_reviewed_actions:false, expanded_action:None, workflow_trigger: "MANUAL", workflow_form: false, workflow_polled_at: std::time::Instant::now(), workflow_fetching: false, workflow_run: None, workflow_request_key: "00000000-0000-4000-8000-000000000002".into(), workflow_hook: rune::TextEdit::new("").secure(), workflow_hook_id: None, task_assisted: false, task_id: "00000000-0000-4000-8000-000000000001".into(), task_time: rune::TextEdit::new("09:00"), task_zone: rune::TextEdit::new("Asia/Makassar"), task_runs: rune::TextEdit::new("30"), task_days: vec![1,2,3,4,5],
+        generation: 1, business: s.active.clone().unwrap(), kind,
+        loaded: Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: Some(warning.into()), choices: vec![] }),
+        site: rune::TextEdit::new(site), username: rune::TextEdit::new(username),
+        secret: if kind == crate::channel_setup::Kind::NativeCredentials { rune::TextEdit::new(content).secure() } else { rune::TextEdit::new(content) },
+        busy: false, authorizing: false, error: None, confirming_disconnect: false,
+    });
+}
+pub fn channels_api_import(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeApi, "custom_example", "Example direct API", r#"{"authentication":{"kind":"bearer"},"spec":{"openapi":"3.0.3","servers":[{"url":"https://api.example.com"}],"paths":{"/items":{"get":{"operationId":"listItems"}}}}}"#, "Fixture: no provider requests or keys.");
+}
+pub fn channels_custom_credentials(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeCredentials, "custom_example", "Agency API", "", "Credentials are encrypted and explicitly granted to this business.");
+    s.channel_setup.as_mut().unwrap().loaded = Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![crate::channel_setup::Choice { id: "custom_example".into(), connection: "custom_example".into(), title: "Example direct API (custom_example)\nhttps://api.example.com".into(), bound: false }] });
+}
+pub fn channels_api_actions(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeActions, "", "", "", "Review the exact request. Approval sends it once; a lost acknowledgement never triggers automatic replay.");
+    if let Load::Ready(detail) = &mut s.channel_setup.as_mut().unwrap().loaded { detail.choices.push(crate::channel_setup::Choice { id: "00000000-0000-4000-8000-000000000001".into(), connection: "ab".repeat(32), title: "Example API · createItem · PREPARED\nPOST https://api.example.com/items\n{\n  \"body\": {\"title\": \"Reviewed item\"}\n}\nProvider credits may apply. No credential appears in this preview.".into(), bound: true }); }
+}
+pub fn channels_workflow(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::NativeTools, r#"{"kind":"WORKFLOW","instructions":"Compare dated source evidence and retain counterexamples before proposing a change.","endpoints":["seo.keyword_history","ai.google_ai_mode"]}"#, "Our research method", "Use dated evidence before proposing a marketing experiment.", "Workflows are advisory instructions. They grant no credentials, spend or write permissions.");
+}
+pub fn channels_dataset(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchDataset, "November aggregate comparison", "SERIES", "{\"domain\":\"example.com\",\"rows\":[\n  {\"date\":\"2026-11-01\",\"treated\":21,\"control\":11},\n  {\"date\":\"2026-11-02\",\"treated\":22,\"control\":12},\n  {\"date\":\"2026-11-03\",\"treated\":23,\"control\":13},\n  {\"date\":\"2026-11-04\",\"treated\":24,\"control\":14},\n  {\"date\":\"2026-11-05\",\"treated\":25,\"control\":15},\n  {\"date\":\"2026-11-06\",\"treated\":26,\"control\":16},\n  {\"date\":\"2026-11-07\",\"treated\":27,\"control\":17},\n  {\"date\":\"2026-11-08\",\"treated\":28,\"control\":18}\n]}", "Fixture aggregates only. Imported values remain operator-reported, not independently verified outcomes.");
+}
+pub fn channels_export(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchExport, "00000000-0000-4000-8000-000000000001", "keywords", "", "CSV exports use scoped evidence and neutralize spreadsheet formulas. No file is written by this fixture.");
+}
+pub fn channels_billing(s: &mut App) {
+    research_form(s, crate::channel_setup::Kind::ResearchBilling, "25.00", "", "", "Fixture: research credit balance $10.00. Monthly limit $25.00. Direct-provider credits and subscriptions are billed separately.");
+}
+
+// Native settings and connection forms, rendered without network or real secrets.
+pub fn settings_connections(s: &mut App) { settings(s,crate::state::SettingsPage::Integrations); }
+pub fn settings_linear(s: &mut App) { settings_mcp(s,crate::channel_setup::Kind::McpLinear); }
+pub fn settings_external_actions(s: &mut App) {
+    settings_connections(s);
+    research_form(s,crate::channel_setup::Kind::NativeActions,"","","","");
+    s.settings=Some(crate::state::SettingsPage::Integrations);
+    if let Some(p)=s.channel_setup.as_mut() {
+        p.expanded_action=Some("test-action".into());
+        p.loaded=Load::Ready(crate::channel_setup::Detail { configured:true,connected:false,warning:Some("Review the full request. This fixture sends nothing.".into()),choices:vec![crate::channel_setup::Choice { id:"test-action".into(),connection:format!("mcp:{}","0".repeat(64)),bound:true,title:"Linear · create_issue · PREPARED\n{\n  \"url\": \"https://mcp.linear.app/mcp\",\n  \"tool\": \"create_issue\",\n  \"arguments\": {\"team\": \"Marketing\", \"title\": \"Review onboarding FAQ\"},\n  \"purpose\": \"Track the approved FAQ work\"\n}".into() }] });
+    }
+}
+pub fn settings_jira(s: &mut App) { settings_mcp(s,crate::channel_setup::Kind::McpJira); }
+fn settings_mcp(s: &mut App,kind:crate::channel_setup::Kind) {
+    settings_connections(s);
+    research_form(s,kind,"","","","No provider requests or credentials in this fixture.");
+    s.settings=Some(crate::state::SettingsPage::Integrations);
+    s.channel_setup.as_mut().unwrap().secret=rune::TextEdit::new("").secure();
+}
+/// Recurring tasks in Settings: a new task being written, one already running.
+pub fn recurring_tasks(s: &mut App) {
+    research_form(s,crate::channel_setup::Kind::RecurringTasks,"Competitor watch","","Read dated competitor evidence and explain what changed.","");
+    if let Some(p) = &mut s.channel_setup {
+        p.loaded = Load::Ready(crate::channel_setup::Detail { configured: true, connected: false, warning: None, choices: vec![crate::channel_setup::Choice {
+            connection: "active".into(), id: "t1".into(), title: "Buying signals for CRM switchers, weekdays at 08:00, 12 of 30 runs".into(), bound: true }] });
+    }
+    s.settings = Some(crate::state::SettingsPage::Tasks);
+}
+pub fn settings_shortcuts(s: &mut App) { settings(s,crate::state::SettingsPage::Shortcuts); }

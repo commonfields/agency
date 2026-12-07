@@ -69,19 +69,23 @@ export const prepareConnectedExecution = (session: Session, businessId: string, 
     if (!info || info.fullName.toLowerCase() !== `${target.owner}/${target.repository}`.toLowerCase()) return yield* refuse("RepositoryNotFound")
     const baseCommitSha = yield* mapped(() => transport.branchHead(target.owner, target.repository, target.baseBranch))
     if (!baseCommitSha) return yield* refuse("BaseBranchNotFound")
-    const file = yield* mapped(() => transport.file(target.owner, target.repository, input.filePath, baseCommitSha))
+    const found = yield* mapped(() => transport.file(target.owner, target.repository, input.filePath, baseCommitSha))
+    // A new page is written only where nothing exists yet; it never overwrites a file.
+    // The empty source stands in for "no file": the worker checks the path is still free.
+    if (edit.kind === "CREATE_PAGE" && found.kind !== "missing") return yield* refuse(found.kind === "file" ? "PageAlreadyExists" : "PageNotSupported")
+    const file = edit.kind === "CREATE_PAGE" ? { kind: "file" as const, content: "", blobSha: gitBlobSha("") } : found
     if (file.kind !== "file") return yield* refuse(file.kind === "missing" ? "PageNotFound" : "PageNotSupported")
     if (Buffer.byteLength(file.content, "utf8") > EXECUTION_MAX_FILE_BYTES) return yield* refuse("PageNotSupported")
     if (gitBlobSha(file.content) !== file.blobSha) return yield* refuse("PageNotSupported")
     // A deterministic page edit. Anything it cannot do safely (an ambiguous page, a change that changes nothing) is refused, never guessed.
-    const after = edit.kind === "REPLACE_MARKDOWN" ? applyContentEdits(file.content, edit.edits) : applyPageEdit(file.content, edit)
+    const after = edit.kind === "CREATE_PAGE" ? edit.content : edit.kind === "REPLACE_MARKDOWN" ? applyContentEdits(file.content, edit.edits) : applyPageEdit(file.content, edit)
     if (after === null || (edit.kind === "REMOVE_NOINDEX_META" && robotsNoindex.test(after))) return yield* refuse("NotApplicable")
     if (Buffer.byteLength(after, "utf8") > EXECUTION_MAX_FILE_BYTES) return yield* refuse("PageNotSupported")
     const beforeSha256 = sha256Text(file.content), afterSha256 = sha256Text(after)
     const patchSha256 = executionPatchSha256({ actionKind: input.actionKind, owner: target.owner, repository: target.repository, baseBranch: target.baseBranch, baseCommitSha, filePath: input.filePath, liveUrl: input.liveUrl, beforeSha256, afterSha256 })
     const diff = unifiedDiff(input.filePath, diffLines(file.content, after))
     const plan = { targetId: target.id, actionKind: input.actionKind, actionValue: edit.kind === "REMOVE_NOINDEX_META" ? null : input.value ?? null, filePath: input.filePath, liveUrl: input.liveUrl, siteFindingId: input.siteFindingId, baseBranch: target.baseBranch, baseCommitSha,
-      baseBlobSha: file.blobSha, afterBlobSha: gitBlobSha(after), beforeSha256, afterSha256, patchSha256, afterContent: after, diff, rationale: input.rationale.trim(), idempotencyKey: input.idempotencyKey } as const
+      baseBlobSha: file.blobSha, afterBlobSha: gitBlobSha(after), beforeSha256, afterSha256, patchSha256, afterContent: after, diff, rationale: input.rationale.trim(), idempotencyKey: input.idempotencyKey, claimId: input.claimId ?? null } as const
     return yield* repo.prepare(session, businessId, opportunityId, fingerprint, plan, actor).pipe(
       // Two identical requests racing: the loser returns the winner's operation.
       // (The page guard can refuse the loser first, so that reason is a replay candidate too.)
@@ -139,6 +143,17 @@ export const growthExecutionApi = (withSession: WithSession) => {
       const gh = yield* gitHubConfig
       if (executionRepositoryDenied(current.owner, current.repository) || !(yield* resolveGitHubTransport(gh, current.owner, current.repository, session.accountId).pipe(Effect.mapError(providerRefusal)))) return yield* refuse("RepositoryNotPermitted")
       return yield* json(200, { operation: yield* repo.dispatch(session, businessId, operationId, input) }, PRIVATE_HEADERS)
+    }))),
+    // The Inbox's one decision: authorize exactly the reviewed change, then open its pull request.
+    HttpRouter.post(`${base}/connected-executions/:operationId/approve`, scoped("operationId", (session, businessId, operationId) => Effect.gen(function*() {
+      const input = decode(AuthorizeExecution, yield* readJson)
+      if (!input) return yield* json(422, { _tag: "InvalidRequest" }, PRIVATE_HEADERS)
+      const repo = yield* GrowthExecutionRepository
+      const current = yield* repo.get(session.accountId, businessId, operationId)
+      const gh = yield* gitHubConfig
+      if (!executionRepositoryPermitted(gh.allowed, current.owner, current.repository, session.accountId)) return yield* refuse("RepositoryNotPermitted")
+      if (!gh.transport) return yield* refuse("ExecutionNotConfigured")
+      return yield* json(200, { operation: yield* repo.approve(session, businessId, operationId, input) }, PRIVATE_HEADERS)
     }))),
     HttpRouter.post(`${base}/connected-executions/:operationId/cancel`, scoped("operationId", (session, businessId, operationId) => Effect.gen(function*() {
       const input = decode(CancelExecution, yield* readJson)

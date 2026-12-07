@@ -39,7 +39,8 @@ export interface GitHubTransport {
   branchHead(owner: string, repo: string, branch: string): Promise<string | null>
   file(owner: string, repo: string, path: string, ref: string): Promise<GitHubFile>
   createBranch(owner: string, repo: string, branch: string, fromSha: string): Promise<"created" | "exists">
-  putFile(owner: string, repo: string, change: { path: string; branch: string; content: string; expectedBlobSha: string; message: string }): Promise<{ readonly commitSha: string }>
+  /** Writes over exactly `expectedBlobSha`, or creates the file when it is null (and refuses if one exists). */
+  putFile(owner: string, repo: string, change: { path: string; branch: string; content: string; expectedBlobSha: string | null; message: string }): Promise<{ readonly commitSha: string }>
   findPullRequest(owner: string, repo: string, head: string, base: string): Promise<GitHubPullRequest | null>
   createPullRequest(owner: string, repo: string, pr: { head: string; base: string; title: string; body: string }): Promise<GitHubPullRequest>
   pullRequest(owner: string, repo: string, number: number): Promise<GitHubPullRequest>
@@ -185,7 +186,7 @@ export const fetchGitHubTransport = (token: string, baseUrl = "https://api.githu
     },
     putFile: async (owner, repo, change) => {
       const r = await call("PUT", `${repoPath(owner, repo)}/contents/${segments(change.path)}`, {
-        message: change.message, branch: change.branch, sha: change.expectedBlobSha, content: Buffer.from(change.content, "utf8").toString("base64"),
+        message: change.message, branch: change.branch, ...(change.expectedBlobSha === null ? {} : { sha: change.expectedBlobSha }), content: Buffer.from(change.content, "utf8").toString("base64"),
       })
       if (r.status === 409 || r.status === 422) throw new GitHubError("CONFLICT", "the file changed on the branch")
       if (r.status !== 200 && r.status !== 201) throw new GitHubError(r.status === 404 ? "NOT_FOUND" : "INVALID", `commit returned ${r.status}`)
@@ -273,7 +274,7 @@ export const fixtureGitHub = (seed: { owner: string; repo: string; branch: strin
       const branch = branches.get(change.branch)
       if (!known(owner, repo) || !branch) throw new GitHubError("NOT_FOUND", "branch")
       const current = branch.files.get(change.path)
-      if (current === undefined || gitBlobSha(current) !== change.expectedBlobSha) throw new GitHubError("CONFLICT", "blob changed")
+      if (change.expectedBlobSha === null ? current !== undefined : current === undefined || gitBlobSha(current) !== change.expectedBlobSha) throw new GitHubError("CONFLICT", "blob changed")
       branch.files.set(change.path, change.content)
       branch.head = sha40(`commit-${++counter}`)
       commits.set(branch.head, new Map(branch.files))

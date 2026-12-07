@@ -1,3 +1,4 @@
+import { linkedPrompt } from "@/lib/prompt-links"
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TransitionEvent } from "react"
 import { modelBrand, ProviderLogo } from "@/components/provider-logo"
 import { toast } from "sonner"
@@ -563,43 +564,18 @@ function keepFresh(prev: ReadonlyArray<Message>, next: Message[]): Message[] {
   return fresh.size ? next.map(m => fresh.has(`${m.role}:${m.text}`) ? { ...m, fresh: true } : m) : next
 }
 
-// When each reply's reveal began, by its text, so a remount continues the reveal instead of restarting it.
-const revealStarted = new Map<string, number>()
-
 const reducedMotion = () => typeof window !== "undefined" && (window.matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.hasAttribute("data-reduce-motion"))
 
-/**
- * A reply that just arrived, revealed word by word behind a soft caret: fast
- * for short answers, capped at about two seconds for long ones. The text is
- * the complete reply; this only paces how it appears. A click shows it all at
- * once, and reduced motion shows it all immediately.
- */
+/** A reply that just arrived: @pierre/words fades it in; reduced motion shows it immediately. */
 function RevealReply({ text, className }: { text: string; className?: string }) {
-  const words = text.split(/(\s+)/)
-  const total = words.length
-  const duration = Math.min(2200, Math.max(450, total * 7))
-  const startedAt = (() => { const t = revealStarted.get(text) ?? Date.now(); revealStarted.set(text, t); return t })()
-  const [shown, setShown] = useState(() => reducedMotion() ? total : Math.min(total, Math.ceil((1 - (1 - Math.min(1, (Date.now() - startedAt) / duration)) ** 2) * total)))
-  useEffect(() => {
-    if (shown >= total) return
-    const start = performance.now() - (Date.now() - startedAt)
-    let raf = 0, last = 0
-    const tick = (t: number) => {
-      const k = Math.min(1, (t - start) / duration)
-      // Updates at most every 40ms: smooth to the eye without re-rendering the Markdown every frame.
-      if (t - last >= 40 || k === 1) { last = t; setShown(Math.max(1, Math.ceil((1 - (1 - k) ** 2) * total))) }
-      if (k < 1) raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [total])
-  const done = shown >= total
+  const [reveal, setReveal] = useState(() => !reducedMotion())
   return (
-    <div onClick={done ? undefined : () => setShown(total)} className={done ? undefined : "cursor-default"} aria-busy={!done}>
-      <ChatMarkdown text={done ? text : words.slice(0, shown).join("")} live={!done} {...(className ? { className } : {})} />
-      {done ? null : <span aria-hidden className="reply-caret" />}
-    </div>
+    <ChatMarkdown
+      text={text}
+      reveal={reveal}
+      onRevealEnd={() => setReveal(false)}
+      {...(className ? { className } : {})}
+    />
   )
 }
 
@@ -1059,6 +1035,7 @@ export function ContextMeter({ messages }: { messages: ReadonlyArray<{ context?:
 // A file attached to a message: its name and size, removable before sending.
 function AttachmentChip({ file, onRemove }: { file: AgentAttachment; onRemove?: () => void }) {
   const lines = file.text.split("\n").length
+  if(file.image)return <span className="inline-flex max-w-xs flex-col gap-2 rounded-lg border p-2"><img src={`data:image/jpeg;base64,${file.image.data}`} alt={file.name} className="max-h-48 max-w-full object-contain" /><span className="text-xs">{file.name}</span>{onRemove && <button type="button" onClick={onRemove} className="text-xs underline">Remove image</button>}</span>
   return (
     <span className="flex h-8 max-w-64 items-center gap-2 rounded-[8px] bg-card pr-1 pl-2.5 text-[0.8125rem] shadow-(--card-shadow)" title={file.name}>
       <FileTextIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1187,14 +1164,16 @@ function Composer({
   const { preferences } = usePreferences()
   const { openSettings } = useSettings()
   const [askParams, setAskParams] = useSearchParams()
-  const asked = prefill ? askParams.get("ask") : null
+  const asked = prefill ? linkedPrompt(askParams.get("ask")??"") : null
   // Each chat keeps its unsent text in this browser (cleared when it is sent).
   const draftKey = `openrecord:draft:${session?.businessId ?? context?.name ?? "general"}:${session?.conversationId ?? "new"}`
-  const [text, setText] = useState(() => asked ?? readDraft(draftKey))
+  const [text, setText] = useState(() => readDraft(draftKey) || asked || "")
   useEffect(() => {
     if (!asked) return
+    if(readDraft(draftKey) && readDraft(draftKey)!==asked) toast.info("A linked prompt is ready. Your unsent draft has been kept.",{action:{label:"Use linked prompt",onClick:()=>setText(asked)}})
+    else toast.info("Prompt from a link. Review it before sending.")
     setAskParams(p => { const next = new URLSearchParams(p); next.delete("ask"); return next }, { replace: true })
-  }, [asked, setAskParams])
+  }, [asked, draftKey, setAskParams])
   const [files, setFiles] = useState<AgentAttachment[]>([])
   const fileRef = useRef<HTMLInputElement>(null)
   const seedNonce = seed?.nonce ?? null

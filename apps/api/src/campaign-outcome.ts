@@ -68,7 +68,10 @@ export const bindCampaignMeasurement = (ctx: ToolContext, raw: unknown, actor: "
     if (!latest) return yield* refuse("NoMeasurementPlan")
     if (latest["id"] !== input.planId) return yield* refuse("PlanNotLatest")
     const decided = (yield* sql`SELECT 1 FROM marketing_campaign_deliveries d JOIN wordpress_changes w ON w.id=d.wordpress_change_id
-      WHERE d.run_id=${input.runId} AND d.task_id=${input.taskId} AND (w.status<>'PROPOSED' OR w.decided_at IS NOT NULL)`)[0]
+      WHERE d.run_id=${input.runId} AND d.task_id=${input.taskId} AND (w.status<>'PROPOSED' OR w.decided_at IS NOT NULL)
+      UNION ALL SELECT 1 FROM marketing_campaign_github_deliveries d
+      WHERE d.run_id=${input.runId} AND d.task_id=${input.taskId}
+        AND growth_execution_state(d.github_operation_id) <> 'PREPARED'`)[0]
     if (decided) return yield* refuse("DeliveryAlreadyDecided")
     const rows = yield* sql`INSERT INTO marketing_campaign_measurement_bindings(business_id,campaign_id,run_id,task_id,opportunity_id,plan_id,request_key,
         bound_by_user_id,bound_by_actor,origin_provider,origin_model)

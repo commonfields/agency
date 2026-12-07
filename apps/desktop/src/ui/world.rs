@@ -95,6 +95,20 @@ pub fn zoom_at(s: &mut App, factor: f32, x: f32, y: f32, w: f32, h: f32) {
 
 /// The map, `height` points tall, filling its width; `places` are (country code, name, people).
 pub fn view(s: &App, t: &Theme, height: f32, places: &[(String, String, f64)]) -> El {
+    styled(s, t, height, places, false)
+}
+
+/// The map as a printed atlas, for Home: blue water, soft green land, fine borders.
+pub fn terrain(s: &App, t: &Theme, height: f32, places: &[(String, String, f64)]) -> El {
+    styled(s, t, height, places, true)
+}
+
+fn styled(s: &App, t: &Theme, height: f32, places: &[(String, String, f64)], atlas: bool) -> El {
+    let (water, land, border) = if t.dark {
+        (crate::theme::hex("#17252e"), crate::theme::hex("#26302a"), crate::theme::hex("#3a4a3c"))
+    } else {
+        (crate::theme::hex("#cfe4ef"), crate::theme::hex("#e7eedb"), crate::theme::hex("#b9c9a6"))
+    };
     let w = if s.map_w > 0.0 { s.map_w } else { 900.0 };
     let h = height;
     let cam = Camera::new(s.map_zoom, s.map_center, w, h);
@@ -109,8 +123,13 @@ pub fn view(s: &App, t: &Theme, height: f32, places: &[(String, String, f64)]) -
         if maxx < 0.0 || minx > w || maxy < 0.0 || miny > h {
             continue;
         }
-        sh = sh.fill(pts.clone(), ink.alpha(if t.dark { 0.075 } else { 0.06 }));
-        sh = sh.stroke_with(pts, true, line, LineCap::Round, ink.alpha(if t.dark { 0.13 } else { 0.16 }));
+        if atlas {
+            sh = sh.fill(pts.clone(), land);
+            sh = sh.stroke_with(pts, true, line * 0.8, LineCap::Round, border);
+        } else {
+            sh = sh.fill(pts.clone(), ink.alpha(if t.dark { 0.075 } else { 0.06 }));
+            sh = sh.stroke_with(pts, true, line, LineCap::Round, ink.alpha(if t.dark { 0.13 } else { 0.16 }));
+        }
     }
     // Where people are: a soft halo and a core, sized by share of the busiest place.
     let most = places.iter().map(|p| p.2).fold(1.0, f64::max);
@@ -162,8 +181,14 @@ pub fn view(s: &App, t: &Theme, height: f32, places: &[(String, String, f64)]) -
         .w_full()
         .h(h)
         .clip_rounded(10.0)
+        .fill(water.alpha(if atlas { 1.0 } else { 0.0 }))
         .cursor(if s.map_drag.is_some() { Cursor::Grabbing } else { Cursor::Grab })
-        .on_layout(|s: &mut App, r: [f32; 4]| s.map_w = r[2] / s.zoom())
+        .on_layout(|s: &mut App, r: [f32; 4]| {
+            let w = r[2] / s.zoom();
+            if (s.map_w - w).abs() > 0.5 {
+                s.map_w = w;
+            }
+        })
         .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut rune::Tx| {
             tx.instant();
             match d.phase {

@@ -1,6 +1,6 @@
 //! The web app's small parts: buttons, marks, badges, cards and empty states.
 
-use rune::{Color, Cursor, El, Icon, Spring, TextStyle, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, Spring, TextEdit, TextStyle, col, el, icon, row, text, text_input};
 
 use crate::state::App;
 use crate::theme::{Theme, shadows, type_};
@@ -46,6 +46,13 @@ impl AutofocusIf for El {
 /// row still presses the row, and only a drag selects.
 pub fn label(s: impl Into<String>, style: TextStyle, color: Color) -> El {
     text(s.into()).font(style).color(color).selectable(true).cursor(rune::Cursor::Default)
+}
+
+/// A text field with theme-aware text, placeholder, caret and selection.
+pub fn field_input(edit: &TextEdit, style: TextStyle, t: &Theme) -> El {
+    let sel = t.primary_ink.alpha(if t.dark { 0.32 } else { 0.22 });
+    let caret = if t.dark { t.foreground } else { t.primary_ink };
+    text_input(edit, style).color(t.foreground).caret(caret, sel)
 }
 
 /// A square ghost button holding an icon (`size="icon-sm"`, 28 points).
@@ -131,40 +138,75 @@ pub fn business_mark(t: &Theme, name: Option<&str>, size: f32, radius: f32) -> E
     shadows(tile, &t.mark_shadow)
 }
 
-/// The account sphere: a glossy periwinkle ball, the same in both themes.
-pub fn avatar_sphere(t: &Theme, size: f32) -> El {
-    let hex = |s: &str| rune::color::hex(s).unwrap_or(Color::BLACK);
-    let w = |a: f32| Color::WHITE.alpha(a);
-    let base = el()
+/// A business's logo, read from its own website, on a white tile; its lettered
+/// mark until the logo has loaded, or when the site declares none.
+pub fn business_logo(s: &App, t: &Theme, id: &str, name: &str, size: f32, radius: f32) -> El {
+    match s.logo(id) {
+        Some(px) => logo_tile(t, px, size, radius),
+        None => business_mark(t, Some(name), size, radius),
+    }
+}
+
+/// A company's own icon on the same white tile the sidebar uses, so a name
+/// looks the same wherever it is written.
+pub fn logo_tile(t: &Theme, px: &rune::Pixels, size: f32, radius: f32) -> El {
+    // A glaze over the logo, as the lettered tiles have: light along the top,
+    // clear through the middle and only a breath of shade at the foot (more
+    // turned a white logo grey), with a hairline edge so a white tile reads as
+    // a finished tile on the dark sidebar rather than a pasted square.
+    let gloss = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .radius(radius)
+        .linear_gradient(std::f32::consts::PI, [(0.0, Color::WHITE.alpha(0.26)), (0.45, Color::WHITE.alpha(0.0)), (1.0, Color::BLACK.alpha(0.07))])
+        .border(1.0, if t.dark { Color::WHITE.alpha(0.12) } else { Color::BLACK.alpha(0.08) });
+    let tile = el()
+        .size(size, size)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(Color::WHITE)
+        .pixels_fit(px, rune::SurfaceFit::Fill)
+        .a11y_hidden()
+        .child(gloss);
+    shadows(tile, &t.mark_shadow)
+}
+
+/// The account's mark: a glossy tile in the colour picked from its email, as a
+/// business mark is, with no letter on it.
+pub fn account_tile(t: &Theme, email: Option<&str>, size: f32) -> El {
+    let (bg, _) = t.mark(email.unwrap_or("account"));
+    let tile = el()
         .size(size, size)
         .radius(size / 2.0)
-        .fill(hex("#6f6b9d"))
-        .radial_gradient([0.44, 0.36], size * 0.71, [
-            (0.0, hex("#918cba")),
-            (0.32, hex("#7e79ab")),
-            (0.62, hex("#5a5687")),
-            (0.88, hex("#3d3a5f")),
-            (1.0, hex("#343157")),
-        ])
+        .fill(bg)
+        .linear_gradient(std::f32::consts::PI, [(0.0, Color::WHITE.alpha(0.3)), (0.5, Color::WHITE.alpha(0.05)), (1.0, Color::BLACK.alpha(0.16))])
         .a11y_hidden();
-    let shade = el().absolute(0.0, 0.0).size(size, size).radius(size / 2.0).radial_gradient([0.46, 0.78], size * 0.45, [
-        (0.0, hex("#141226").alpha(0.5)),
-        (1.0, Color::TRANSPARENT),
-    ]);
-    let wide = el().absolute(0.0, 0.0).size(size, size).radius(size / 2.0).radial_gradient([0.76, 0.30], size * 0.22, [
-        (0.0, w(0.9)),
-        (0.41, w(0.25)),
-        (1.0, w(0.0)),
-    ]);
-    let small = el().absolute(0.0, 0.0).size(size, size).radius(size / 2.0).radial_gradient([0.26, 0.22], size * 0.14, [(0.0, w(0.75)), (1.0, w(0.0))]);
-    let edge = if t.dark { Color::WHITE.alpha(0.04) } else { Color::BLACK.alpha(0.08) };
-    base.child(shade).child(wide).child(small).box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 1.0, color: edge, inset: false })
+    shadows(tile, &t.mark_shadow)
 }
 
 /// A small count on a soft red pill (the sidebar's "AI answers 4").
 pub fn count_badge(t: &Theme, n: i64) -> El {
     let b = row().px(6.0).h(16.0).radius(8.0).center().fill(t.wrong_soft).label(format!("{n} open")).child(label(n.to_string(), type_::COUNT, t.wrong));
     shadows(b, &t.badge_shadow)
+}
+
+/// A numeric badge pinned to the top-right of a square icon control (sidebar inbox).
+pub fn icon_notification_badge(t: &Theme, n: i64, ring: Color) -> El {
+    if n <= 0 {
+        return el();
+    }
+    let text = if n > 99 { "99+".to_string() } else { n.to_string() };
+    let wide = n > 9 || n > 99;
+    row()
+        .absolute(if wide { 16.0 } else { 22.0 }, 1.0)
+        .h(16.0)
+        .px(if wide { 4.0 } else { 0.0 })
+        .min_w(if wide { 18.0 } else { 16.0 })
+        .radius(8.0)
+        .center()
+        .fill(t.wrong)
+        .border(1.5, ring)
+        .label(format!("{n} waiting"))
+        .child(label(text, type_::COUNT, Color::WHITE))
 }
 
 /// The web's `Badge` (`components/ui/badge.tsx`): a fully rounded pill, 11-point
@@ -226,9 +268,10 @@ pub fn alert(t: &Theme, key: &str, title: Option<&str>, body: El) -> El {
         .child(body)
 }
 
-/// A raised surface: the card colour held by a white rim inside a hairline.
-pub fn card(t: &Theme) -> El {
-    shadows(col().w_full().radius(12.0).fill(t.card), &t.card_shadow)
+/// A section on the page canvas. Pages draw on one inset sheet, as Home
+/// does, so a section has no surface of its own.
+pub fn card(_t: &Theme) -> El {
+    col().w_full()
 }
 
 /// A page's title and the sentence under it.
@@ -240,26 +283,49 @@ pub fn page_header(t: &Theme, title: &str, description: &str) -> El {
         .child(label(description, type_::SM, t.muted_foreground).wrap())
 }
 
-/// The dashed empty card: a boxed icon, a title, a sentence and an action.
-pub fn empty_state(t: &Theme, key: &str, i: &'static Icon, title: &str, body: &str, action: Option<El>) -> El {
-    let boxed = shadows(row().size(46.0, 46.0).radius(12.0).center().fill(t.control).child(ico(i, 20.0, t.foreground)), &t.control_shadow);
+pub const EMPTY_STATE_TEXT_W: f32 = 380.0;
+
+/// Room below a page header for a centered empty block, matching Campaigns.
+pub fn empty_viewport_room(s: &App) -> f32 {
+    (s.window.1 / s.zoom() - 220.0).max(360.0)
+}
+
+/// Centered plain empty block: no icon, no frame, left-aligned copy and action.
+pub fn empty_state_plain(t: &Theme, key: &str, title: &str, body: &str, action: Option<El>) -> El {
     let mut c = col()
         .key(key)
-        .w_full()
-        .py(48.0)
-        .px(24.0)
-        .gap(6.0)
-        .items_center()
-        .radius(12.0)
-        .border(1.0, t.border)
-        .border_dash(4.0, 4.0)
-        .child(boxed.mb(14.0))
-        .child(label(title, type_::SM_MEDIUM, t.foreground))
-        .child(label(body, type_::SM_13, t.muted_foreground).wrap());
+        .gap(8.0)
+        .max_w(EMPTY_STATE_TEXT_W)
+        .items_start()
+        .child(label(title, type_::SM_MEDIUM, t.foreground).wrap().w_full())
+        .child(label(body, type_::SM_13, t.muted_foreground).wrap().w_full());
     if let Some(a) = action {
-        c = c.child(a.mt(14.0));
+        c = c.child(a.mt(6.0));
     }
     c
+}
+
+/// Campaign-style region below a page header.
+pub fn empty_state_page(shell_key: &str, height: f32, t: &Theme, key: &str, title: &str, body: &str, action: Option<El>) -> El {
+    col()
+        .key(shell_key)
+        .w_full()
+        .h(height)
+        .justify_center()
+        .items_center()
+        .child(empty_state_plain(t, key, title, body, action))
+}
+
+/// Plain empty block centered in a growing panel (list card, inbox detail, and so on).
+pub fn empty_state_panel(shell_key: &str, t: &Theme, key: &str, title: &str, body: &str, action: Option<El>) -> El {
+    col()
+        .key(shell_key)
+        .w_full()
+        .grow(1.0)
+        .min_h(280.0)
+        .justify_center()
+        .items_center()
+        .child(empty_state_plain(t, key, title, body, action))
 }
 
 /// Grey bars where text will land, while a page loads.
@@ -273,13 +339,13 @@ pub fn skeleton(t: &Theme, rows: usize) -> El {
                 .w_full()
                 .gap(10.0)
                 .py(18.0)
-                .px(18.0)
                 .child(bar(120.0, 18.0))
                 .child(bar(560.0, 14.0))
                 .child(bar(280.0, 10.0)),
         );
     }
-    shadows(c.radius(12.0).fill(t.card).clip_rounded(12.0), &t.card_shadow)
+    // Loading, on the canvas as the page will be: bars with no card around them.
+    c
 }
 
 /// A failed load, in words, with a way to try again.

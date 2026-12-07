@@ -49,3 +49,8 @@ Live acceptance requires a registered app, a real installer, a connected site
 and an explicitly approved change. Fixture tests do not prove this live flow.
 
 See GitHub’s [installation callback guidance](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url) for why installation IDs require user-token verification.
+
+OAuth state is bound to the exact live session row, resolved from the opaque
+session-token digest or the verified desktop handoff. Another login session,
+even for the same user, cannot finish it. The current merge preserves native
+MCP, recurring-work and research connection controls.

@@ -10,13 +10,47 @@ use crate::api::{
     ApiError, ApiResult, Business, Campaign, Channel, ChatSummary, Client, Conversation, Decision, Issue, Overview,
 };
 
+#[derive(Clone, Copy)]
+pub enum PublicationAction { Test, Inquiries, Withdraw }
+pub enum PublicationResult { Test(String), Inquiries(String), Withdrawn, Reported }
+
+/// Where an attachment's bytes come from.
+pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
+
 pub enum Reply {
+    AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
+    BrowserImportReadFailed(String,String,String),
+    BrowserRecordingSaved(ApiResult<()>),
     Restored(ApiResult<()>),
     SignedIn(ApiResult<()>),
     SignedOut,
     Businesses(ApiResult<Vec<Business>>),
+    /// The AI search page for a business, and a run of its tracked questions starting.
+    AiSearch(String, ApiResult<crate::ai_search::AiSearch>),
+    Prospects(String,u64,ApiResult<crate::prospects::Workspace>),
+    ProspectAction(String,ApiResult<serde_json::Value>),
+    Ugc(String, ApiResult<crate::ugc::UgcResearch>),
+    UgcCover(String, String, Option<(u32, u32, Vec<u8>)>),
+    UgcPost(String, u64, ApiResult<crate::ugc::PostDetail>),
+    UgcBrands(String, u64, ApiResult<crate::ugc::BrandPage>),
+    UgcCatalog(String, u64, ApiResult<crate::ugc::CatalogPage>),
+    UgcCreators(String, u64, ApiResult<crate::ugc::CreatorPage>),
+    UgcSaved(String, String, ApiResult<crate::ugc::Saved>),
+    UgcWorking(String, u64, ApiResult<crate::ugc::Working>),
+    AiSearchStarted(String, ApiResult<()>),
+    /// A business's logo as RGBA, or None when its site declares none that reads.
+    Logo(String, Option<(u32, u32, Vec<u8>)>),
+    ArchivedBusinesses(ApiResult<Vec<Business>>),
+    /// A line for the notice strip.
+    Notice(String),
+    WindowCaptured(String,Result<Option<Vec<u8>>,String>),
+    RemoteDevices(ApiResult<serde_json::Value>),
+    DeviceInvitation(ApiResult<serde_json::Value>),
+    ChatPermission(String, ApiResult<serde_json::Value>),
     Chats(ApiResult<Vec<ChatSummary>>),
     Branched(String, ApiResult<crate::api::Conversation>),
+    /// A chat undone from one of the person's messages: the business, that message's text, and the result.
+    RolledBack(String, String, ApiResult<(crate::api::Conversation, crate::api::Rollback)>),
     Decisions(ApiResult<Vec<Decision>>),
     Overview(String, ApiResult<Overview>),
     Issues(String, ApiResult<Vec<Issue>>),
@@ -24,8 +58,16 @@ pub enum Reply {
     Facts(String, ApiResult<Vec<crate::api::Fact>>),
     Channels(String, ApiResult<Vec<Channel>>),
     Campaigns(String, ApiResult<Vec<Campaign>>),
+    /// A business's content calendar for the week starting at the given local Monday.
+    Calendar(String, i64, ApiResult<crate::api::Calendar>),
+    /// "Approve the week": how many were approved and skipped.
+    PlannedApproved(String, ApiResult<(usize, usize)>),
+    CampaignTimeline(String, String, crate::api::CampaignTimeline),
+    CampaignResults(String, String, crate::api::CampaignResults),
     CampaignRuns(String, String, ApiResult<Vec<crate::api::CampaignRun>>),
+    CampaignPublication(String, String, ApiResult<PublicationResult>),
     CampaignSaved { business: String, id: String, result: ApiResult<Campaign> },
+    BriefSuggested { business: String, id: String, result: ApiResult<serde_json::Value> },
     Conversation(String, ApiResult<Option<Conversation>>),
     /// A turn was accepted: the conversation it belongs to (new or existing).
     TurnQueued { business: String, conversation: String, request: String },
@@ -35,7 +77,11 @@ pub enum Reply {
     Catalog(ApiResult<Vec<crate::chat::ModelOption>>),
     ArchivedChats(ApiResult<Vec<ChatSummary>>),
     Identity(ApiResult<crate::settings::Identity>),
+    SystemStatus(String, ApiResult<crate::settings::SystemStatus>),
     Memory(String, ApiResult<Vec<crate::settings::Note>>),
+    ResearchSpend(String, ApiResult<crate::settings::ResearchSpend>),
+    /// A saved limit: the business, and the result.
+    ResearchBudgetSaved(String, ApiResult<crate::settings::ResearchBudget>),
     Providers(ApiResult<crate::settings::Catalog>),
     Pairing(ApiResult<crate::settings::Pairing>),
     /// A settings change failed; what to tell the person.
@@ -51,6 +97,9 @@ pub enum Reply {
     CancelFailed,
     /// A note sent to a running request: its id, or the error that refused it.
     NoteSent { local: u64, result: ApiResult<String> },
+    /// A chat's queue on the server, after a look or a change; `started` when
+    /// the change started a turn (an idle chat, resume, or send now).
+    Queue { conversation: String, result: ApiResult<crate::chat::ServerQueue>, started: bool },
     /// A decision was approved (`true`) or declined, or the call failed.
     Decided { key: String, approved: bool, result: ApiResult<()> },
     /// The models a re-check can run on.
@@ -61,10 +110,15 @@ pub enum Reply {
     Judged { claim: String, verdict: String, result: ApiResult<()> },
     /// An action was recorded for a claim (or the call failed).
     ActionRecorded { claim: String, result: ApiResult<()> },
+    Rechecked { claim: String, result: ApiResult<()> },
     /// A business's agent proposals, for the work pane.
     Proposals(String, ApiResult<Vec<crate::api::Proposal>>),
     /// A helper session opened beside the conversation.
     Helper(String, ApiResult<Option<crate::api::Conversation>>),
+    /// A panel thread's turn was accepted, ended, or its conversation loaded (`panel_thread`).
+    PanelQueued { key: String, conversation: String, request: String },
+    PanelDone { key: String, business: String, conversation: String, result: ApiResult<()> },
+    PanelConversation(String, ApiResult<Option<crate::api::Conversation>>),
     /// The account's client records, for "Start a new chat".
     Clients(ApiResult<Vec<(String, String)>>),
     /// The "/" menu's playbooks for a business.
@@ -75,7 +129,13 @@ pub enum Reply {
     Shares { conversation: String, created: Option<ApiResult<String>>, list: ApiResult<Vec<crate::api::Share>> },
     /// An artifact's preview could not be opened; what to tell the person.
     ChannelDetail { generation: u64, result: ApiResult<crate::channel_setup::Detail> },
-    ChannelAction { generation: u64, result: ApiResult<Option<String>> },
+    ChannelAction { generation: u64, result: ApiResult<crate::channel_setup::Outcome> },
+    /// A connection made from a chat card: a saved key, or the sign-in page to open.
+    /// A guest message was sent on or dismissed; Some carries the guest's name and text to run.
+    GuestAnswered { business: String, conversation: String, result: ApiResult<Option<(String, String)>> },
+    /// An attached file finished uploading: its ID, what it is, type, name and preview; or why not.
+    Uploaded { local: String, result: Result<(String, String, &'static str, String, Option<Vec<u8>>), String> },
+    CardConnect { key: String, channel: String, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
     /// A business's follow-up policy (read, or as a change left it).
@@ -84,6 +144,8 @@ pub enum Reply {
     BriefScheduleControl { business: String, generation: u64, origin: Option<String>, result: ApiResult<crate::brief_schedule::Control> },
     /// The Overview's data for a business over a number of days.
     Insights(String, u32, ApiResult<crate::insights::Insights>),
+    /// A business's AI-answer numbers, for its trend line in the picker.
+    Trend { business: String, days: u32, result: ApiResult<crate::insights::Analytics> },
     /// The newest desktop release past this build, if any.
     UpdateChecked(Result<Option<crate::update::Release>, String>),
     /// An update was installed (the app restarts), or why it was not.
@@ -206,11 +268,39 @@ impl Net {
 
     /// Everything the shell shows for the account: businesses, chats and the
     /// decisions waiting on the person.
+    /// Archives or restores a business, then reloads both lists.
+    pub fn archive_business(&self, id: String, archived: bool) {
+        self.spawn(move |c, send| {
+            send(Reply::Notice(match c.set_business_archived(&id, archived) {
+                Ok(()) if archived => "Archived. Nothing was deleted; restore it from Archived in this menu.".into(),
+                Ok(()) => "Restored.".into(),
+                Err(e) => format!("Couldn't change that business: {}", e.message()),
+            }));
+            send(Reply::Businesses(c.businesses()));
+            send(Reply::ArchivedBusinesses(c.archived_businesses()));
+        });
+    }
+
+    pub fn archived_businesses(&self) {
+        self.spawn(|c, send| send(Reply::ArchivedBusinesses(c.archived_businesses())));
+    }
+
     pub fn workspace(&self) {
         self.spawn(|c, send| {
             send(Reply::Businesses(c.businesses()));
             send(Reply::Chats(c.chats()));
             send(Reply::Decisions(c.decisions()));
+        });
+    }
+
+    /// Undoes a chat from message `from`, then refreshes the inbox and history,
+    /// since cards it withdrew leave the inbox too.
+    pub fn rollback(&self, business: String, conversation: String, from: usize, revision: i64, request: String, text: String) {
+        self.spawn(move |c, send| {
+            let r = c.rollback_conversation(&business, &conversation, from, revision, &request);
+            send(Reply::RolledBack(business, text, r));
+            send(Reply::Decisions(c.decisions()));
+            send(Reply::Chats(c.chats()));
         });
     }
 
@@ -225,6 +315,34 @@ impl Net {
 
     pub fn chats(&self) {
         self.spawn(|c, send| send(Reply::Chats(c.chats())));
+    }
+
+    /// The owner's own report that an email or post went out; OpenRecord did not send it.
+    pub fn campaign_handoff(&self, business: String, campaign: String, task: String, status: &'static str) {
+        self.spawn(move |client, send| {
+            let result = client.post::<serde_json::Value>(&format!("/api/businesses/{}/campaign-handoffs", crate::api::enc(&business)), serde_json::json!({ "campaignId": campaign, "taskId": task, "status": status }))
+                .map(|_| PublicationResult::Reported);
+            send(Reply::CampaignPublication(business, String::new(), result));
+        });
+    }
+    pub fn campaign_publication(&self, business: String, publication: String, action: PublicationAction) {
+        self.spawn(move |client, send| {
+            let path = format!("/api/businesses/{}/campaign-publications/{}", crate::api::enc(&business), crate::api::enc(&publication));
+            let result = match action {
+                PublicationAction::Test => client.post::<serde_json::Value>(&format!("{path}/test"), serde_json::json!({})).and_then(|v| {
+                    v["testUrl"].as_str().map(str::to_string).map(PublicationResult::Test).ok_or_else(|| ApiError::Decode("missing prelaunch test URL".into()))
+                }),
+                PublicationAction::Inquiries => client.get::<serde_json::Value>(&format!("{path}/inquiries")).map(|v| {
+                    let contacts = v["inquiries"].as_array().map(|rows| rows.iter().map(|r| {
+                        let contact: serde_json::Value = serde_json::from_str(r["contact"].as_str().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
+                        format!("{}\n{}", contact["email"].as_str().unwrap_or("Contact unavailable"), contact["message"].as_str().unwrap_or(""))
+                    }).collect::<Vec<_>>().join("\n\n")).unwrap_or_default();
+                    PublicationResult::Inquiries(if contacts.is_empty() { "No retained inquiries. Test inquiries are excluded; contact details expire after 30 days.".into() } else { contacts })
+                }),
+                PublicationAction::Withdraw => client.post::<serde_json::Value>(&format!("{path}/withdraw"), serde_json::json!({})).map(|_| PublicationResult::Withdrawn),
+            };
+            send(Reply::CampaignPublication(business, publication, result));
+        });
     }
 
     pub fn decisions(&self) {
@@ -242,6 +360,13 @@ impl Net {
         self.spawn(move |c, send| {
             let r = c.insights(&business, days);
             send(Reply::Insights(business, days, r));
+        });
+    }
+
+    pub fn trend(&self, business: String, days: u32) {
+        self.spawn(move |c, send| {
+            let result = c.ai_analytics(&business, days);
+            send(Reply::Trend { business, days, result });
         });
     }
 
@@ -300,6 +425,17 @@ impl Net {
         });
     }
 
+    pub fn recheck(&self, business: String, claim: String, intervention: Option<String>) {
+        self.spawn(move |c, send| {
+            let result = c.recheck(&business, &claim, intervention.as_deref());
+            let ok = result.is_ok();
+            send(Reply::Rechecked { claim: claim.clone(), result });
+            if ok {
+                send(Reply::Answer(business.clone(), claim.clone(), c.answer(&business, &claim)));
+            }
+        });
+    }
+
     pub fn record_action(&self, business: String, claim: String, kind: String, target: String, notes: Option<String>) {
         self.spawn(move |c, send| {
             let result = c.record_action(&business, &claim, &kind, &target, notes.as_deref());
@@ -321,8 +457,97 @@ impl Net {
         });
     }
 
+    /// While a new business's website is read: once it is, the list comes
+    /// again, with the name the site gives itself and its icon.
+    pub fn await_site_read(&self, business: String) {
+        self.spawn(move |c, send| {
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let status = c.get::<serde_json::Value>(&format!("/api/businesses/{}/setup", crate::api::enc(&business)));
+                let read = match &status {
+                    Ok(v) => !matches!(v.pointer("/setup/discovery/status").and_then(serde_json::Value::as_str), Some("QUEUED" | "FETCHING")),
+                    Err(_) => true,
+                };
+                if read {
+                    send(Reply::Businesses(c.businesses()));
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Reads a business's logo from its own website.
+    pub fn logo(&self, business: String, urls: Vec<String>) {
+        self.spawn(move |_c, send| send(Reply::Logo(business, crate::logos::fetch(&urls))));
+    }
+
     pub fn start_setup(&self, website: String, goal: String, engagement: Option<&'static str>) {
         self.spawn(move |c, send| send(Reply::SetupStarted(c.start_setup(&website, &goal, engagement))));
+    }
+
+    pub fn ugc_cover(&self, business: String, url: String) {
+        self.spawn(move |_c, send| {
+            let pixels = crate::ugc::fetch_cover(&url);
+            send(Reply::UgcCover(business, url, pixels))
+        });
+    }
+
+    pub fn prospects(&self,business:String,generation:u64,list:Option<String>,offset:usize) { self.spawn(move|c,send|{let r=c.prospects(&business,list.as_deref(),offset);send(Reply::Prospects(business,generation,r));}); }
+    pub fn prospect_action(&self,business:String,action:String,body:serde_json::Value) { self.spawn(move|c,send|{let r=c.prospect_action(&business,&action,body);send(Reply::ProspectAction(business,r));}); }
+
+    pub fn ugc_post(&self, business: String, generation: u64, slug: String) {
+        self.spawn(move |c, send| { let result = c.ugc_post(&business, &slug); send(Reply::UgcPost(business, generation, result)); });
+    }
+    pub fn ugc_save(&self, business: String, slug: String) {
+        self.spawn(move |c, send| { let result = c.ugc_save(&business, &slug); send(Reply::UgcSaved(business, slug, result)); });
+    }
+    pub fn ugc_brands(&self, business: String, generation: u64, query: String) {
+        self.spawn(move |c, send| { let result = c.ugc_brands(&business, &query); send(Reply::UgcBrands(business, generation, result)); });
+    }
+    pub fn ugc_creators(&self, business: String, generation: u64, query: String, offset: usize) {
+        self.spawn(move |c, send| { let result = c.ugc_creators(&business, &query, offset); send(Reply::UgcCreators(business, generation, result)); });
+    }
+
+    /// One page of the library. While the library is still answering a new
+    /// filter for the first time, it asks again every three seconds, for up to
+    /// two minutes, and only then reports the page.
+    pub fn ugc_working(&self, business: String, generation: u64) {
+        self.spawn(move |c, send| { let result = c.ugc_working(&business); send(Reply::UgcWorking(business, generation, result)); });
+    }
+    pub fn ugc_watch(&self, business: String, generation: u64, path: String, body: serde_json::Value) {
+        self.spawn(move |c, send| { let result = c.ugc_watch(&business, &path, body); send(Reply::UgcWorking(business, generation, result)); });
+    }
+    pub fn ugc_catalog(&self, business: String, generation: u64, query: crate::ugc::CatalogQuery, refresh: bool) {
+        self.spawn(move |c, send| {
+            let mut result = c.ugc_catalog(&business, &query, refresh);
+            for _ in 0..40 {
+                if !matches!(&result, Ok(page) if page.pending) { break; }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                result = c.ugc_catalog(&business, &query, false);
+            }
+            send(Reply::UgcCatalog(business, generation, result));
+        });
+    }
+
+    pub fn ugc(&self, business: String) {
+        self.spawn(move |c, send| {
+            let result = c.ugc(&business);
+            send(Reply::Ugc(business, result));
+        });
+    }
+
+    pub fn ai_search(&self, business: String, days: u32) {
+        self.spawn(move |c, send| {
+            let r = c.ai_search(&business, days);
+            send(Reply::AiSearch(business, r));
+        });
+    }
+
+    pub fn ai_search_run(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.ai_search_run(&business);
+            send(Reply::AiSearchStarted(business, r));
+        });
     }
 
     pub fn channel_status(&self, business: String) {
@@ -332,6 +557,37 @@ impl Net {
         });
     }
 
+    pub fn chat_permission(&self, conversation: String, mode: Option<String>) {
+        self.spawn(move |c,send| {
+            let path = format!("/api/agent/conversations/{}/permissions",crate::api::enc(&conversation));
+            let result = if let Some(mode) = mode { c.call("PUT",&path,Some(serde_json::json!({ "mode": mode }))) } else { c.get(&path) };
+            send(Reply::ChatPermission(conversation,result));
+        });
+    }
+    pub fn capture_window(&self,scope:String) {self.spawn(move |_c,send|send(Reply::WindowCaptured(scope,crate::capture::window())));}
+    /// Prepares an image or PDF off the interface thread, then uploads it.
+    pub fn upload_file(&self, local: String, business: String, source: UploadSource) {
+        self.spawn(move |c, send| {
+            let prepared = match source {
+                UploadSource::Path(path) => crate::uploads::prepare_file(&path),
+                UploadSource::Image(name, bytes) => crate::uploads::prepare_image(&name, &bytes),
+            };
+            let result = prepared.and_then(|file| c.upload(&business, &file).map(|(id, what)| (id, what, file.mime, file.name, file.thumb)).map_err(|e| match e {
+                crate::api::ApiError::Status(413, _) => "That file is too large. Images can be 10 MB and PDFs 20 MB.".to_string(),
+                crate::api::ApiError::Status(415, _) => "That file type can't be read. Attach a JPEG, PNG, WebP, GIF or PDF.".to_string(),
+                crate::api::ApiError::Offline(_) => "Couldn't reach OpenRecord to upload the file.".to_string(),
+                _ => "The file couldn't be uploaded. Try again.".to_string(),
+            }));
+            send(Reply::Uploaded { local, result });
+        });
+    }
+    pub fn remote_devices(&self) { self.spawn(|c,send|send(Reply::RemoteDevices(c.get("/api/devices")))); }
+    pub fn device_invitation(&self) { self.spawn(|c,send|send(Reply::DeviceInvitation(c.post("/api/devices/invitations",serde_json::json!({}))))); }
+    pub fn revoke_device(&self,id:String,invite:bool) { self.spawn(move |c,send| {
+        let path=format!("/api/devices/{}{id}",if invite {"invitations/"}else{""});
+        let result:ApiResult<serde_json::Value>=c.call("DELETE",&path,None);
+        match result {Ok(_)=>send(Reply::RemoteDevices(c.get("/api/devices"))),Err(e)=>send(Reply::RemoteDevices(Err(e)))}
+    }); }
     pub fn usage(&self, days: u32) {
         self.spawn(move |c, send| send(Reply::Usage(days, c.usage(days))));
     }
@@ -385,6 +641,9 @@ impl Net {
     pub fn channel_action(&self, generation: u64, business: String, kind: crate::channel_setup::Kind, action: crate::channel_setup::Action) {
         self.spawn(move |c, send| send(Reply::ChannelAction { generation, result: c.channel_action(&business, kind, action) }));
     }
+    pub fn card_connect(&self, key: String, channel: String, business: String, kind: crate::channel_setup::Kind, action: crate::channel_setup::Action) {
+        self.spawn(move |c, send| send(Reply::CardConnect { key, channel, result: c.channel_action(&business, kind, action) }));
+    }
     pub fn artifact(&self, business: String, id: String, version: Option<u32>) {
         self.spawn(move |c, send| {
             let result = c.artifact(&business, &id, version);
@@ -428,10 +687,40 @@ impl Net {
         });
     }
 
+    pub fn suggest_brief(&self, business: String, id: String, text: String, today: String, selection: Option<serde_json::Value>) {
+        self.spawn(move |c, send| {
+            let result = c.suggest_brief(&business, &text, &today, selection);
+            send(Reply::BriefSuggested { business, id, result });
+        });
+    }
+
     pub fn campaign_runs(&self, business: String, campaign: String) {
         self.spawn(move |c, send| {
             let result = c.campaign_runs(&business, &campaign);
+            // Best effort: an older server has no timeline, and the page draws the plan alone.
+            let timeline = c.campaign_timeline(&business, &campaign).ok();
+            if let Some(t) = timeline {
+                send(Reply::CampaignTimeline(business.clone(), campaign.clone(), t));
+            }
+            // Best effort too: traffic from the campaign's links, when the server can read it.
+            if let Ok(r) = c.campaign_results(&business, &campaign) {
+                send(Reply::CampaignResults(business.clone(), campaign.clone(), r));
+            }
             send(Reply::CampaignRuns(business, campaign, result));
+        });
+    }
+
+    pub fn calendar(&self, business: String, start: i64) {
+        self.spawn(move |c, send| {
+            let r = c.calendar(&business, start);
+            send(Reply::Calendar(business, start, r));
+        });
+    }
+
+    pub fn approve_planned(&self, business: String, ids: Vec<String>) {
+        self.spawn(move |c, send| {
+            let r = c.approve_planned(&business, &ids);
+            send(Reply::PlannedApproved(business, r));
         });
     }
 
@@ -442,6 +731,38 @@ impl Net {
         });
     }
 
+    /// Sends a turn into a panel's thread (`panel_thread`): the same sending and
+    /// following as the main chat's, its replies marked for the panel.
+    pub fn send_panel(&self, key: String, business: String, conversation: Option<(String, i64)>, out: crate::chat::Outgoing) {
+        self.spawn(move |c, send| {
+            let (conversation, revision) = match conversation {
+                Some(pair) => pair,
+                None => match c.new_conversation(&business, &crate::api::uuid()) {
+                    Ok(conv) => (conv.id, conv.revision),
+                    Err(e) => {
+                        send(Reply::PanelDone { key, business, conversation: String::new(), result: Err(e) });
+                        return;
+                    }
+                },
+            };
+            let request = crate::api::uuid();
+            if let Err(e) = c.send(&business, &conversation, revision, &request, &out) {
+                send(Reply::PanelDone { key, business, conversation, result: Err(e) });
+                return;
+            }
+            send(Reply::PanelQueued { key: key.clone(), conversation: conversation.clone(), request: request.clone() });
+            let result = follow(c, &request, &send);
+            send(Reply::PanelDone { key, business, conversation, result });
+        });
+    }
+
+    pub fn panel_conversation(&self, key: String, business: String, id: String) {
+        self.spawn(move |c, send| send(Reply::PanelConversation(key, c.conversation(&business, Some(&id)))));
+    }
+
+    pub fn guest_message(&self, business: String, conversation: String, id: String, send: bool) {
+        self.spawn(move |c, send_reply| send_reply(Reply::GuestAnswered { business: business.clone(), conversation: conversation.clone(), result: c.guest_message(&business, &conversation, &id, send) }));
+    }
     pub fn conversation(&self, business: String, id: String) {
         self.spawn(move |c, send| {
             let r = c.conversation(&business, Some(&id));
@@ -480,10 +801,64 @@ impl Net {
         });
     }
 
+    // ---- The chat's queue on the server -------------------------------------
+
+    pub fn queue(&self, conversation: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue(&conversation);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_add(&self, conversation: String, text: String, selection: Option<serde_json::Value>, style: Option<String>, helpers: Option<serde_json::Value>, first: bool) {
+        self.spawn(move |c, send| {
+            let r = c.queue_add(&conversation, &text, selection, style, helpers, first);
+            send(queue_change(conversation, r));
+        });
+    }
+
+    pub fn queue_edit(&self, conversation: String, item: String, text: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue_edit(&item, &text);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_move(&self, conversation: String, item: String, before: Option<String>) {
+        self.spawn(move |c, send| {
+            let result = c.queue_move(&item, before.as_deref());
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_remove(&self, conversation: String, item: String) {
+        self.spawn(move |c, send| {
+            let result = c.queue_remove(&item);
+            send(Reply::Queue { conversation, result, started: false });
+        });
+    }
+
+    pub fn queue_resume(&self, conversation: String) {
+        self.spawn(move |c, send| {
+            let r = c.queue_resume(&conversation);
+            send(queue_change(conversation, r));
+        });
+    }
+
+    pub fn queue_send_now(&self, conversation: String, item: String) {
+        self.spawn(move |c, send| {
+            let r = c.queue_send_now(&item);
+            send(queue_change(conversation, r));
+        });
+    }
+
     pub fn note(&self, request: String, local: u64, text: String) {
         self.spawn(move |c, send| send(Reply::NoteSent { local, result: c.note(&request, &text) }));
     }
 
+    pub fn system_status(&self,id:String) {
+        self.spawn(move |c,send| send(Reply::SystemStatus(id,c.system_status())));
+    }
     pub fn identity(&self) {
         self.spawn(|c, send| send(Reply::Identity(c.identity())));
     }
@@ -492,6 +867,20 @@ impl Net {
         self.spawn(move |c, send| {
             let r = c.memory(&business);
             send(Reply::Memory(business, r));
+        });
+    }
+
+    pub fn research_spend(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.research_spend(&business);
+            send(Reply::ResearchSpend(business, r));
+        });
+    }
+
+    pub fn set_research_budget(&self, business: String, limit_micro: Option<i64>) {
+        self.spawn(move |c, send| {
+            let r = c.set_research_budget(&business, limit_micro);
+            send(Reply::ResearchBudgetSaved(business, r));
         });
     }
 
@@ -583,6 +972,13 @@ impl Net {
             let result = follow(c, &request, &send);
             send(Reply::TurnDone { business, conversation, request: Some(request), result });
         });
+    }
+}
+
+fn queue_change(conversation: String, r: ApiResult<crate::chat::QueueChange>) -> Reply {
+    match r {
+        Ok(change) => Reply::Queue { conversation, started: change.started.is_some(), result: Ok(change.queue) },
+        Err(e) => Reply::Queue { conversation, started: false, result: Err(e) },
     }
 }
 
@@ -705,4 +1101,24 @@ fn follow_poll(c: &Client, request: &str, mut seq: i64, started: Instant, send: 
         }
         std::thread::sleep(Duration::from_millis(900));
     }
+}
+
+impl Net {
+ pub fn agent_browser_snapshot(&self,business:String,id:String,selected:Option<String>){self.spawn(move |c,send|{let result=c.agent_browser_snapshot(&business,selected.as_deref());send(Reply::AgentBrowser(business,id,result));});}
+ pub fn agent_browser_command(&self,business:String,id:String,selected:Option<String>,command:serde_json::Value){self.spawn(move |c,send|{let result=c.agent_browser_command(&business,command).and_then(|_|c.agent_browser_snapshot(&business,selected.as_deref()));send(Reply::AgentBrowser(business,id,result));});}
+}
+
+impl Net {
+ pub fn save_browser_recording(&self,business:String,recording:String,path:std::path::PathBuf){self.spawn(move |client,send|{let result=client.browser_recording_bytes(&business,&recording).and_then(|bytes|crate::agent_browser::write_recording(&path,&bytes));send(Reply::BrowserRecordingSaved(result));});}
+}
+
+impl Net {
+ pub fn import_browser_profile(&self,business:String,request:String,tab:crate::agent_browser::Tab,profile:crate::browser_import::Profile,origin:String){
+  self.spawn(move|client,send|{
+   let selected=Some(tab.tab_id.clone());
+   let cookies=match client.browser_signin_transport().and_then(|_|crate::browser_import::read(&profile,&origin)){Ok(cookies)=>cookies,Err(error)=>{let message=match error{ApiError::Decode(message)=>message,_=>"Browser sign-in could not be read. Nothing was imported.".into()};send(Reply::BrowserImportReadFailed(business,request,message));return;}};
+   let result=client.agent_browser_command(&business,serde_json::json!({"kind":"IMPORT_COOKIES","sessionId":tab.session_id,"tabId":tab.tab_id,"generation":tab.generation,"origin":origin,"cookies":cookies})).and_then(|_|client.agent_browser_snapshot(&business,selected.as_deref()));
+   send(Reply::AgentBrowser(business,request,result));
+  });
+ }
 }

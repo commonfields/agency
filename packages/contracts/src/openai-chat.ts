@@ -16,7 +16,7 @@ export interface ChatTranscriptInput {
   readonly tools: ReadonlyArray<unknown>
 }
 type ChatMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system" | "user"; content: string | Array<{type:"text";text:string} | {type:"image_url";image_url:{url:string}} | {type:"file";file:{filename:string;file_data:string}}> }
   | { role: "assistant"; content: string | null; tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> }
   | { role: "tool"; tool_call_id: string; content: string }
 
@@ -47,9 +47,15 @@ export const chatMessages = (input: ChatTranscriptInput): ChatMessage[] => {
         : { role: "assistant", content: text })
       return
     }
+    const images: Array<{type:"image_url";image_url:{url:string}} | {type:"file";file:{filename:string;file_data:string}}> = []
     const texts: string[] = []
     let answered = 0
     for (const part of parts) {
+      const image=record(part["inlineData"])
+      const mime = image && typeof image["mimeType"] === "string" ? image["mimeType"] : ""
+      // Images go as image parts; a PDF goes as a file part, which OpenAI-compatible models read natively.
+      if(image && typeof image["data"]==="string" && /^image\/(jpeg|png|webp|gif)$/.test(mime)) images.push({type:"image_url",image_url:{url:`data:${mime};base64,${image["data"]}`}})
+      else if(image && typeof image["data"]==="string" && mime==="application/pdf") images.push({type:"file",file:{filename:typeof image["name"]==="string" ? image["name"] : "document.pdf",file_data:`data:application/pdf;base64,${image["data"]}`}})
       const response = record(part["functionResponse"])
       if (response) {
         const id = pending[answered++]
@@ -59,7 +65,7 @@ export const chatMessages = (input: ChatTranscriptInput): ChatMessage[] => {
       } else if (typeof part["text"] === "string") texts.push(part["text"])
     }
     pending = []
-    if (texts.length) messages.push({ role: "user", content: texts.join("\n\n") })
+    if (texts.length || images.length) messages.push({ role: "user", content: images.length ? [{type:"text",text:texts.join("\n\n")},...images] : texts.join("\n\n") })
   })
   return messages
 }

@@ -251,16 +251,67 @@ const inline = (line: string) => escape(line)
   .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
   .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
   .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)"]+)\)/g, '<a href="$2" rel="noreferrer noopener">$1</a>')
-/** Markdown as a plain readable page: headings, paragraphs, lists, quotes, code, rules, bold, italic and https links. Everything else is shown as text. */
+/** GFM cells split on unescaped pipes; escaped pipes remain cell content. */
+const tableCells = (line: string): string[] => {
+  const raw = line.trim(), cells: string[] = []
+  let cell = "", trailing = false
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!
+    if (c === "\\" && (raw[i + 1] === "|" || raw[i + 1] === "\\")) {
+      cell += raw[i + 1] === "|" ? "|" : "\\\\"
+      i++; trailing = false
+    } else if (c === "|") { cells.push(cell.trim()); cell = ""; trailing = true }
+    else { cell += c; trailing = false }
+  }
+  cells.push(cell.trim())
+  if (raw.startsWith("|")) cells.shift()
+  if (trailing) cells.pop()
+  return cells
+}
+const tableAlignment = (header: string, separator: string) => {
+  if (!header.includes("|") || /^ {4}|^\s*(?:#{1,6}\s|>|[-*+]\s|\d+[.)]\s)/.test(header)) return null
+  const headings = tableCells(header), delimiters = tableCells(separator)
+  if (!headings.length || headings.length > 32 || headings.length !== delimiters.length || !delimiters.every(c => /^:?-{3,}:?$/.test(c))) return null
+  return { headings, align: delimiters.map(c => c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left") }
+}
+/** Markdown as a scriptless readable page, including GFM tables. Raw HTML stays text. */
 export const markdownToHtml = (markdown: string): string => {
   const out: string[] = []
-  let list: "ul" | "ol" | null = null, paragraph: string[] = [], code: string[] | null = null
+  let list: "ul" | "ol" | null = null, paragraph: string[] = [], code: string[] | null = null, fence = ""
   const flush = () => { if (paragraph.length) { out.push(`<p>${paragraph.map(inline).join("<br>")}</p>`); paragraph = [] } }
   const close = () => { if (list) { out.push(`</${list}>`); list = null } }
-  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
-    if (code) { if (/^```/.test(raw)) { out.push(`<pre><code>${escape(code.join("\n"))}</code></pre>`); code = null } else code.push(raw); continue }
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n")
+  for (let index = 0; index < lines.length; index++) {
+    const raw = lines[index]!
+    if (code) { if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`).test(raw)) { out.push(`<pre><code>${escape(code.join("\n"))}</code></pre>`); code = null } else code.push(raw); continue }
     const line = raw.trimEnd()
-    if (/^```/.test(line)) { flush(); close(); code = []; continue }
+    const openingFence = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (openingFence) { flush(); close(); code = []; fence = openingFence[1]!; continue }
+    const table = tableAlignment(line, lines[index + 1] ?? "")
+    if (table) {
+      flush(); close()
+      let end = index + 2
+      while (end < lines.length && lines[end]!.trim() && lines[end]!.includes("|") && !/^\s*(?:```|~~~|#{1,6}\s|>|[-*+]\s|\d+[.)]\s)/.test(lines[end]!)) end++
+      if ((end - index - 1) * table.headings.length > 20_000) {
+        out.push(`<pre><code>${escape(lines.slice(index, end).join("\n"))}</code></pre>`)
+        index = end - 1
+        continue
+      }
+      const cell = (tag: "th" | "td", value: string, column: number) => {
+        const alignment = table.align[column] === "left" ? "" : ` style="text-align:${table.align[column]}"`
+        return `<${tag}${tag === "th" ? ' scope="col"' : ""}${alignment}>${inline(value)}</${tag}>`
+      }
+      out.push('<div class="table-scroll" role="region" aria-label="Report table" tabindex="0"><table>')
+      out.push(`<thead><tr>${table.headings.map((h, col) => cell("th", h, col)).join("")}</tr></thead><tbody>`)
+      index++
+      while (index + 1 < lines.length && lines[index + 1]!.trim() && lines[index + 1]!.includes("|")
+        && !/^\s*(?:```|~~~|#{1,6}\s|>|[-*+]\s|\d+[.)]\s)/.test(lines[index + 1]!)) {
+        const values = tableCells(lines[++index]!)
+        out.push(`<tr>${table.headings.map((_, col) => cell("td", values[col] ?? "", col)).join("")}</tr>`)
+      }
+      out.push("</tbody></table></div>")
+      continue
+    }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line), item = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(line)
     if (!line.trim()) { flush(); close(); continue }
     if (heading) { flush(); close(); out.push(`<h${heading[1]!.length}>${inline(heading[2]!)}</h${heading[1]!.length}>`); continue }
@@ -278,7 +329,8 @@ export const markdownToHtml = (markdown: string): string => {
   flush(); close()
   return out.join("\n")
 }
-const READING_STYLE = "body{margin:0;background:#fbfaf8;color:#1c1b19;font:17px/1.65 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}main{max-width:720px;margin:0 auto;padding:56px 24px 96px}h1,h2,h3{line-height:1.25;margin:1.6em 0 .5em}h1{font-size:2em;margin-top:0}h2{font-size:1.4em}h3{font-size:1.15em}p,ul,ol,blockquote,pre{margin:0 0 1.1em}blockquote{border-left:3px solid #d8d4cc;padding-left:16px;color:#5a574f}code{background:#efece6;padding:.1em .35em;border-radius:4px;font-size:.9em}pre{background:#efece6;padding:14px;border-radius:8px;overflow:auto}pre code{padding:0;background:none}a{color:#020c44}hr{border:0;border-top:1px solid #e2ded6;margin:2em 0}"
+// A soft reading page: warm off-white and dark grey text, easy to read at length.
+const READING_STYLE = "body{margin:0;background:#f2f0eb;color:#3a3833;font:17px/1.65 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}main{max-width:720px;margin:0 auto;padding:56px 24px 96px}h1,h2,h3{line-height:1.25;margin:1.6em 0 .5em;color:#2b2925}h1{font-size:2em;margin-top:0}h2{font-size:1.4em}h3{font-size:1.15em}p,ul,ol,blockquote,pre{margin:0 0 1.1em}blockquote{border-left:3px solid #d6d1c7;padding-left:16px;color:#66625a}code{background:#e8e4dc;padding:.1em .35em;border-radius:4px;font-size:.9em}pre{background:#e8e4dc;padding:14px;border-radius:8px;overflow:auto}pre code{padding:0;background:none}a{color:#2b3a7a}.table-scroll{max-width:100%;overflow-x:auto;margin:0 0 1.1em;border:1px solid #dcd7ce;border-radius:8px}table{width:100%;border-collapse:collapse;font-size:.9em}th,td{min-width:140px;max-width:400px;padding:10px 12px;text-align:left;vertical-align:top;border-bottom:1px solid #dcd7ce;overflow-wrap:anywhere}th{font-weight:600;background:#e8e4dc}tr:last-child td{border-bottom:0}hr{border:0;border-top:1px solid #dcd7ce;margin:2em 0}"
 /** The page a preview serves: an HTML artifact as written (wrapped when it is only a fragment), a Markdown one as a reading page. */
 export const artifactDocument = (artifact: { readonly format: ArtifactFormat; readonly title: string; readonly content: string }): string => {
   const shell = (body: string, style = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(artifact.title)}</title>${style ? `<style>${style}</style>` : ""}</head><body>${body}</body></html>`

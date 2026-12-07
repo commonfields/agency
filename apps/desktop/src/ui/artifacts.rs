@@ -5,9 +5,10 @@ use crate::{
     state::{App, Load},
     theme::{Theme, type_},
 };
-use rune::{El, col, row};
+use crate::page_shot::ShotPhase;
+use rune::{El, col, el, row};
 
-pub fn view(s: &App, t: &Theme) -> El {
+pub fn view(s: &App, t: &Theme, k: &rune_kit::Kit) -> El {
     let Some(p) = s.front_artifact() else { return col() };
     let pane = col().key(format!("artifact-pane-{}", p.id)).w_full().grow(1.0).min_h(0.0);
     if p.loaded.ready().is_none() {
@@ -21,21 +22,49 @@ pub fn view(s: &App, t: &Theme) -> El {
         }
         return c;
     }
-    // The page, then the chat box under it where the main chat has its own.
+    // A document with a diagram is drawn as the chat draws a reply, with room
+    // at the foot for the chat box that floats over the panel.
+    if let Some(body) = p.loaded.ready().and_then(crate::artifacts::native_body) {
+        let page = col()
+            .key(format!("artifact-native-{}", p.id))
+            .w_full()
+            .items_center()
+            .child(col().w_full().max_w(720.0).px(32.0).pt(28.0).pb(120.0).child(crate::ui::agent::reply_body(s, t, k, &format!("artifact-doc-{}", p.id), &body)));
+        return pane.child(col().key("artifact-native-scroll").w_full().grow(1.0).min_h(0.0).child(page).scroll(rune::ScrollSpec { stick_bottom: false }));
+    }
+    // The preview runs to the foot; the chat box floats on it (`side::view`).
     let slot = col()
         .key("artifact-html")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(rune::Color::WHITE)
         .on_drawn_layout(|s: &mut App, r: [f32; 4]| {
+            // Where it rests; the page itself is moved every frame (`ui::follow_drawn`).
             s.preview_rect = Some(r);
-            if s.preview_visible() {
-                if let Some(a) = s.front_artifact().and_then(|p| p.loaded.ready()) {
-                    crate::native_preview::show(&a.preview_html, r, !s.prefs.reduce_motion);
-                }
-            }
-        })
-        .child(label("Rendering document", type_::XS, t.muted_foreground).padding(20.0));
+        });
+    // While the panel moves, a picture of the page stands in for it (`page_shot`):
+    // drawn by the app, it travels with the tabs frame for frame. It is always
+    // there, invisible at rest: added only for the move, it started where the
+    // panel would end rather than where it was. The picture holds its size,
+    // centred from the top as the page centres its text, on the page's own colour.
+    let shot = s.page_shot.as_ref().filter(|shot| shot.phase != ShotPhase::Asked && shot.artifact == p.id);
+    let color = s.front_artifact().and_then(|a| a.loaded.ready()).map(|a| crate::native_preview::page_color(&a.page())).map(|(r, g, b)| crate::theme::hex(&format!("#{r:02x}{g:02x}{b:02x}")));
+    // Both sides set: with only one, the picture's aspect ratio sized it, and
+    // the slot beside it showed the window.
+    let mut cover = el().key("artifact-shot").w_full().h_full().min_h(0.0);
+    if let Some(c) = color { cover = cover.fill(c); }
+    let cover = match shot {
+        Some(shot) => {
+            let fading = shot.phase == ShotPhase::Fading;
+            cover
+                .pixels_fit(&shot.pixels, rune::SurfaceFit::Fill)
+                .surface_anchor(rune::Align::Center, rune::Align::Start)
+                .surface_unscaled(true)
+                .opacity(if fading { 0.0 } else { 1.0 })
+                .opacity_motion(if fading { crate::page_shot::FADE } else { rune::Spring::NONE })
+        }
+        None => cover.opacity(0.0).opacity_motion(rune::Spring::NONE),
+    };
+    let slot = slot.child(cover);
     pane.child(slot)
 }

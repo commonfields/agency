@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto"
+import { generateKeyPairSync, randomUUID, randomBytes } from "node:crypto"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { HttpApp, HttpRouter } from "@effect/platform"
 import { PgClient } from "@effect/sql-pg"
@@ -49,7 +49,8 @@ suite("GitHub installation (fixture HTTP, real database)", () => {
     const userId = String((await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST') RETURNING id", [`gh-${randomUUID()}@example.test`])).rows[0].id)
     await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [accountId, userId])
     const businessId = String((await pool.query("INSERT INTO businesses(account_id,name) VALUES($1,'TEST Site') RETURNING id", [accountId])).rows[0].id)
-    const sid = String((await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [accountId, userId])).rows[0].id)
+    const sid = randomBytes(32).toString("base64url")
+    await pool.query("INSERT INTO sessions(account_id,user_id,expires_at,token_digest) VALUES($1,$2,now()+interval '1 hour',encode(sha256(convert_to($3,'UTF8')),'hex'))",[accountId,userId,sid])
     const call = (method: string, path: string, headers: Record<string, string> = {}) => web.handler(new Request(`http://localhost${path}`, { method, headers: { cookie: `or_session=${sid}`, ...headers } }))
     const start = async (headers: Record<string, string> = {}) => call("POST", `/api/businesses/${businessId}/github/connect`, headers)
     const state = async () => {
@@ -57,7 +58,7 @@ suite("GitHub installation (fixture HTTP, real database)", () => {
       const body = Schema.decodeUnknownSync(Schema.Struct({ authorizationUrl: Schema.String }))(await r.json()); return new URL(body.authorizationUrl).searchParams.get("state")!
     }
     const finish = (state: string) => call("GET", `/api/github/callback?state=${state}&code=fixture-code&installation_id=${installation}`)
-    return { accountId, businessId, call, start, state, finish }
+    return { accountId, userId, businessId, call, start, state, finish }
   }
   it("binds only verified installations, rejects replays and cross-tenant claims, resolves scoped tokens and disconnects", async () => {
     configure(); installation++
@@ -93,6 +94,14 @@ suite("GitHub installation (fixture HTTP, real database)", () => {
     admin = false
     expect((await a.finish(await a.state())).headers.get("location")).toContain("github=failed")
     expect(await (await a.call("GET", "/api/github/installations")).json()).toEqual({ repositories: [] })
+  })
+  it("binds opaque session tokens to their exact session, even for the same user",async()=>{
+    configure();installation++
+    const a=await fixture(),state=await a.state(),second=randomBytes(32).toString("base64url")
+    await pool.query("INSERT INTO sessions(account_id,user_id,expires_at,token_digest) VALUES($1,$2,now()+interval '1 hour',encode(sha256(convert_to($3,'UTF8')),'hex'))",[a.accountId,a.userId,second])
+    expect((await a.call("GET",`/api/github/callback?state=${state}&code=fixture-code&installation_id=${installation}`,{cookie:`or_session=${second}`})).headers.get("location")).toContain("github=failed")
+    expect(providerCalls).toHaveLength(0)
+    expect((await a.finish(state)).headers.get("location")).toContain("github=connected")
   })
   it("supports the one-use desktop handoff without giving the browser a session", async () => {
     configure(); installation++

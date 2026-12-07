@@ -1,4 +1,22 @@
 import { githubInstallApi } from "./github-install.js"
+import { systemStatusApi } from "./system-status.js"
+import { browserServiceApi } from "./browser-service.js"
+import { remoteDevicesApi } from "./remote-devices.js"
+import { chatPermissionsApi } from "./chat-permissions.js"
+import { agentSchedulesApi } from "./agent-schedules.js"
+import { workflowsApi, workflowHooksApi } from "./workflow-routes.js"
+import { mcpActionsApi } from "./mcp-actions.js"
+import { prospectingApi } from "./prospecting.js"
+import { outreachPublicApi } from "./prospecting-worker.js"
+import { PgClient } from "@effect/sql-pg"
+import { isDemoBusiness } from "./demo-data.js"
+import { failureResponse } from "./http-failure.js"
+import { SessionOverride } from "./session-override.js"
+import { withBusinessAccess } from "./business-access.js"
+import { campaignPublicationApi } from "./campaign-publication.js"
+import { campaignResultsApi } from "./campaign-results.js"
+import { strategyApi } from "./marketing-strategy.js"
+import { channelsApi } from "./campaign-channels.js"
 import { growthApi } from "./growth-routes.js"
 import { campaignsApi } from "./campaigns.js"
 import { campaignOutcomeApi } from "./campaign-outcome.js"
@@ -8,6 +26,9 @@ import { followupPolicyApi } from "./agent-followup-policy.js"
 import { setupApi } from "./setup-routes.js"
 import { harnessApi } from "./harness-routes.js"
 import { decisionApi } from "./decision-routes.js"
+import { connectionRequestApi } from "./connection-requests.js"
+import { agentUploadsApi } from "./agent-uploads.js"
+import { liveChangesApi } from "./live-changes.js"
 import { searchConsoleApi } from "./search-console-routes.js"
 import { adsApi } from "./ads.js"
 import { briefApi } from "./growth-brief.js"
@@ -18,7 +39,7 @@ import { growthMeasurementApi } from "./growth-measurement-routes.js"
 import { growthReportApi } from "./growth-report-routes.js"
 import { growthExecutionApi } from "./growth-execution-routes.js"
 import { growthGa4Api } from "./growth-ga4-routes.js"
-import { agentOriginAllowed } from "./agent-origin.js"
+import { agentOriginAllowed, withOriginGuard } from "./agent-origin.js"
 import { MAX_ACTIVE, Remember, forgetNote, listMemories, rememberNote } from "./business-memory.js"
 import { MAX_LOG_BYTES, importTrafficLog } from "./research/traffic.js"
 import { readStartupGit, runtimeDiagnostic } from "./runtime.js"
@@ -120,12 +141,16 @@ import { loadIssuePacket } from "./packet-read.js"
 import { listRecheckAttempts, requestRecheck } from "./reobservations.js"
 import {
   clearedCookieHeader,
-  hashPassword,
+  hashPasswordEffect,
   parseCookies,
   SESSION_COOKIE,
   sessionCookieHeader,
-  verifyPassword,
+  verifyPasswordEffect,
 } from "./auth.js"
+import { authThrottle, clientAddress, LIMITS, retryAfterSeconds } from "./auth-throttle.js"
+
+// Long enough for any passphrase or manager-generated password.
+const MAX_PASSWORD_LENGTH = 1024
 import {
   isDuplicateActiveRun,
   loadDiscoveryCandidates,
@@ -140,19 +165,26 @@ import { recordApi, recordFixtureAllowed } from "./record-routes.js"
 import { acquisitionApi } from "./acquisition-routes.js"
 import { trackingScheduleApi } from "./acquisition-schedule.js"
 import { answerScheduleApi } from "./research/answer-schedule.js"
+import { aiSearchApi } from "./research/ai-search.js"
+import { ugcApi, ugcCatalogApi } from "./research/ugc-routes.js"
 import { researchConnectionsApi } from "./research/endpoints/run.js"
 import { mcpApi, mcpGrantsApi } from "./mcp-server.js"
 import { aiTrafficFeedApi } from "./research/traffic-feed.js"
 import { mcpConnectionsApi } from "./mcp-client.js"
 import { playbooksApi } from "./playbooks.js"
-import { chatSharesApi } from "./chat-shares.js"
+import { chatSharesApi, pendingGuestMessages } from "./chat-shares.js"
 import { usageApi } from "./usage.js"
 import { decisionFeedbackApi } from "./decision-feedback.js"
+import { agentRollbackApi } from "./agent-rollback.js"
+import { capabilitySignalsApi } from "./capability-signals.js"
 import { pluginsApi } from "./plugins.js"
 import { wordpressApi } from "./wordpress.js"
 import { webflowApi } from "./webflow.js"
 import { connectionsApi } from "./connections.js"
+import { nativeToolsApi } from "./native-tools.js"
 import { accountActionsApi } from "./account-actions.js"
+import { contentCalendarApi } from "./content-calendar.js"
+import { insiderKnowledgeApi } from "./insider-knowledge.js"
 import { desktopOAuthApi } from "./desktop-oauth.js"
 import { artifactsApi } from "./artifacts.js"
 import { loadProviderCatalog } from "./provider-catalog.js"
@@ -401,18 +433,19 @@ export const loadAnalytics = (businessId: string, days: number) =>
     }
   })
 
-export const requireSession = Effect.flatMap(HttpServerRequest.HttpServerRequest, (req) => {
-  const sid = sessionOf(req as unknown as { headers: Record<string, string | undefined> })
-  if (!sid) return Effect.fail({ _tag: "NotAuthenticated" as const })
-  return Effect.gen(function*() {
-    const auth = yield* AuthRepository
-    const s = yield* auth.getSession(sid)
-    if (!s) return yield* Effect.fail({ _tag: "NotAuthenticated" as const })
-    return { session: s, sessionId: sid }
-  })
-})
+export const requireSession = Effect.flatMap(HttpServerRequest.HttpServerRequest, (req) => Effect.gen(function*() {
+  const override = yield* Effect.serviceOption(SessionOverride)
+  if (Option.isSome(override)) return { session: override.value }
+  const token = sessionOf(req as unknown as { headers: Record<string, string | undefined> })
+  if (!token) return yield* Effect.fail({ _tag: "NotAuthenticated" as const })
+  const auth = yield* AuthRepository
+  const s = yield* auth.getSession(token)
+  if (!s) return yield* Effect.fail({ _tag: "NotAuthenticated" as const })
+  return { session: s }
+}))
 
-export const makeRouter = () => {
+/** Every route, unguarded. Serve `makeRouter()`; this is for route inventories in tests. */
+export const makeRoutes = () => {
   const router = HttpRouter.empty
   const runtimeApi = router.pipe(
     // Unauthenticated liveness/readiness for load balancers, containers and
@@ -447,31 +480,32 @@ export const makeRouter = () => {
     HttpRouter.post(
       "/api/auth/signup",
       Effect.gen(function*() {
+        const address = yield* clientAddress
+        const wait = authThrottle.blockedFor(`signup:${address}`, LIMITS.signupPerAddress)
+        if (wait > 0) return yield* json(429, { _tag: "TooManyAttempts" }, { "Retry-After": retryAfterSeconds(wait) })
+        authThrottle.hit(`signup:${address}`, LIMITS.signupPerAddress)
         const raw = (yield* readJson) as unknown
         const body = decodeRequest(SignUpRequest, raw)
         if (!body) return yield* json(422, malformed)
         const email = String(body.email ?? "").trim().toLowerCase()
         const password = String(body.password ?? "")
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return yield* json(422, { _tag: "InvalidFactValue", reason: "bad email" })
-        let passwordHash: string
-        try {
-          passwordHash = hashPassword(password)
-        } catch {
-          return yield* json(422, { _tag: "InvalidFactValue", reason: "password too short" })
-        }
+        if (password.length > MAX_PASSWORD_LENGTH) return yield* json(422, { _tag: "InvalidFactValue", reason: "password too long" })
+        const passwordHash = yield* hashPasswordEffect(password).pipe(Effect.option)
+        if (Option.isNone(passwordHash)) return yield* json(422, { _tag: "InvalidFactValue", reason: "password too short" })
         const accountName = String(body.accountName ?? `${email} account`)
         const auth = yield* AuthRepository
-        const created = yield* auth.signup({ email, passwordHash, accountName }).pipe(
+        const created = yield* auth.signup({ email, passwordHash: passwordHash.value, accountName }).pipe(
           Effect.catchAll((e) => (e instanceof EmailTaken ? Effect.succeed(null) : Effect.fail(e))),
         )
         if (!created) return yield* json(409, { _tag: "Conflict", message: "email taken" })
-        const { sessionId, accountId, userId } = created
+        const { sessionToken, accountId, userId } = created
         const baseUrl = yield* AppBaseUrl
         const secure = baseUrl.startsWith("https://")
         return yield* json(
           200,
           { userId, accountId },
-          { "Set-Cookie": sessionCookieHeader(sessionId, secure) },
+          { "Set-Cookie": sessionCookieHeader(sessionToken, secure) },
         )
       }),
     ),
@@ -483,18 +517,27 @@ export const makeRouter = () => {
         if (!body) return yield* json(422, malformed)
         const email = String(body.email ?? "").trim().toLowerCase()
         const password = String(body.password ?? "")
+        if (password.length > MAX_PASSWORD_LENGTH) return yield* json(401, { _tag: "NotAuthenticated" })
+        // Checked before the password: a blocked guess learns nothing, even when it is right.
+        const address = yield* clientAddress
+        const addressKey = `signin:${address}`, emailKey = `signin-failed:${email}`
+        const wait = Math.max(authThrottle.blockedFor(addressKey, LIMITS.signinPerAddress), authThrottle.blockedFor(emailKey, LIMITS.failuresPerEmail))
+        if (wait > 0) return yield* json(429, { _tag: "TooManyAttempts" }, { "Retry-After": retryAfterSeconds(wait) })
+        authThrottle.hit(addressKey, LIMITS.signinPerAddress)
         const auth = yield* AuthRepository
         const row = yield* auth.signinLookup(email)
-        if (!row || !verifyPassword(password, row.passwordHash)) {
+        if (!(yield* verifyPasswordEffect(password, row?.passwordHash ?? null)) || !row) {
+          authThrottle.hit(emailKey, LIMITS.failuresPerEmail)
           return yield* json(401, { _tag: "NotAuthenticated" })
         }
-        const sessionId = yield* auth.createSession({ userId: row.id, accountId: row.accountId })
+        authThrottle.clear(emailKey)
+        const sessionToken = yield* auth.createSession({ userId: row.id, accountId: row.accountId })
         const baseUrl = yield* AppBaseUrl
         const secure = baseUrl.startsWith("https://")
         return yield* json(
           200,
           { userId: row.id, accountId: row.accountId },
-          { "Set-Cookie": sessionCookieHeader(sessionId, secure) },
+          { "Set-Cookie": sessionCookieHeader(sessionToken, secure) },
         )
       }),
     ),
@@ -524,10 +567,18 @@ export const makeRouter = () => {
       withSession((session) =>
         Effect.gen(function*() {
           const repo = yield* BusinessRepository
-          const rows = yield* repo.list(session.accountId)
-          return yield* json(200, { businesses: rows })
+          // ?archived=1 lists the archived ones instead, for restoring.
+          const archived = new URL((yield* HttpServerRequest.HttpServerRequest).url, "http://localhost").searchParams.get("archived") === "1"
+          const rows = archived ? yield* repo.listArchived(session.accountId) : yield* repo.list(session.accountId)
+          // Each business's website and the icon its homepage declared, for its logo in the apps.
+          const sql = yield* PgClient.PgClient
+          const sites = new Map((yield* sql`SELECT b.id, p.website_url, s.discovery->>'iconUrl' AS icon_url FROM businesses b
+              LEFT JOIN record_profiles p ON p.business_id = b.id LEFT JOIN business_setups s ON s.business_id = b.id
+              WHERE b.account_id = ${session.accountId}`).map(r => [String(r["id"]), { websiteUrl: r["website_url"] ? String(r["website_url"]) : null, iconUrl: r["icon_url"] ? String(r["icon_url"]) : null }]))
+          // A demo workspace's numbers are sample data; the apps say so beside its name.
+          return yield* json(200, { businesses: rows.map(r => ({ ...r, ...(sites.get(r.id) ?? { websiteUrl: null, iconUrl: null }), sample: isDemoBusiness(r.id) })) })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses",
@@ -542,7 +593,7 @@ export const makeRouter = () => {
           const row = yield* repo.create(session.accountId, name)
           return yield* json(200, { business: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- facts ----
     HttpRouter.get(
@@ -584,7 +635,7 @@ export const makeRouter = () => {
           return yield* json(200, { facts: rows, conflicts, authority: { mode }, provenance })
         }),
       ).pipe(
-        Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown)),
+        Effect.catchAll(failureResponse),
         Effect.catchAllDefect(authorityConflict),
       ),
     ),
@@ -637,7 +688,7 @@ export const makeRouter = () => {
           })
           return yield* json(200, { fact: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/facts/:factId/supersede",
@@ -669,7 +720,7 @@ export const makeRouter = () => {
           return yield* json(200, { fact: row })
         }),
       ).pipe(
-        Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown)),
+        Effect.catchAll(failureResponse),
         Effect.catchAllDefect(authorityConflict),
       ),
     ),
@@ -692,7 +743,7 @@ export const makeRouter = () => {
           return yield* json(200, { fact: row })
         }),
       ).pipe(
-        Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown)),
+        Effect.catchAll(failureResponse),
         Effect.catchAllDefect(authorityConflict),
       ),
     ),
@@ -711,7 +762,7 @@ export const makeRouter = () => {
           const q = yield* QuestionRepository
           return yield* json(200, { questions: yield* q.listByBusiness(businessId) })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/questions",
@@ -737,7 +788,7 @@ export const makeRouter = () => {
           })
           return yield* json(200, { question: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- check runs ----
     HttpRouter.get(
@@ -759,7 +810,7 @@ export const makeRouter = () => {
           )
           return yield* json(200, { checkRuns: withObs })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/check-runs",
@@ -791,7 +842,7 @@ export const makeRouter = () => {
           const row = yield* runs.enqueue({ businessId, questionId, provider, requestedModel })
           return yield* json(200, { checkRun: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- observations ----
     HttpRouter.get(
@@ -858,7 +909,7 @@ export const makeRouter = () => {
           })
           return yield* json(200, { claim: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- judgments ----
     HttpRouter.post(
@@ -886,7 +937,7 @@ export const makeRouter = () => {
           })
           return yield* json(200, { judgment: row })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- issues (derived) ----
     HttpRouter.get(
@@ -930,7 +981,7 @@ export const makeRouter = () => {
           }))
           return yield* json(200, { issues: withEvidence })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // ---- analytics (derived, read-only) ----
     // Counts and breakdowns only: no composite scores. Claim verdicts use the
@@ -955,7 +1006,7 @@ export const makeRouter = () => {
           const data = yield* loadAnalytics(businessId, days)
           return yield* json(200, { analytics: data })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/overview",
@@ -979,7 +1030,7 @@ export const makeRouter = () => {
           )) as Array<Record<string, unknown>>
           return yield* json(200, { overview: countRows[0] })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
   )
   // Product Surface V1 reads live in a second pipe: HttpRouter pipe
@@ -1015,7 +1066,7 @@ export const makeRouter = () => {
           if (!target) return yield* json(422, { _tag: "InvalidFactValue", reason: "URL must be an http(s) URL" })
           return yield* json(200, { target })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/representations/targets/:targetId/bindings",
@@ -1042,7 +1093,7 @@ export const makeRouter = () => {
           if (!binding) return yield* json(404, { _tag: "RepresentationNotFound" })
           return yield* json(200, { binding })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/representations",
@@ -1057,7 +1108,7 @@ export const makeRouter = () => {
           }
           return yield* json(200, { representations: yield* loadRepresentations(session.accountId, businessId) })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/representations/:bindingId",
@@ -1074,7 +1125,7 @@ export const makeRouter = () => {
           if (!detail) return yield* json(404, { _tag: "RepresentationNotFound" })
           return yield* json(200, detail)
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Bounded on-demand source re-collection for one tracked binding.
     // Synchronous hosted collection: scoped reads, safe fetch outside any
@@ -1097,7 +1148,7 @@ export const makeRouter = () => {
           if (!collected) return yield* json(404, { _tag: "RepresentationNotFound" })
           return yield* json(200, collected)
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/issues/:claimId",
@@ -1114,7 +1165,7 @@ export const makeRouter = () => {
           if (!detail) return yield* json(404, { _tag: "IssueNotFound" })
           return yield* json(200, detail)
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Recorded actions for one issue: the product write path for the ACT
     // stage. The body describes what was done; actor identity comes from
@@ -1156,7 +1207,7 @@ export const makeRouter = () => {
         Effect.catchTag("InterventionCorrectionInvalid", (e) =>
           json(422, { _tag: "InterventionCorrectionInvalid", reason: e.reason }),
         ),
-        Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown)),
+        Effect.catchAll(failureResponse),
       ),
     ),
     HttpRouter.get(
@@ -1177,7 +1228,7 @@ export const makeRouter = () => {
           if (!rows) return yield* json(404, { _tag: "IssueNotFound" })
           return yield* json(200, { interventions: rows })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Durable rechecks for one issue. POST derives the question, provider,
     // and requested model from the issue lineage and enqueues a QUEUED
@@ -1221,7 +1272,7 @@ export const makeRouter = () => {
         Effect.catchTag("ReobservationOriginalObservationMismatch", (e) =>
           json(422, { _tag: "ReobservationOriginalObservationMismatch", reason: e.reason }),
         ),
-        Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown)),
+        Effect.catchAll(failureResponse),
       ),
     ),
     HttpRouter.get(
@@ -1242,7 +1293,7 @@ export const makeRouter = () => {
           if (!attempts) return yield* json(404, { _tag: "IssueNotFound" })
           return yield* json(200, { attempts })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Derived issue loop: the issue beside its recorded actions, linked
     // source verification, re-observation attempts, and the latest
@@ -1266,7 +1317,7 @@ export const makeRouter = () => {
           if (!loop) return yield* json(404, { _tag: "IssueNotFound" })
           return yield* json(200, { loop })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Sealed evidence packet for one issue: the stored lineage as a valid V1
     // packet (digest + signatures[] + claims/judgments/interventions/
@@ -1299,7 +1350,7 @@ export const makeRouter = () => {
           if (!exported) return yield* json(404, { _tag: "IssueNotFound" })
           return yield* json(200, exported)
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/facts/:factId/history",
@@ -1342,7 +1393,7 @@ export const makeRouter = () => {
             history: ordered.map((r) => ({ ...(r as Record<string, unknown>), provenance: provenanceByFact.get(String(r["id"])) ?? null })),
           })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     // Private, scoped conversation. Provider failures never expose raw payloads.
     HttpRouter.post(
@@ -1396,7 +1447,10 @@ export const makeRouter = () => {
       const req = yield* HttpServerRequest.HttpServerRequest
       const conversationId = new URL(req.url, "http://localhost").searchParams.get("conversationId") ?? undefined
       if (conversationId !== undefined && !isRouteId(conversationId)) return yield* json(422, malformed)
-      return yield* json(200, { conversation: yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId) }, { "cache-control": "no-store" })
+      const conversation = yield* loadConversation({ accountId: session.accountId, userId: session.userId, businessId }, conversationId)
+      // Messages guests sent from a shared link, waiting for the owner's Send or Dismiss.
+      const guestMessages = conversation ? yield* pendingGuestMessages(conversation.id) : []
+      return yield* json(200, { conversation: conversation ? { ...conversation, guestMessages } : conversation }, { "cache-control": "no-store" })
     })).pipe(Effect.catchAll(e => json(typeof e === "object" && e !== null && "_tag" in e && e._tag === "NotAuthenticated" ? 401 : 500, { _tag: "ConversationUnavailable" })))),
     HttpRouter.del("/api/businesses/:id/agent/conversation", withSession(session => Effect.gen(function*() {
       const { params } = yield* HttpRouter.RouteContext
@@ -1510,7 +1564,7 @@ export const makeRouter = () => {
             })),
           })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/discovery/scopes",
@@ -1552,7 +1606,7 @@ export const makeRouter = () => {
             },
           })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/discovery/runs",
@@ -1572,7 +1626,7 @@ export const makeRouter = () => {
           )
           return yield* json(200, { runs: dtos })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.post(
       "/api/businesses/:id/discovery/runs",
@@ -1610,7 +1664,7 @@ export const makeRouter = () => {
           if (!created) return yield* json(409, { _tag: "Conflict", message: "scope already has an active run" })
           return yield* json(200, { run: toDiscoveryRunDto(created, []) })
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
     HttpRouter.get(
       "/api/businesses/:id/discovery/candidates",
@@ -1633,14 +1687,33 @@ export const makeRouter = () => {
           if (!found) return yield* json(404, { _tag: "BusinessNotFound" })
           return yield* json(200, found)
         }),
-      ).pipe(Effect.catchAll((e) => json((e as { _tag?: string })?._tag === "NotAuthenticated" ? 401 : 500, e as unknown))),
+      ).pipe(Effect.catchAll(failureResponse)),
     ),
   )
-  return HttpRouter.concat(HttpRouter.concat(githubInstallApi(withSession), HttpRouter.concat(desktopOAuthApi(), artifactsApi(withSession))), HttpRouter.concat(HttpRouter.concat(accountActionsApi(withSession), HttpRouter.concat(campaignsApi(withSession), campaignOutcomeApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentRequestApi(withSession), objectivesApi(withSession)), followupPolicyApi(withSession)), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(runtimeApi, harnessApi(withSession)), decisionApi(withSession)), HttpRouter.concat(
-    HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(api, productApi), discoveryApi), memoryApi),
-    HttpRouter.concat(HttpRouter.concat(siteApi(withSession), assayApi(withSession)), HttpRouter.concat(HttpRouter.concat(recordApi(withSession), HttpRouter.concat(HttpRouter.concat(acquisitionApi(withSession), HttpRouter.concat(wordpressApi(withSession), HttpRouter.concat(webflowApi(withSession), connectionsApi(withSession)))), HttpRouter.concat(trackingScheduleApi(withSession), HttpRouter.concat(answerScheduleApi(withSession), HttpRouter.concat(researchConnectionsApi(withSession), HttpRouter.concat(mcpGrantsApi(withSession), HttpRouter.concat(mcpApi, HttpRouter.concat(aiTrafficFeedApi(withSession), HttpRouter.concat(mcpConnectionsApi(withSession), HttpRouter.concat(playbooksApi(withSession), HttpRouter.concat(chatSharesApi(withSession), HttpRouter.concat(usageApi(withSession), HttpRouter.concat(decisionFeedbackApi(withSession), pluginsApi(withSession)))))))))))))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentProposalApi(withSession), growthApi(withSession)), growthMeasurementApi(withSession)), HttpRouter.concat(growthReportApi(withSession), HttpRouter.concat(growthExecutionApi(withSession), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(growthGa4Api(withSession), searchConsoleApi(withSession)), HttpRouter.concat(HttpRouter.concat(adsApi(withSession), revenueApi(withSession)), acquisitionSuggestionApi(withSession))), briefApi(withSession)), setupApi(withSession, setupDraft))))))),
+  // Archive or restore a business: out of the lists and scheduled work, nothing deleted.
+  const archiveApi = HttpRouter.empty.pipe(
+    HttpRouter.post(
+      "/api/businesses/:id/archive",
+      withSession((session) =>
+        Effect.gen(function*() {
+          const { params } = yield* HttpRouter.RouteContext
+          const body = (yield* readJson) as { archived?: unknown } | null
+          if (typeof body?.archived !== "boolean" || !isRouteId(params["id"] ?? "")) return yield* json(422, malformed)
+          const ok = yield* (yield* BusinessRepository).setArchived(session.accountId, params["id"] ?? "", body.archived)
+          return ok ? yield* json(200, { archived: body.archived }) : yield* json(404, { _tag: "BusinessNotFound" })
+        }),
+      ).pipe(Effect.catchAll(failureResponse)),
+    ),
+  )
+  const routes = HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(campaignPublicationApi(withSession), HttpRouter.concat(campaignResultsApi(withSession), HttpRouter.concat(strategyApi(withSession), channelsApi(withSession)))), HttpRouter.concat(desktopOAuthApi(), artifactsApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(accountActionsApi(withSession), HttpRouter.concat(contentCalendarApi(withSession), insiderKnowledgeApi(withSession))), HttpRouter.concat(campaignsApi(withSession), campaignOutcomeApi(withSession))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentRequestApi(withSession), objectivesApi(withSession)), followupPolicyApi(withSession)), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(runtimeApi, harnessApi(withSession)), HttpRouter.concat(decisionApi(withSession), HttpRouter.concat(connectionRequestApi(withSession), agentUploadsApi(withSession)))), HttpRouter.concat(
+    HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(api, archiveApi), productApi), discoveryApi), memoryApi),
+    HttpRouter.concat(HttpRouter.concat(siteApi(withSession), assayApi(withSession)), HttpRouter.concat(HttpRouter.concat(recordApi(withSession), HttpRouter.concat(HttpRouter.concat(acquisitionApi(withSession), HttpRouter.concat(wordpressApi(withSession), HttpRouter.concat(webflowApi(withSession), connectionsApi(withSession)))), HttpRouter.concat(trackingScheduleApi(withSession), HttpRouter.concat(HttpRouter.concat(answerScheduleApi(withSession), HttpRouter.concat(aiSearchApi(withSession), HttpRouter.concat(ugcApi(withSession), ugcCatalogApi(withSession)))), HttpRouter.concat(researchConnectionsApi(withSession), HttpRouter.concat(mcpGrantsApi(withSession), HttpRouter.concat(mcpApi, HttpRouter.concat(aiTrafficFeedApi(withSession), HttpRouter.concat(HttpRouter.concat(mcpConnectionsApi(withSession),browserServiceApi(withSession)), HttpRouter.concat(playbooksApi(withSession), HttpRouter.concat(chatSharesApi(withSession), HttpRouter.concat(usageApi(withSession), HttpRouter.concat(decisionFeedbackApi(withSession), HttpRouter.concat(capabilitySignalsApi(withSession), HttpRouter.concat(agentRollbackApi(withSession), HttpRouter.concat(liveChangesApi(withSession), HttpRouter.concat(pluginsApi(withSession), HttpRouter.concat(agentSchedulesApi(withSession), HttpRouter.concat(chatPermissionsApi(withSession),remoteDevicesApi(withSession)))))))))))))))))))), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(agentProposalApi(withSession), growthApi(withSession)), growthMeasurementApi(withSession)), HttpRouter.concat(growthReportApi(withSession), HttpRouter.concat(growthExecutionApi(withSession), HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(HttpRouter.concat(growthGa4Api(withSession), searchConsoleApi(withSession)), HttpRouter.concat(HttpRouter.concat(adsApi(withSession), revenueApi(withSession)), acquisitionSuggestionApi(withSession))), briefApi(withSession)), setupApi(withSession, setupDraft))))))),
   )))))
+  return HttpRouter.concat(HttpRouter.concat(githubInstallApi(withSession),HttpRouter.concat(systemStatusApi(withSession),mcpActionsApi(withSession))),HttpRouter.concat(workflowsApi(withSession), HttpRouter.concat(workflowHooksApi, HttpRouter.concat(nativeToolsApi(withSession), HttpRouter.concat(routes, HttpRouter.concat(prospectingApi(withSession), outreachPublicApi))))))
 }
+
+/** The served app: every route behind the business-ownership check, all behind the origin check. */
+export const makeRouter = () => withOriginGuard(HttpRouter.use(makeRoutes(), withBusinessAccess(requireSession)))
 
 export const RepoLayers = {
   GrowthRepositoriesLive,

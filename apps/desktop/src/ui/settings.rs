@@ -2,7 +2,7 @@
 //! `business-memory-settings.tsx`): a large dialog with the sections on the
 //! left and the chosen one on a panel on the right.
 
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, text_input};
+use rune::{Align, Color, Cursor, El, ScrollSpec, Side, col, el, row, text_input};
 use rune_kit::Kit;
 
 use crate::brands;
@@ -10,19 +10,26 @@ use crate::icons;
 use crate::net::ProviderChange;
 use crate::prefs::{ChatWidth, Landing, Style, ThemePref};
 use crate::settings::{Bridge, Catalog, Instance, NOTE_KINDS, kind_label};
-use crate::state::{App, Load, SettingsPage};
+use crate::state::{App, Load, Menu, Page, SettingsPage};
+use crate::ui::widgets::track_hover;
 use crate::theme::{Theme, shadows, type_};
-use crate::ui::widgets::{CONTROL, Variant, avatar_sphere, button, ico, label};
+use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 
 /// The scrim and the dialog, as two layers over the window.
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
-    let groups: [(&str, &[SettingsPage]); 2] = [
-        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Checks, SettingsPage::Shortcuts]),
-        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::About]),
+    let settings_groups: [(&str, &[SettingsPage]); 2] = [
+        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts]),
+        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::Diagnostics, SettingsPage::About]),
     ];
-    let mut nav = col().w(224.0).px(8.0).pt(12.0).pb(8.0).gap(20.0).child(label("Settings", type_::BASE_MEDIUM, t.foreground).px(8.0));
-    for (name, pages) in groups {
-        let mut g = col().w_full().gap(2.0).child(label(name, type_::XS_MEDIUM, t.muted_foreground).px(8.0).pb(4.0));
+    let workspace: [(&str, Page, &'static rune::Icon); 3] = [
+        ("Usage", Page::Usage, &icons::GAUGE),
+        ("Businesses", Page::Businesses, &icons::BUILDING),
+        ("Clients and products", Page::Clients, &icons::BRIEFCASE),
+    ];
+
+    let mut scroll = col().w_full().gap(20.0);
+    for (group, pages) in settings_groups {
+        let mut g = col().w_full().gap(2.0).child(label(group, type_::XS_MEDIUM, t.muted_foreground).px(8.0).pb(4.0));
         for p in pages {
             let p = *p;
             let on = p == page;
@@ -49,18 +56,104 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             }
             g = g.child(item);
         }
-        nav = nav.child(g);
+        scroll = scroll.child(g);
     }
+    let mut workspace_group =
+        col().w_full().gap(2.0).child(label("Workspace", type_::XS_MEDIUM, t.muted_foreground).px(8.0).pb(4.0));
+    for (title, p, icon) in workspace {
+        let hk = format!("settings-nav-{}", p.key());
+        let hovered = s.row_hover.as_deref() == Some(hk.as_str());
+        let item = row()
+            .key(hk.clone())
+            .w_full()
+            .h(32.0)
+            .px(8.0)
+            .gap(10.0)
+            .center_y()
+            .radius(6.0)
+            .role("link")
+            .label(title)
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .hover(t.sidebar_accent)
+            .motion(CONTROL)
+            .on_hover_change(track_hover(hk))
+            .on_press(move |s: &mut App| {
+                s.close_settings();
+                s.show_page(p);
+            })
+            .child(ico(icon, 14.0, if hovered { t.primary_ink } else { t.muted_foreground }))
+            .child(label(title, type_::SM, if hovered { t.foreground } else { t.sidebar_foreground }));
+        workspace_group = workspace_group.child(if hovered { item.fill(t.sidebar_accent) } else { item });
+    }
+    scroll = scroll.child(workspace_group);
 
-    let body = match page {
+    let out_hovered = s.row_hover.as_deref() == Some("settings:sign-out");
+    let out_ink = if out_hovered { t.wrong } else { t.muted_foreground };
+    let sign_out = row()
+        .key("settings-sign-out-nav")
+        .w_full()
+        .h(36.0)
+        .px(8.0)
+        .gap(10.0)
+        .center_y()
+        .radius(6.0)
+        .role("button")
+        .label("Sign out")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .on_hover_change(track_hover("settings:sign-out".into()))
+        .fill(if out_hovered { t.wrong_soft } else { t.wrong_soft.alpha(0.0) })
+        .motion(CONTROL)
+        .on_press(|s: &mut App| {
+            s.close_settings();
+            s.sign_out();
+        })
+        .child(ico(&icons::LOG_OUT, 14.0, out_ink))
+        .child(label("Sign out", type_::SM, if out_hovered { t.wrong } else { t.foreground }).truncate());
+
+    let nav = col()
+        .key("settings-nav")
+        .w(248.0)
+        .h_full()
+        .min_h(0.0)
+        .px(8.0)
+        .pt(12.0)
+        .pb(8.0)
+        .gap(12.0)
+        .child(label("Settings", type_::BASE_MEDIUM, t.foreground).px(8.0).pb(4.0))
+        .child(text_input(&s.settings_query, type_::SM_13)
+            .key("settings-search").w_full().h(36.0).px(8.0).radius(6.0)
+            .fill(t.control).color(t.foreground).label("Search settings pages")
+            .placeholder("Search settings…",t.muted_foreground)
+            .on_edit(|s: &mut App| &mut s.settings_query)
+            .on_submit(|s: &mut App,_tx| {
+                if let Some(page)=crate::settings::matching_pages(&s.settings_query.text).first().copied() {s.show_settings(page);}
+                else if let Some((page,_))=crate::settings::matching_workspace_pages(&s.settings_query.text).first().copied() {s.close_settings();s.show_page(page);}
+            }))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(scroll.scroll(ScrollSpec { stick_bottom: false })),
+        )
+        .child(el().w_full().h(1.0).fill(t.border))
+        .child(update_row(s, t))
+        .child(sign_out);
+
+    let searching = !s.settings_query.text.trim().is_empty();
+    let body = if searching { search_results(s,t) } else { match page {
         SettingsPage::General => general(s, t),
         SettingsPage::Agent => agent(s, t, k),
-        SettingsPage::Checks => checks(s, t),
-        SettingsPage::Shortcuts => shortcuts(t),
+        SettingsPage::Integrations => integrations(s,t),
+        SettingsPage::Shortcuts => shortcuts(s,t),
+        SettingsPage::Tasks => tasks(s,t),
         SettingsPage::Account => account(s, t),
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
-    };
+        SettingsPage::Diagnostics => diagnostics(s,t),
+    }};
     let close = row()
         .key("settings-close")
         .size(28.0, 28.0)
@@ -71,7 +164,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .help("Close")
         .cursor(Cursor::Pointer)
         .hover(t.hover_tint)
-        .on_press(|s: &mut App| s.settings = None)
+        .on_press(|s: &mut App| s.close_settings())
         .child(ico(&icons::X, 16.0, t.muted_foreground));
     let header = row()
         .w_full()
@@ -79,9 +172,9 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .py(16.0)
         .gap(16.0)
         .items_start()
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(page.title(), type_::TITLE.lh(24.0), t.foreground).role("heading")).child(label(page.description(), type_::SM_13, t.muted_foreground)))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(if searching {"Search settings"} else {page.title()}, type_::TITLE.lh(24.0), t.foreground).role("heading")).child(label(if searching {"Find a settings page by its name or controls."} else {page.description()}, type_::SM_13, t.muted_foreground)))
         .child(close);
-    let mut content = col().w_full().max_w(672.0).gap(20.0);
+    let mut content = col().w_full().max_w(720.0).gap(20.0);
     if let Some(e) = &s.settings_error {
         content = content.child(
             row()
@@ -107,7 +200,15 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             .fill(t.background)
             .clip_rounded(10.0)
             .child(header)
-            .child(col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).child(col().w_full().items_center().px(24.0).pt(8.0).pb(32.0).child(content)).scroll(ScrollSpec { stick_bottom: false })),
+            .child(
+                col()
+                    .key("settings-scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .child(col().w_full().items_center().px(32.0).pt(8.0).pb(32.0).child(content))
+                    .scroll(ScrollSpec { stick_bottom: false }),
+            ),
         &t.panel_shadow,
     );
     let dialog = shadows(
@@ -116,9 +217,11 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             .role("dialog")
             .label("Settings")
             .w_full()
-            .max_w(960.0)
+            .min_w(1120.0)
+            .max_w(1360.0)
             .h_full()
-            .max_h(680.0)
+            .min_h(840.0)
+            .max_h(1020.0)
             .padding(8.0)
             .radius(16.0)
             .fill(t.sidebar)
@@ -127,22 +230,136 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
             .child(panel),
         &t.float_shadow,
     )
-    .modal(true, |s: &mut App| s.settings = None);
+    .modal(true, |s: &mut App| s.close_settings());
     vec![
         el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.25)).a11y_hidden(),
         el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(dialog),
     ]
 }
 
+fn diagnostics(s: &App, t: &Theme) -> El {
+    let busy = matches!(s.system_status, Load::Loading);
+    let mut content = col().w_full().gap(16.0).child(
+        row().child(
+            button(
+                t,
+                "diagnostics-refresh",
+                if busy {
+                    "Checking…"
+                } else {
+                    "Refresh status"
+                },
+                Variant::Outline,
+            )
+            .disabled(busy)
+            .on_press(|s: &mut App| s.refresh_system_status()),
+        ),
+    );
+    match &s.system_status {
+        Load::Ready(status)=> {
+            let heartbeat=|online|if online {"Recent heartbeat"}else{"No recent heartbeat"};
+            content=content.child(group(t,"diagnostics-services","Services",Some("Heartbeats show that a service was recently reachable. They do not verify a model connection or prove a browser action succeeded."),vec![
+                setting(t,"Database",Some(if status.database=="CONNECTED" {"Connected".into()}else{"Unknown".into()}),None),
+                setting(t,"Agent worker",Some(heartbeat(status.agent_worker_online).into()),None),
+                setting(t,"Agent browser host",Some(heartbeat(status.browser_host_online).into()),None),
+                setting(t,"Server version",Some(status.version.clone().unwrap_or_else(||"Unknown".into())),None),
+            ]))
+            .child(group(t,"diagnostics-work","Your work",Some("Recorded queue states for your sign-in. Counts do not include other members. Refresh to check for changes."),vec![
+                setting(t,"Agent requests",Some(format!("{} queued · {} marked running",status.requests.queued,status.requests.running)),None),
+                setting(t,"Interrupted requests",Some(format!("{} in the last 24 hours. Review the chat before continuing; uncertain work is not automatically repeated.",status.requests.interrupted_last_day)),None),
+                setting(t,"Browser commands",Some(format!("{} queued · {} marked running",status.browser_commands.queued,status.browser_commands.running)),None),
+            ]))
+            .child(label(format!("Checked at {}",status.checked_at),type_::XS,t.muted_foreground).wrap());
+        }
+        Load::Failed(_)=>content=content.child(label("Could not read service status. Check the server connection and try again. No work was restarted.",type_::SM_13,t.wrong).wrap()),
+        _=>content=content.child(label("Checking service status…",type_::SM_13,t.muted_foreground)),
+    }
+    content.child(
+        row().child(
+            button(
+                t,
+                "diagnostics-connections",
+                "Check model connections",
+                Variant::Ghost,
+            )
+            .on_press(|s: &mut App| s.show_settings(SettingsPage::Agent)),
+        ),
+    )
+}
+
+fn search_results(s: &App, t: &Theme) -> El {
+    let pages = crate::settings::matching_pages(&s.settings_query.text);
+    let workspace = crate::settings::matching_workspace_pages(&s.settings_query.text);
+    let count = pages.len() + workspace.len();
+    let mut results = col()
+        .w_full()
+        .gap(16.0)
+        .key("settings-search-results")
+        .child(
+            label(
+                format!("{count} matching {}", if count == 1 { "page" } else { "pages" }),
+                type_::SM_13,
+                t.muted_foreground,
+            )
+            .live_region(rune::LiveRegion::Polite),
+        );
+    for page in pages {
+        results = results.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row().child(
+                        button(
+                            t,
+                            &format!("settings-search-{}", page.key()),
+                            &format!("Open {}", page.title()),
+                            Variant::Outline,
+                        )
+                        .on_press(move |s: &mut App| s.show_settings(page)),
+                    ),
+                )
+                .child(label(page.description(), type_::SM_13, t.muted_foreground).wrap()),
+        );
+    }
+    for (page, title) in workspace {
+        results = results.child(
+            row().child(
+                button(
+                    t,
+                    &format!("settings-search-workspace-{}", page.key()),
+                    &format!("Open {title}"),
+                    Variant::Outline,
+                )
+                .on_press(move |s: &mut App| {
+                    s.close_settings();
+                    s.show_page(page);
+                }),
+            ),
+        );
+    }
+    if count == 0 {
+        results=results.child(label("No settings pages match. Try a control name such as model, notification, Jira or shortcut.",type_::SM_13,t.muted_foreground).wrap());
+    }
+    results.child(
+        row().child(
+            button(t, "settings-search-clear", "Clear search", Variant::Ghost)
+                .on_press(|s: &mut App| s.settings_query = rune::TextEdit::new("")),
+        ),
+    )
+}
+
 fn page_icon(p: SettingsPage) -> &'static rune::Icon {
     match p {
         SettingsPage::General => &icons::SLIDERS_HORIZONTAL,
         SettingsPage::Agent => &icons::MESSAGES_SQUARE,
-        SettingsPage::Checks => &icons::RADAR,
+        SettingsPage::Integrations => &icons::LINK,
         SettingsPage::Shortcuts => &icons::KEYBOARD,
+        SettingsPage::Tasks => &icons::CALENDAR_CLOCK,
         SettingsPage::Account => &icons::USER_ROUND,
         SettingsPage::Privacy => &icons::SHIELD,
         SettingsPage::About => &icons::INFO,
+        SettingsPage::Diagnostics => &icons::WRENCH,
     }
 }
 
@@ -167,12 +384,30 @@ fn group(t: &Theme, key: &str, title: &str, description: Option<&str>, rows: Vec
 
 /// A row: its name (and a short note under it) on the left, its control on the right.
 fn setting(t: &Theme, name: &str, description: Option<String>, control: Option<El>) -> El {
-    let mut left = col().grow(1.0).min_w(0.0).gap(2.0).child(label(name.to_string(), type_::SM, t.foreground));
+    let mut left = col()
+        .min_w(0.0)
+        .max_w(420.0)
+        .gap(2.0)
+        .shrink()
+        .child(label(name.to_string(), type_::SM, t.foreground));
     let tall = description.is_some();
     if let Some(d) = description {
         left = left.child(label(d, type_::XS.lh(16.0), t.muted_foreground).wrap());
     }
-    row().w_full().min_h(if tall { 56.0 } else { 44.0 }).px(12.0).py(8.0).gap(20.0).center_y().radius(8.0).child(left).children(control)
+    let mut r = row()
+        .w_full()
+        .min_h(if tall { 56.0 } else { 44.0 })
+        .px(12.0)
+        .py(8.0)
+        .gap(16.0)
+        .center_y()
+        .radius(8.0)
+        .child(left)
+        .child(el().grow(1.0).min_w(8.0).shrink());
+    if let Some(c) = control {
+        r = r.child(c.shrink());
+    }
+    r
 }
 
 /// An on/off switch, as Rune draws one: a 38 by 22 track and a white knob with a soft shadow.
@@ -235,9 +470,6 @@ fn small_button(t: &Theme, key: &str, name: &str) -> El {
     button(t, key, name, Variant::Outline).h(28.0).px(10.0)
 }
 
-fn kbd(t: &Theme, k: &str) -> El {
-    row().min_w(20.0).h(20.0).px(5.0).radius(4.0).center().fill(t.accent).border(1.0, t.border).child(label(k.to_string(), type_::XS_MEDIUM, t.muted_foreground))
-}
 
 fn muted(t: &Theme, s: &str) -> El {
     label(s.to_string(), type_::XS, t.muted_foreground)
@@ -326,6 +558,7 @@ fn general(s: &App, t: &Theme) -> El {
         .w_full()
         .gap(20.0)
         .child(appearance)
+        .child(home_design(s, t))
         .child(group(t, "language", "Language and region", None, vec![setting(t, "Interface language", Some("More languages will follow.".into()), Some(muted(t, "English")))]))
         .child(group(
             t,
@@ -349,8 +582,262 @@ fn general(s: &App, t: &Theme) -> El {
         ))
 }
 
+/// Home's backdrop: the built-in scene, a picture of the person's own, or
+/// nothing, always as a dither in the current theme's inks.
+fn home_design(s: &App, t: &Theme) -> El {
+    use crate::backdrop::{self, HomeBackground};
+    let custom = backdrop::has_custom();
+    let mut options = vec![(HomeBackground::Default, "Default")];
+    if custom {
+        options.push((HomeBackground::Custom, "Your picture"));
+    }
+    options.push((HomeBackground::Off, "None"));
+    let shown = if s.prefs.home_background == HomeBackground::Custom && !custom { HomeBackground::Default } else { s.prefs.home_background };
+
+    let preview = match backdrop::current(shown, t.dark) {
+        Some(px) => el()
+            .key("home-design-preview")
+            .w_full()
+            .aspect_ratio(16.0 / 9.0)
+            .radius(8.0)
+            .fill(t.background)
+            .clip_rounded(8.0)
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pixels_fit(&px, rune::SurfaceFit::Fill).opacity(if t.dark { 0.5 } else { 0.6 })),
+        None => row()
+            .key("home-design-preview")
+            .w_full()
+            .h(120.0)
+            .radius(8.0)
+            .fill(t.background)
+            .center()
+            .child(muted(t, "Home shows no background.")),
+    };
+
+    let mut buttons = row().gap(8.0).child(
+        small_button(t, "home-design-choose", if custom { "Replace picture" } else { "Choose picture" })
+            .on_press_tx(|s: &mut App, tx| s.choose_home_background(tx)),
+    );
+    if custom {
+        buttons = buttons.child(small_button(t, "home-design-remove", "Remove").on_press(|s: &mut App| {
+            backdrop::remove();
+            if s.prefs.home_background == HomeBackground::Custom {
+                s.set_pref(|p| p.home_background = HomeBackground::Default);
+            }
+        }));
+    }
+    let mut rows = vec![
+        setting(
+            t,
+            "Background",
+            Some("Shows behind the composer on Home until you send a message.".into()),
+            Some(choice(t, "home-background", shown, &options, |s, v| s.set_pref(|p| p.home_background = v))),
+        ),
+        setting(t, "Your picture", Some("PNG or JPEG. It is turned into a dither that follows Light and Dark.".into()), Some(buttons)),
+    ];
+    if let Some(e) = backdrop::error().filter(|_| shown == HomeBackground::Custom) {
+        rows.push(row().w_full().px(12.0).py(8.0).child(label(e, type_::XS, t.wrong).wrap().grow(1.0).min_w(0.0)));
+    }
+    rows.push(col().w_full().px(12.0).pt(4.0).pb(12.0).child(preview));
+    group(t, "home-design", "Home design", None, rows)
+}
+
 // ---- Agent ------------------------------------------------------------------
 
+fn weekly_brief_summary(s: &App) -> String {
+    if s.businesses.is_empty() {
+        return "No businesses yet".into();
+    }
+    let loading = s.brief_settings.rows.values().any(|r| matches!(r.load, Load::Loading) || r.saving)
+        || s.brief_settings.rows.len() < s.businesses.len();
+    if loading {
+        return "Loading…".into();
+    }
+    let on = s
+        .businesses
+        .iter()
+        .filter(|b| s.brief_settings.rows.get(&b.id).is_some_and(|r| r.enabled()))
+        .count();
+    format!("{on} of {} on", s.businesses.len())
+}
+
+fn weekly_brief_menu_item(t: &Theme, name: &str, id: &str, on: bool, busy: bool, detail: &str) -> El {
+    let detail = detail.to_string();
+    let row_id = id.to_string();
+    let toggle_id = row_id.clone();
+    let mut sw = switch(t, &format!("weekly-brief-{toggle_id}"), &format!("Weekly brief for {name}"), on, move |s: &mut App| {
+        if let Some(r) = s.brief_settings.rows.get(&toggle_id) {
+            if r.saving || matches!(r.load, Load::Loading) {
+                return;
+            }
+        }
+        s.set_brief_setting(&toggle_id, !on);
+    });
+    if busy {
+        sw = sw.disabled(true).opacity(0.5);
+    }
+    row()
+        .key(format!("weekly-brief-row-{row_id}"))
+        .w_full()
+        .min_h(44.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(12.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(name.to_string(), type_::SM, t.foreground).truncate())
+                .child(label(detail, type_::XS, t.muted_foreground).truncate()),
+        )
+        .child(sw)
+}
+
+fn weekly_brief_row_state(s: &App, business_id: &str) -> (bool, bool, String) {
+    match s.brief_settings.rows.get(business_id) {
+        Some(r) if r.saving => (r.enabled(), true, "Saving…".into()),
+        Some(r) if matches!(r.load, Load::Loading) => (false, true, "Loading…".into()),
+        Some(r) => match &r.load {
+            Load::Ready(Some(schedule)) => (
+                schedule.enabled,
+                false,
+                if schedule.enabled {
+                    format!("Next {}", crate::format::date_time(&schedule.next_run_at))
+                } else {
+                    "Off".into()
+                },
+            ),
+            Load::Ready(None) => (false, false, "Off".into()),
+            Load::Failed(e) => (false, false, e.clone()),
+            _ => (false, true, "Loading…".into()),
+        },
+        None => (false, true, "Loading…".into()),
+    }
+}
+
+fn weekly_brief_button(s: &App, t: &Theme) -> El {
+    let open = s.menu == Some(Menu::WeeklyBrief);
+    let summary = weekly_brief_summary(s);
+    row()
+        .key("settings-weekly-brief")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, t.border)
+        .fill(if open { t.accent } else { t.card })
+        .hover(t.accent)
+        .role("button")
+        .label("Weekly brief schedules")
+        .expanded(open)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .max_w(240.0)
+        .on_press(|s: &mut App| {
+            s.menu = if s.menu == Some(Menu::WeeklyBrief) {
+                None
+            } else {
+                Some(Menu::WeeklyBrief)
+            };
+        })
+        .child(label(summary, type_::SM_13, t.foreground).truncate())
+        .child(ico(&icons::CHEVRONS_UP_DOWN, 12.0, t.muted_foreground))
+}
+
+/// Per-business weekly brief switches, opened from Settings → Agent.
+pub fn weekly_brief_menu(s: &App, t: &Theme) -> El {
+    let (surface, rim) = if t.dark {
+        (crate::theme::hex("#303030"), crate::theme::hex("#414141"))
+    } else {
+        (t.popover, t.border)
+    };
+    let mut rows = col().w_full().gap(0.0).role("menu").label("Weekly brief by business");
+    for (i, b) in s.businesses.iter().enumerate() {
+        if i > 0 {
+            rows = rows.child(el().w_full().h(1.0).mx(8.0).fill(t.border));
+        }
+        let (on, busy, detail) = weekly_brief_row_state(s, &b.id);
+        rows = rows.child(weekly_brief_menu_item(t, &b.name, &b.id, on, busy, &detail));
+    }
+    let list = col()
+        .key("weekly-brief-list")
+        .w_full()
+        .max_h(256.0)
+        .mt(4.0)
+        .px(4.0)
+        .py(6.0)
+        .child(rows)
+        .scroll(ScrollSpec { stick_bottom: false });
+    shadows(
+        col()
+            .key("weekly-brief-menu")
+            .w(336.0)
+            .padding(8.0)
+            .radius(12.0)
+            .fill(surface)
+            .border(1.0, rim)
+            .child(label("Weekly brief by business", type_::SM_MEDIUM, t.foreground).px(8.0).pb(4.0))
+            .child(list),
+        &t.float_shadow,
+    )
+    .role("dialog")
+    .label("Weekly brief by business")
+    .anchored("settings-weekly-brief".to_string(), Side::Bottom, Align::End, 6.0)
+    .modal(true, |s: &mut App| s.menu = None)
+}
+
+fn weekly_brief(s: &App, t: &Theme) -> El {
+    let summary = weekly_brief_summary(s);
+    let note = if s.businesses.is_empty() {
+        "Add a business to schedule a weekly brief.".into()
+    } else {
+        format!("{summary}. Each business has its own schedule.")
+    };
+    group(
+        t,
+        "weekly-brief",
+        "Scheduling",
+        Some("OpenRecord can draft a weekly brief in each business's chat."),
+        vec![setting(
+            t,
+            "Weekly brief",
+            Some(note),
+            if s.businesses.is_empty() { None } else { Some(weekly_brief_button(s, t)) },
+        )],
+    )
+}
+
+fn tasks(s: &App, t: &Theme) -> El {
+    let Some(b) = s.active_business().filter(|_| !s.general) else {
+        return col().w_full().child(label("Choose a business in the workspace before setting up its tasks.", type_::SM, t.muted_foreground));
+    };
+    let body = col().w_full().gap(16.0).child(label(format!("For {}", b.name), type_::SM_MEDIUM, t.foreground));
+    let body=body.child(row().gap(8.0)
+        .child(button(t,"tasks-recurring-tab","Recurring tasks",if s.channel_setup.as_ref().is_some_and(|p|p.kind==crate::channel_setup::Kind::RecurringTasks) {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|s.open_channel("recurring_tasks")))
+        .child(button(t,"tasks-workflows-tab","Workflows",if s.channel_setup.as_ref().is_some_and(|p|p.kind==crate::channel_setup::Kind::Workflows) {Variant::Primary}else{Variant::Outline}).on_press(|s:&mut App|s.open_channel("workflows"))));
+    match s.channel_setup.as_ref().filter(|p| matches!(p.kind,crate::channel_setup::Kind::RecurringTasks | crate::channel_setup::Kind::Workflows)) {
+        Some(_) => body.child(crate::ui::channel_setup::view(s, t)),
+        None => body.child(button(t, "open-recurring-tasks-page", "New recurring task", Variant::Primary).on_press(|s: &mut App| s.open_channel("recurring_tasks"))),
+    }
+}
+
+fn integrations(s: &App,t: &Theme)->El {
+    let mut body=col().w_full().gap(16.0);
+    if let Some(b)=s.active_business().filter(|_|!s.general) {body=body.child(label(format!("For {}",b.name),type_::SM_MEDIUM,t.foreground));}
+    else {return body.child(label("Choose a business in the workspace before connecting its tools.",type_::SM,t.muted_foreground));}
+    for (key,name,description) in [("mcp_linear","Linear","Official Linear MCP server, using a restricted API key or OAuth access token."),("mcp_jira","Jira / Atlassian","Official Atlassian MCP server, using your email and an administrator-enabled API token."),("mcp","Other MCP server","A trusted HTTPS server with an optional bearer token.")] {
+        let mark = match key { "mcp_linear" => "linear", "mcp_jira" => "jira", _ => "mcp" };
+        body=body.child(row().w_full().gap(12.0).center_y()
+            .child(crate::ui::channels::mark(t,mark,32.0))
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(name,type_::SM_MEDIUM,t.foreground)).child(label(description,type_::XS,t.muted_foreground).wrap()))
+            .child(button(t,&format!("connect-{key}"),"Connect or manage",Variant::Outline).on_press(move |s: &mut App|s.open_channel(key))));
+    }
+    body=body.child(row().child(button(t,"review-external-actions","Review external actions",Variant::Outline).on_press(|s:&mut App|s.open_channel("native_actions"))));
+    if s.channel_setup.as_ref().is_some_and(|p|matches!(p.kind,crate::channel_setup::Kind::NativeActions|crate::channel_setup::Kind::Mcp|crate::channel_setup::Kind::McpLinear|crate::channel_setup::Kind::McpJira)) {body=body.child(crate::ui::channel_setup::view(s,t));}
+    body
+}
 fn agent(s: &App, t: &Theme, k: &Kit) -> El {
     let style = s.prefs.response_style;
     col()
@@ -368,6 +855,10 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 Some(choice(t, "response-style", style, &[(Style::Friendly, "Friendly"), (Style::Concise, "Concise"), (Style::Detailed, "Detailed")], |s, v| s.set_pref(|p| p.response_style = v))),
             )],
         ))
+        .child(group(t,"outside-tool-servers","Outside tool servers",Some("Connect a trusted MCP server for read-only tools, with an optional encrypted bearer token."),vec![setting(t,"MCP servers",Some("Linear, Jira and other trusted servers for the selected business.".into()),Some(button(t,"open-mcp-settings","Manage",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| { s.show_settings(SettingsPage::Integrations); })))]))
+        .child(group(t,"desktop-notifications","Notifications",Some("While this app is running in the background, notify when a turn finishes or a decision needs you. Notifications contain no client or conversation content."),vec![setting(t,"Mac notifications",Some(crate::notifications::status().into()),Some(switch(t,"pref-notifications","Mac notifications",s.prefs.desktop_notifications,|s| { let enabled=!s.prefs.desktop_notifications; if enabled { crate::notifications::enable(); } s.set_pref(|p|p.desktop_notifications=enabled); })))]))
+        .child(weekly_brief(s, t))
+        .child(group(t,"recurring-tasks","Recurring tasks",Some("Create daily or weekly work for the selected business, including competitor and buying-signal watches."),vec![setting(t,"Recurring tasks",Some("Daily or weekly work for the selected business.".into()),Some(button(t,"open-recurring-tasks","Manage",Variant::Outline).disabled(s.active.is_none() || s.general).on_press(|s: &mut App| s.show_settings(SettingsPage::Tasks))))]))
         .child(group(
             t,
             "composer-prefs",
@@ -388,7 +879,15 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 ),
             ],
         ))
+        .child(group(
+            t,
+            "helpers",
+            "Helpers",
+            Some("The agent can hand part of a task to a helper, such as an independent reviewer, and reads its result before answering."),
+            vec![setting(t, "Helper model", Some(helper_model_note(s)), Some(helper_model_button(s, t)))],
+        ))
         .children(s.active_business().map(|b| memory(s, t, k, &b.name)))
+        .children(s.active_business().map(|b| research_spending(s, t, &b.name)))
         .child(connection(s, t))
         .children(pairing(s, t))
         .child(group(
@@ -401,6 +900,48 @@ fn agent(s: &App, t: &Theme, k: &Kit) -> El {
                 setting(t, "Provider selection", Some("Remembered in this app only, never a credential, and checked by the server on every turn.".into()), None),
             ],
         ))
+}
+
+/// What the helper model setting does with the current choice.
+fn helper_model_note(s: &App) -> String {
+    match s.prefs.helper_model.as_deref() {
+        None => "The agent picks a model for each helper. Choose one to always use it, for example a different model for an independent review.".into(),
+        Some("chat") => "Helpers use the same model as the chat that started them.".into(),
+        Some(_) if s.helper_selection().is_none() && s.catalog.ready().is_some() => "That model isn't available right now, so the agent picks one until it is back.".into(),
+        Some(_) => "Every helper runs on this model, whatever the agent would pick.".into(),
+    }
+}
+
+/// The button that opens the model picker for helpers, beside its setting.
+fn helper_model_button(s: &App, t: &Theme) -> El {
+    let open = s.menu == Some(crate::state::Menu::HelperModel);
+    row()
+        .key("settings-helper-model")
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .border(1.0, t.border)
+        .fill(if open { t.accent } else { t.card })
+        .hover(t.accent)
+        .role("button")
+        .label("Helper model")
+        .expanded(open)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .max_w(240.0)
+        .on_press(|s: &mut App| {
+            s.menu = if s.menu == Some(crate::state::Menu::HelperModel) { None } else { Some(crate::state::Menu::HelperModel) };
+            s.model_query = None;
+            s.model_filter = None;
+            if s.catalog.ready().is_none() {
+                s.open_model_menu();
+                s.menu = Some(crate::state::Menu::HelperModel);
+            }
+        })
+        .child(label(s.helper_model_name(), type_::SM_13, t.foreground).truncate())
+        .child(ico(&icons::CHEVRONS_UP_DOWN, 12.0, t.muted_foreground))
 }
 
 /// What the agent remembers about the business on screen.
@@ -496,6 +1037,61 @@ fn memory(s: &App, t: &Theme, k: &Kit, business: &str) -> El {
     )
 }
 
+/// What the business on screen may spend on research paid from OpenRecord's accounts.
+fn research_spending(s: &App, t: &Theme, business: &str) -> El {
+    use crate::settings::dollars;
+    let mut rows: Vec<El> = Vec::new();
+    match &s.research_spend {
+        Load::Ready(spend) => {
+            let b = &spend.budget;
+            let resets = crate::format::date(&b.resets_at);
+            rows.push(setting(
+                t,
+                "Spent this month",
+                Some(match b.limit_micro {
+                    Some(l) => format!("{} of the {} limit. It starts again on {resets}.", dollars(b.spent_micro), dollars(l)),
+                    None => format!("{} so far, with no monthly limit. Research credit left on the account: {}.", dollars(b.spent_micro), dollars(spend.balance_micro)),
+                }),
+                None,
+            ));
+            let input = text_input(&s.research_limit, type_::XS)
+                .key("research-limit")
+                .placeholder("No limit", t.muted_foreground)
+                .label("Monthly research limit in dollars")
+                .w_full()
+                .color(t.foreground)
+                .on_edit(|s: &mut App| &mut s.research_limit)
+                .on_submit(|s: &mut App, _tx| s.save_research_limit());
+            let busy = s.research_limit_busy;
+            rows.push(
+                row()
+                    .key("research-limit-row")
+                    .w_full()
+                    .padding(14.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(col().grow(1.0).min_w(0.0).gap(2.0)
+                        .child(label("Monthly limit", type_::SM, t.foreground))
+                        .child(label("In dollars. A paid call that would go over it is refused until next month. Leave it empty for no limit.", type_::XS, t.muted_foreground).wrap()))
+                    .child(shadows(row().w(120.0).h(32.0).px(10.0).radius(8.0).center_y().fill(t.control).child(label("$", type_::XS, t.muted_foreground)).child(input), &t.control_shadow))
+                    .child(small_button(t, "research-limit-save", if busy { "Saving…" } else { "Save" }).disabled(busy).opacity(if busy { 0.5 } else { 1.0 }).on_press(|s: &mut App| s.save_research_limit())),
+            );
+            if let Some(e) = &s.research_limit_error {
+                rows.push(label(e.clone(), type_::XS, t.wrong).wrap().padding(14.0).live_region(rune::LiveRegion::Polite));
+            }
+        }
+        Load::Failed(e) => rows.push(setting(t, "Couldn't load research spending", Some(e.clone()), None)),
+        _ => rows.push(label("Loading", type_::SM_13, t.muted_foreground).padding(14.0)),
+    }
+    group(
+        t,
+        "research-spending",
+        &format!("Research spending for {business}"),
+        Some("Paid research the agent runs on OpenRecord's provider accounts. Research on the business's own connections or public sources is never charged and never limited."),
+        rows,
+    )
+}
+
 /// The models this app can use: the hosted default and the subscriptions on your computers.
 fn connection(s: &App, t: &Theme) -> El {
     let mut rows: Vec<El> = Vec::new();
@@ -537,17 +1133,30 @@ fn setting_icon(t: &Theme, icon: Option<El>, name: &str, description: Option<Str
         title = title.child(i);
     }
     title = title.child(label(name.to_string(), type_::SM_MEDIUM, t.foreground));
-    let mut left = col().grow(1.0).min_w(0.0).gap(2.0).child(title);
+    let mut left = col().min_w(0.0).max_w(420.0).gap(2.0).shrink().child(title);
     if let Some(d) = description {
         left = left.child(label(d, type_::SM_13, t.muted_foreground).wrap());
     }
-    row().w_full().min_h(80.0).padding(14.0).gap(20.0).center_y().child(left).children(control)
+    let mut r = row()
+        .w_full()
+        .min_h(80.0)
+        .padding(14.0)
+        .gap(16.0)
+        .center_y()
+        .child(left)
+        .child(el().grow(1.0).min_w(8.0).shrink());
+    if let Some(c) = control {
+        r = r.child(c.shrink());
+    }
+    r
 }
 
 /// One computer and the providers on it; an offline one folds to one line.
 fn machine(s: &App, t: &Theme, cat: &Catalog, b: &Bridge) -> Vec<El> {
     let missing: Vec<String> = cat.missing(&b.id).iter().map(|i| i.name.clone()).collect();
-    let note = if !b.online {
+    let note = if s.confirming_revoke.as_deref() == Some(b.id.as_str()) {
+        Some(if b.managed { "This turns off every provider here and stops work in progress. The agent can't use them until you connect again.".to_string() } else { "This removes the computer and turns off its providers. It has to be paired again to come back.".to_string() })
+    } else if !b.online {
         Some(if b.managed { "OpenRecord starts it again by itself; this clears once it reconnects.".to_string() } else { "Not connected. Start the bridge on that computer again, or remove it here.".to_string() })
     } else if !missing.is_empty() {
         Some(format!("Not installed here: {}", missing.join(", ")))
@@ -565,7 +1174,6 @@ fn machine(s: &App, t: &Theme, cat: &Catalog, b: &Bridge) -> Vec<El> {
     if let Some(n) = note {
         left = left.child(label(n, type_::SM_13, t.muted_foreground).wrap());
     }
-    let id = b.id.clone();
     let mut out = vec![row()
         .key(format!("machine-{}", b.id))
         .w_full()
@@ -574,13 +1182,28 @@ fn machine(s: &App, t: &Theme, cat: &Catalog, b: &Bridge) -> Vec<El> {
         .gap(20.0)
         .center_y()
         .child(left)
-        .child(small_button(t, &format!("revoke-{}", b.id), if b.managed { "Disconnect" } else { "Remove" }).on_press(move |s: &mut App| s.change_provider(ProviderChange::Revoke(id.clone()))))];
+        .child(revoke(s, t, b))];
     if b.online {
         for i in cat.found(&b.id) {
             out.push(instance(s, t, i, b.managed));
         }
     }
     out
+}
+
+/// Disconnecting turns off every provider on that computer and stops its
+/// running work until it is connected again, so it takes a second press.
+fn revoke(s: &App, t: &Theme, b: &Bridge) -> El {
+    let id = b.id.clone();
+    let name = if b.managed { "Disconnect" } else { "Remove" };
+    if s.confirming_revoke.as_deref() != Some(b.id.as_str()) {
+        return small_button(t, &format!("revoke-{}", b.id), name).on_press(move |s: &mut App| s.confirming_revoke = Some(id.clone()));
+    }
+    row()
+        .gap(8.0)
+        .center_y()
+        .child(button(t, &format!("revoke-cancel-{}", b.id), "Keep connected", Variant::Ghost).h(28.0).px(10.0).on_press(|s: &mut App| s.confirming_revoke = None))
+        .child(small_button(t, &format!("revoke-confirm-{}", b.id), name).on_press(move |s: &mut App| s.change_provider(ProviderChange::Revoke(id.clone()))))
 }
 
 /// A provider on a computer: its state, a refresh, the switch, and which models the chat offers.
@@ -751,53 +1374,44 @@ fn pairing(s: &App, t: &Theme) -> Option<El> {
 
 // ---- Checks, shortcuts, account, privacy, about -----------------------------
 
-fn checks(s: &App, t: &Theme) -> El {
-    let value = if s.prefs.default_provider == "9router" { 1 } else { 0 };
-    group(
-        t,
-        "checks-prefs",
-        "Running checks",
-        None,
-        vec![
-            setting(
-                t,
-                "Default provider",
-                Some("Preselected when a re-check runs. You can still switch before each run.".into()),
-                Some(choice(t, "default-provider", value, &[(0, "Mock (test answers)"), (1, "9Router (live model)")], |s, v| s.set_pref(|p| p.default_provider = if v == 1 { "9router".into() } else { "mock".into() }))),
-            ),
-            setting(t, "Retries", Some("Rate limits, timeouts and unavailable providers are retried up to 3 times. Other failures stop right away.".into()), Some(muted(t, "Managed by the server"))),
-        ],
-    )
+fn shortcuts(s: &App,t: &Theme) -> El {
+    let mut body=col().w_full().gap(8.0).child(label("Choose a shortcut, then press a key with Command, Control, or Option. Escape cancels. Return sends and Shift-Return inserts a new line, according to your Composer setting.",type_::XS,t.muted_foreground).wrap());
+    for command in crate::shortcuts::COMMANDS {
+        let command=*command;
+        let current=if s.shortcut_recording==Some(command) { "Press shortcut…".into() } else { s.prefs.binding(command).map(|b|b.label()).unwrap_or_else(||"Unassigned".into()) };
+        body=body.child(row().w_full().center_y().gap(8.0).py(8.0)
+            .child(label(command.title(),type_::SM,t.foreground).grow(1.0))
+            .child(button(t,&format!("bind-{}",command.key()),&current,Variant::Outline).on_press(move |s: &mut App|s.shortcut_recording=Some(command)))
+            .child(button(t,&format!("unbind-{}",command.key()),"Unassign",Variant::Ghost).on_press(move |s: &mut App|s.set_pref(|p|{p.shortcuts.insert(command.key().into(),None);})))
+            .child(button(t,&format!("reset-{}",command.key()),"Reset",Variant::Ghost).on_press(move |s: &mut App|{if let Err(error)=s.prefs.reset_shortcut(command){s.notice=Some(error);}else{s.set_pref(|_|{});}})));
+    }
+    body
 }
 
-fn shortcuts(t: &Theme) -> El {
-    let line = |name: &str, keys: &[&str]| {
-        let mut k = row().gap(4.0).center_y();
-        for key in keys {
-            k = k.child(kbd(t, key));
-        }
-        row().w_full().px(16.0).py(12.0).center_y().child(label(name.to_string(), type_::XS, t.foreground).grow(1.0)).child(k)
-    };
-    col()
-        .w_full()
-        .gap(20.0)
-        .child(group(
-            t,
-            "keys-general",
-            "General",
-            None,
-            vec![
-                line("Open settings", &["⌘", ","]),
-                line("Toggle sidebar", &["⌘", "B"]),
-                line("Agent", &["⌘", "1"]),
-                line("Workspace", &["⌘", "2"]),
-                line("Refresh", &["⌘", "R"]),
-                line("Close a dialog or menu", &["Esc"]),
-            ],
-        ))
-        .child(group(t, "keys-agent", "Agent", None, vec![line("New chat", &["⌘", "N"]), line("Send message", &["Return"]), line("New line", &["Shift", "Return"])]))
+fn remote_devices(s: &App,t: &Theme)->El {
+    let mut rows=vec![label("Create a one-use link for your own phone or other device. It grants your account access for up to 30 days. Keep the link private. It expires in five minutes. The server must already be reachable over HTTPS; this does not expose this Mac or create a tunnel.",type_::XS,t.muted_foreground).wrap(),
+        button(t,"create-device-invite","Create pairing link",Variant::Outline).on_press(|s: &mut App|{s.device_invitation=None;s.net.device_invitation();}),
+        button(t,"refresh-devices","Refresh devices",Variant::Ghost).on_press(|s: &mut App|s.net.remote_devices())];
+    if let Some(link)=&s.device_invitation {rows.push(copy_command(t,"device-link",link));}
+    match &s.remote_devices {
+        Load::Ready(v)=>{
+            if v["remoteReady"]!=true {rows.push(label("This server uses a local address. Configure APP_BASE_URL with your reachable HTTPS server before pairing a phone.",type_::XS,t.partial).wrap());}
+            for d in v["devices"].as_array().into_iter().flatten() {
+                let id=d["id"].as_str().unwrap_or_default().to_string();
+                rows.push(row().w_full().gap(8.0).center_y().child(label(format!("{} · {}",d["label"].as_str().unwrap_or("Device"),if d["active"]==true {"Access enabled"}else{"Access ended"}),type_::XS,t.foreground).grow(1.0).wrap())
+                    .child(button(t,&format!("revoke-device-{id}"),"Revoke",Variant::Outline).disabled(d["active"]!=true).on_press(move |s: &mut App|s.net.revoke_device(id.clone(),false))));
+            }
+            for d in v["invitations"].as_array().into_iter().flatten() {
+                let id=d["id"].as_str().unwrap_or_default().to_string();
+                rows.push(row().w_full().gap(8.0).child(label(format!("Unused link · expires {}",d["expires_at"].as_str().unwrap_or("soon")),type_::XS,t.muted_foreground).grow(1.0).wrap())
+                    .child(button(t,&format!("revoke-invite-{id}"),"Revoke link",Variant::Ghost).on_press(move |s: &mut App|{s.device_invitation=None;s.net.revoke_device(id.clone(),true);})));
+            }
+        },
+        Load::Failed(e)=>rows.push(label(e.clone(),type_::XS,t.wrong).wrap()),
+        _=>rows.push(label("Refresh to load signed-in devices.",type_::XS,t.muted_foreground)),
+    }
+    group(t,"remote-devices","Remote devices",None,rows)
 }
-
 fn account(s: &App, t: &Theme) -> El {
     let email = s.account_email.clone();
     let id_value = |v: Option<String>| match v {
@@ -808,6 +1422,7 @@ fn account(s: &App, t: &Theme) -> El {
     col()
         .w_full()
         .gap(20.0)
+        .child(remote_devices(s,t))
         .child(shadows(
             row()
                 .key("account-card")
@@ -818,7 +1433,7 @@ fn account(s: &App, t: &Theme) -> El {
                 .center_y()
                 .radius(10.0)
                 .fill(t.card)
-                .child(avatar_sphere(t, 40.0))
+                .child(account_tile(t, s.account_email.as_deref(), 40.0))
                 .child(
                     col()
                         .grow(1.0)
@@ -846,7 +1461,7 @@ fn account(s: &App, t: &Theme) -> El {
                 "This Mac",
                 Some("Signed in. The session is kept between launches.".into()),
                 Some(small_button(t, "settings-sign-out", "Sign out").on_press(|s: &mut App| {
-                    s.settings = None;
+                    s.close_settings();
                     s.sign_out();
                 })),
             )],
@@ -906,4 +1521,59 @@ fn about(t: &Theme) -> El {
             setting(t, "What it does", Some("Checks what AI assistants say about your business and compares it with the facts you approve.".into()), None),
         ],
     )
+}
+
+/// Check or install an app update — formerly on the sidebar account menu.
+fn update_row(s: &App, t: &Theme) -> El {
+    use crate::update::{Update, current};
+    let spin = || ico(&icons::LOADER, 14.0, t.muted_foreground).looping(rune::LoopSpec::rotation(1.0));
+    let (lead, text_, note, busy) = match &s.update {
+        Update::Available(r) => (ico(&icons::DOWNLOAD, 14.0, t.primary_ink), format!("Update to {}", r.version), Some("Restarts the app".to_string()), false),
+        Update::Installing(v) => (spin(), format!("Installing {v}…"), None, true),
+        Update::Checking => (spin(), "Checking for updates…".to_string(), None, true),
+        Update::Failed(_) => (ico(&icons::TRIANGLE_ALERT, 14.0, t.wrong), "Update failed, try again".to_string(), None, false),
+        Update::UpToDate => (ico(&icons::CHECK, 14.0, t.muted_foreground), "Up to date".to_string(), Some("Check again".to_string()), false),
+        Update::Unknown => (ico(&icons::DOWNLOAD, 14.0, t.muted_foreground), "Check for updates".to_string(), None, false),
+    };
+    let available = matches!(s.update, Update::Available(_));
+    let mut r = row()
+        .key("settings-app-update")
+        .w_full()
+        .min_h(32.0)
+        .px(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .radius(6.0)
+        .center_y()
+        .role("button")
+        .label(text_.clone())
+        .disabled(busy)
+        .focusable(!busy)
+        .cursor(if busy { Cursor::Default } else { Cursor::Pointer })
+        .hover(t.sidebar_accent)
+        .child(lead)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(label(text_, type_::SM, t.foreground).truncate())
+                .children((!matches!(s.update, Update::UpToDate)).then(|| {
+                    label(
+                        format!("OpenRecord {}{}", current(), note.map(|n| format!(", {}", n.to_lowercase())).unwrap_or_default()),
+                        type_::XS11,
+                        t.muted_foreground,
+                    )
+                    .truncate()
+                })),
+        );
+    if available {
+        r = r.fill(t.primary_ink.alpha(0.08));
+    }
+    if busy {
+        return r;
+    }
+    r.on_press(|s: &mut App| match s.update {
+        Update::Available(_) => s.install_update(),
+        _ => s.check_update(),
+    })
 }

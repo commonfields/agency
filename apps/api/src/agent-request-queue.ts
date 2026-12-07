@@ -6,10 +6,96 @@ import { AgentModelError } from "./agent-model.js"
 import { sendConversation, type ConversationScope, type Responder } from "./agent-conversations.js"
 import { sessionResponder, wakeSessionParent } from "./agent-sessions.js"
 import { cancelHarnessConversation } from "./harness-store.js"
+import { MAX_CONTINUATIONS, continuationMessage } from "./turn-continuation.js"
 
 export class AgentRequestRefused extends Data.TaggedError("AgentRequestRefused")<{ reason: "NOT_FOUND" | "CONFLICT" | "QUEUE_FULL" | "CONVERSATION_REQUIRED" }> {}
 const refuse = (reason: AgentRequestRefused["reason"]) => Effect.fail(new AgentRequestRefused({ reason }))
-type Job = { request_id: string; account_id: string; user_id: string; business_id: string | null; conversation_id: string; payload: unknown; claim_id: string }
+type Job = { request_id: string; account_id: string; user_id: string; business_id: string | null; conversation_id: string; payload: unknown; claim_id: string
+  readonly continues_request_id?: string | null }
+
+export { MAX_CONTINUATIONS, continuationMessage } from "./turn-continuation.js"
+const digestOf = (body: Record<string, unknown>) => createHash("sha256").update(JSON.stringify([body["message"], body["conversationId"], body["revision"], body["selection"] ?? null, body["style"] ?? null,
+  body["attachments"] ?? [], ...(body["surfaces"] ? [body["surfaces"]] : []), ...(body["viewing"] ? [body["viewing"]] : [])])).digest("hex")
+
+/**
+ * Queues the next turn of a request a restart interrupted, in the same chat
+ * with the same model, files and settings. Its message carries the original
+ * request and the rule to check before repeating anything. The chain stops
+ * after MAX_CONTINUATIONS, when the person left the account or archived the chat, or when the chat
+ * or business is gone. Call inside the transaction that marked it INTERRUPTED.
+ */
+const continueInterrupted = (requestId: string) => Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const prev = (yield* sql`SELECT j.account_id, j.user_id, j.business_id, j.conversation_id, j.payload, j.continuation_depth, c.revision
+    FROM agent_request_jobs j
+    -- A chat the person archived is set aside: it is not continued.
+    JOIN agent_conversations c ON c.id=j.conversation_id AND c.account_id=j.account_id AND c.user_id=j.user_id AND c.expires_at>now() AND c.user_archived_at IS NULL
+    JOIN account_users u ON u.account_id=j.account_id AND u.user_id=j.user_id
+    WHERE j.request_id=${requestId} AND j.status='INTERRUPTED' AND j.continuation_policy='AUTO' AND j.continuation_depth < ${MAX_CONTINUATIONS}
+      AND (j.business_id IS NULL OR EXISTS (SELECT 1 FROM businesses b WHERE b.id=j.business_id AND b.account_id=j.account_id AND b.archived_at IS NULL))`)[0]
+  if (!prev) return
+  const old = (prev["payload"] ?? {}) as Record<string, unknown>
+  const original = typeof old["originalMessage"] === "string" ? old["originalMessage"] : String(old["message"] ?? "")
+  const nextId = randomUUID()
+  const carried = Object.fromEntries(["selection", "style", "helpers", "surfaces", "attachments", "viewing"].flatMap(k => old[k] === undefined ? [] : [[k, old[k]]]))
+  const body = { ...carried, message: continuationMessage(original), requestId: nextId, conversationId: String(prev["conversation_id"]),
+    revision: Number(prev["revision"]), originalMessage: original.slice(0, 4000) }
+  yield* sql`INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest,continues_request_id,continuation_depth)
+    VALUES (${nextId},${prev["account_id"]},${prev["user_id"]},${prev["business_id"]},${prev["conversation_id"]},${JSON.stringify(body)}::jsonb,${digestOf(body)},
+      ${requestId},${Number(prev["continuation_depth"]) + 1}) ON CONFLICT DO NOTHING`
+})
+
+/** Most queued requests and running ones an account may have at once. */
+export const ACCOUNT_REQUEST_CAP = 8
+
+/**
+ * Starts the first message queued behind each idle chat (migration 0128): a
+ * chat with no queued or running request, no live lease and no hold. The
+ * message becomes the chat's next request at its current revision, with the
+ * model and style it was queued with. One per chat per pass; an account at its
+ * request cap waits for the next pass. `conversationId` limits it to one chat.
+ */
+export const startQueuedMessages = (conversationId?: string) => Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  const started: string[] = []
+  const ready = yield* sql`SELECT DISTINCT ON (q.conversation_id) q.id FROM agent_queued_messages q
+    JOIN agent_conversations c ON c.id=q.conversation_id AND c.account_id=q.account_id AND c.user_id=q.user_id
+    WHERE c.queue_held_at IS NULL AND c.expires_at>now() AND c.user_archived_at IS NULL
+      AND (c.lease_until IS NULL OR c.lease_until<=now())
+      AND NOT EXISTS(SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id=q.conversation_id AND j.status IN ('QUEUED','RUNNING'))
+      AND (${conversationId ?? null}::uuid IS NULL OR q.conversation_id=${conversationId ?? null}::uuid)
+    ORDER BY q.conversation_id, q.sort LIMIT 50`
+  for (const r of ready) {
+    const id = yield* sql.withTransaction(Effect.gen(function*() {
+      const q = (yield* sql`SELECT q.*,c.revision,c.business_id FROM agent_queued_messages q JOIN agent_conversations c ON c.id=q.conversation_id
+        WHERE q.id=${r["id"]} AND c.queue_held_at IS NULL AND (c.lease_until IS NULL OR c.lease_until<=now()) FOR UPDATE OF q, c SKIP LOCKED`)[0]
+      if (!q) return null
+      // Still the chat's first, and the chat still idle, under the locks.
+      const first = (yield* sql`SELECT id FROM agent_queued_messages WHERE conversation_id=${q["conversation_id"]} ORDER BY sort LIMIT 1`)[0]
+      if (first?.["id"] !== q["id"]) return null
+      if ((yield* sql`SELECT 1 FROM agent_request_jobs WHERE conversation_id=${q["conversation_id"]} AND status IN ('QUEUED','RUNNING')`)[0]) return null
+      const count = (yield* sql`SELECT count(*)::int AS n FROM agent_request_jobs WHERE account_id=${q["account_id"]} AND status IN ('QUEUED','RUNNING')`)[0]
+      if (Number(count?.["n"] ?? 0) >= ACCOUNT_REQUEST_CAP) return null
+      const queued = (q["payload"] ?? {}) as Record<string, unknown>
+      const requestId = randomUUID()
+      const body = { ...Object.fromEntries(["selection", "style", "surfaces", "helpers"].flatMap(k => queued[k] === undefined ? [] : [[k, queued[k]]])),
+        message: String(queued["message"] ?? ""), requestId, conversationId: String(q["conversation_id"]), revision: Number(q["revision"]) }
+      yield* sql`INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest)
+        VALUES (${requestId},${q["account_id"]},${q["user_id"]},${q["business_id"]},${q["conversation_id"]},${JSON.stringify(body)}::jsonb,${digestOf(body)})`
+      yield* sql`DELETE FROM agent_queued_messages WHERE id=${q["id"]}`
+      return requestId
+    }))
+    if (id) started.push(id)
+  }
+  return started
+})
+
+/** The chat's queue waits for the person: after they stop a turn, or a turn fails. */
+export const holdQueue = (conversationId: string) => Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`UPDATE agent_conversations SET queue_held_at=now() WHERE id=${conversationId} AND queue_held_at IS NULL
+    AND EXISTS(SELECT 1 FROM agent_queued_messages WHERE conversation_id=${conversationId})`
+})
 
 /** Requeue only claims fenced before execution. Unknown execution is never replayed. */
 export const reconcileRequestJobs = Effect.gen(function*() {
@@ -25,9 +111,14 @@ export const reconcileRequestJobs = Effect.gen(function*() {
       result=CASE WHEN c.last_request_id=j.request_id THEN c.last_reply ELSE NULL END,
       failure_reason=CASE WHEN c.last_request_id=j.request_id THEN NULL ELSE 'INTERRUPTED' END,finished_at=now(),claim_id=NULL,lease_until=NULL
       FROM agent_conversations c WHERE c.id=j.conversation_id AND j.status='RUNNING' AND j.lease_until<=now()
-      RETURNING j.request_id,j.conversation_id`
+      RETURNING j.request_id,j.conversation_id,j.status`
     for (const job of expired) yield* sql`UPDATE agent_conversations c SET lease_id=NULL,lease_until=NULL
       WHERE c.id=${job["conversation_id"]} AND EXISTS(SELECT 1 FROM agent_runs r WHERE r.conversation_id=c.id AND r.request_id=${job["request_id"]} AND r.lease_id=c.lease_id)`
+    for (const job of expired) if (job["status"] === "INTERRUPTED") {
+      yield* continueInterrupted(String(job["request_id"]))
+      // No continuation (the chain ended): the queue waits for the person rather than running on.
+      if (!(yield* sql`SELECT 1 FROM agent_request_jobs WHERE conversation_id=${job["conversation_id"]} AND status IN ('QUEUED','RUNNING')`)[0]) yield* holdQueue(String(job["conversation_id"]))
+    }
     yield* sql`UPDATE agent_request_jobs SET status='FAILED',failure_reason='QUEUE_EXPIRED',finished_at=now() WHERE status='QUEUED' AND expires_at<=now()`
   }))
 })
@@ -35,7 +126,7 @@ export const reconcileRequestJobs = Effect.gen(function*() {
 export const enqueueAgentRequest = (scope: ConversationScope, raw: unknown) => Effect.gen(function*() {
   const body = yield* Schema.decodeUnknown(AgentMessageRequest, { onExcessProperty: "error" })(raw)
   if (!body.conversationId) return yield* refuse("CONVERSATION_REQUIRED")
-  const digest = createHash("sha256").update(JSON.stringify([body.message,body.conversationId,body.revision,body.selection ?? null,body.style ?? null,body.attachments ?? [],...(body.surfaces ? [body.surfaces] : []),...(body.viewing ? [body.viewing] : [])])).digest("hex")
+  const digest = createHash("sha256").update(JSON.stringify([body.message,body.conversationId,body.revision,body.selection ?? null,body.style ?? null,body.attachments ?? [],...(body.surfaces ? [body.surfaces] : []),...(body.viewing ? [body.viewing] : []),...(body.helpers ? [body.helpers] : [])])).digest("hex")
   const sql = yield* SqlClient.SqlClient
   return yield* sql.withTransaction(Effect.gen(function*() {
     // Serialize account caps and enqueue-versus-cancel ordering across API replicas.
@@ -54,7 +145,7 @@ export const enqueueAgentRequest = (scope: ConversationScope, raw: unknown) => E
     const active = yield* sql`SELECT request_id FROM agent_request_jobs WHERE conversation_id=${body.conversationId} AND status IN ('QUEUED','RUNNING')`
     if (active[0]) return yield* refuse("CONFLICT")
     const count = (yield* sql`SELECT count(*)::int AS n FROM agent_request_jobs WHERE account_id=${scope.accountId} AND status IN ('QUEUED','RUNNING')`)[0]
-    if (Number(count?.["n"] ?? 0)>=8) return yield* refuse("QUEUE_FULL")
+    if (Number(count?.["n"] ?? 0)>=ACCOUNT_REQUEST_CAP) return yield* refuse("QUEUE_FULL")
     const inserted = yield* sql`INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest)
       VALUES (${body.requestId},${scope.accountId},${scope.userId},${scope.businessId},${body.conversationId},${JSON.stringify(body)}::jsonb,${digest}) ON CONFLICT DO NOTHING RETURNING request_id`
     if (!inserted[0]) return yield* refuse("CONFLICT")
@@ -62,15 +153,22 @@ export const enqueueAgentRequest = (scope: ConversationScope, raw: unknown) => E
   }))
 })
 
-export const claimAgentRequest = Effect.gen(function*() {
+/**
+ * Claims the oldest queued request. `waitedSeconds` claims only one queued at
+ * least that long: the API's standby takes a turn no worker picked up, so a
+ * stopped worker never leaves the person's message waiting until it expires.
+ */
+export const claimAgentRequestAfter = (waitedSeconds: number) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   yield* reconcileRequestJobs
+  yield* startQueuedMessages()
   return yield* sql.withTransaction(Effect.gen(function*() {
     yield* sql`SELECT pg_advisory_xact_lock(703941219)`
     const running = (yield* sql`SELECT count(*)::int AS n FROM agent_request_jobs WHERE status='RUNNING'`)[0]
     if (Number(running?.["n"] ?? 0)>=4) return null
     const row = (yield* sql<Job>`SELECT j.* FROM agent_request_jobs j
       WHERE j.status='QUEUED' AND j.expires_at>now()
+      AND j.created_at <= now() - make_interval(secs => ${waitedSeconds})
       AND (SELECT count(*) FROM agent_request_jobs a WHERE a.account_id=j.account_id AND a.status='RUNNING')<2
       ORDER BY j.created_at FOR UPDATE SKIP LOCKED LIMIT 1`)[0]
     if (!row) return null
@@ -79,6 +177,8 @@ export const claimAgentRequest = Effect.gen(function*() {
     return { ...row, claim_id: claimId }
   }))
 })
+
+export const claimAgentRequest = claimAgentRequestAfter(0)
 
 export const executeAgentRequest = <R>(job: Job, responder: Responder<R>) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
@@ -104,18 +204,24 @@ export const executeAgentRequest = <R>(job: Job, responder: Responder<R>) => Eff
   const work = Effect.gen(function*() {
     yield* active
     const body = yield* Schema.decodeUnknown(AgentMessageRequest)(job.payload)
-    return yield* sendConversation(scope,body,guarded,active)
+    // A continuation is OpenRecord's message, not the person's: marked so, and it starts no new helpers.
+    const origin = job.continues_request_id ? { origin: { kind: "wake" as const, title: "Continued after a restart" } } : {}
+    return yield* sendConversation(scope,{ ...body, ...origin },guarded,active)
   })
   const outcome = yield* Effect.raceFirst(work,heartbeat).pipe(Effect.exit)
   if (outcome._tag === "Success") {
     yield* sql`UPDATE agent_request_jobs SET status='COMPLETED',result=${JSON.stringify(outcome.value)}::jsonb,finished_at=now(),lease_until=NULL,claim_id=NULL
       WHERE request_id=${job.request_id} AND claim_id=${job.claim_id} AND status='RUNNING'`
+    // The next queued message goes at once, not on the next worker pass.
+    yield* startQueuedMessages(job.conversation_id).pipe(Effect.catchAllCause(() => Effect.void))
   } else {
     const failure = outcome.cause._tag === "Fail" ? outcome.cause.error : null
     // A provider that asks for payment (HTTP 402) is out of credit or billing: the person can act on that, so it is told apart.
     const reason = failure instanceof AgentModelError ? (failure.reason === "UNAVAILABLE" && failure.httpStatus === 402 ? "PAYMENT_REQUIRED" : failure.reason) : "UNAVAILABLE"
     yield* sql`UPDATE agent_request_jobs SET status=${reason === "CANCELLED" ? "CANCELLED" : "FAILED"},failure_reason=${reason},finished_at=now(),lease_until=NULL,claim_id=NULL
       WHERE request_id=${job.request_id} AND claim_id=${job.claim_id} AND status='RUNNING'`
+    // A failed turn holds the queue; a stopped one was held, or not, by whoever stopped it.
+    if (reason !== "CANCELLED") yield* holdQueue(job.conversation_id)
   }
 })
 
@@ -140,7 +246,8 @@ export const addRequestNote = (accountId: string, userId: string, requestId: str
   }))
 })
 
-export const cancelAgentRequest = (accountId: string,userId: string,requestId: string) => Effect.gen(function*() {
+/** Stops a request. `hold` (the default) keeps the chat's queued messages waiting until the person resumes them. */
+export const cancelAgentRequest = (accountId: string,userId: string,requestId: string,hold = true) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   return yield* sql.withTransaction(Effect.gen(function*() {
     const job = (yield* sql<Job & { status: string }>`SELECT * FROM agent_request_jobs WHERE request_id=${requestId} AND account_id=${accountId} AND user_id=${userId} FOR UPDATE`)[0]
@@ -152,15 +259,21 @@ export const cancelAgentRequest = (accountId: string,userId: string,requestId: s
       return { cancelled: false }
     }
     yield* sql`UPDATE agent_request_jobs SET status='CANCELLED',finished_at=now(),claim_id=NULL,lease_until=NULL WHERE request_id=${requestId}`
+    if (hold) yield* holdQueue(job.conversation_id)
     if (job.status === "RUNNING") yield* cancelHarnessConversation({ accountId,userId,businessId:job.business_id,conversationId:job.conversation_id })
     return { cancelled: true }
   }))
 })
 
-export const agentRequestWorker = Effect.all([0,1].map(() => Effect.gen(function*() {
-  const job = yield* claimAgentRequest
+const requestLanes = (waitedSeconds: number) => Effect.all([0,1].map(() => Effect.gen(function*() {
+  const job = yield* claimAgentRequestAfter(waitedSeconds)
   if (job) {
     yield* executeAgentRequest(job,sessionResponder)
     if (job.business_id !== null) yield* wakeSessionParent({accountId:job.account_id,userId:job.user_id,businessId:job.business_id},job.conversation_id)
   }
 }).pipe(Effect.catchAllCause(() => Effect.logWarning("agent request worker unavailable")),Effect.repeat(Schedule.spaced("1 second")))),{ concurrency: 2 })
+
+export const agentRequestWorker = requestLanes(0)
+/** The API's standby: requests queued this long with no worker taking them. */
+export const STANDBY_AFTER_SECONDS = 20
+export const agentRequestStandby = requestLanes(STANDBY_AFTER_SECONDS)

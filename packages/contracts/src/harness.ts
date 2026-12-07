@@ -77,9 +77,12 @@ export const HarnessPoll = Schema.Struct({
 // `thought` is the model's own reasoning for this step, when the provider
 // returns it. It is shown to the operator and never sent back to the model.
 const Thought = Schema.optional(Schema.String.pipe(Schema.maxLength(8000)))
+const Count = Schema.NullOr(Schema.Int.pipe(Schema.nonNegative()))
+/** Tokens the provider reported for this step, when it reports them; cached is the part of the input read from its cache. */
+const AnswerUsage = Schema.optional(Schema.Struct({ promptTokens: Count, outputTokens: Count, cachedTokens: Count }))
 export const HarnessAnswer = Schema.Union(
   Schema.Struct({
-    kind: Schema.Literal("text"), text: Text(16000), thought: Thought,
+    kind: Schema.Literal("text"), text: Text(16000), thought: Thought, usage: AnswerUsage,
     /** Web searches the model ran for this answer (only for jobs that allow the subscription's own web search). */
     searches: Schema.optional(Schema.Array(Schema.String.pipe(Schema.maxLength(300))).pipe(Schema.maxItems(30))),
     /** Pages those searches returned to the model. */
@@ -88,6 +91,7 @@ export const HarnessAnswer = Schema.Union(
   Schema.Struct({
     kind: Schema.Literal("tools"),
     thought: Thought,
+    usage: AnswerUsage,
     calls: Schema.Array(
       Schema.Struct({
         name: Text(100),

@@ -27,7 +27,10 @@ pub struct Note {
     pub created_at: String,
 }
 
-pub const NOTE_KINDS: [(&str, &str); 5] = [("PREFERENCE", "Preference"), ("DECISION", "Decision"), ("LESSON", "Lesson"), ("AVOID", "Avoid"), ("CONTEXT", "Context")];
+/// INSIDER is how the business really works, as the team tells it (margins, sales cycle, who decides):
+/// what the agent cannot learn from the public web. Answers to the agent's insider questions are saved as one.
+pub const NOTE_KINDS: [(&str, &str); 6] =
+    [("PREFERENCE", "Preference"), ("DECISION", "Decision"), ("LESSON", "Lesson"), ("AVOID", "Avoid"), ("CONTEXT", "Context"), ("INSIDER", "How we work")];
 
 pub fn kind_label(kind: &str) -> &'static str {
     NOTE_KINDS.iter().find(|k| k.0 == kind).map(|k| k.1).unwrap_or("Note")
@@ -110,7 +113,7 @@ impl Instance {
                 "codex" => "codex login",
                 "claude" => "claude auth login",
                 "opencode" => "opencode auth login",
-                "cursor" => "cursor-agent login",
+                "cursor" => "pnpm --filter @openrecord/bridge cursor:login",
                 _ => "cli-proxy-api -claude-login",
             }
             .into()
@@ -194,6 +197,46 @@ Never print, log or share the pairing code or ~/.openrecord/bridge.json. Do not 
     )
 }
 
+/// What one business spends on research paid from OpenRecord's accounts.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ResearchBudget {
+    /// The monthly limit, or none.
+    #[serde(default, rename = "limitMicro")]
+    pub limit_micro: Option<i64>,
+    #[serde(default, rename = "spentMicro")]
+    pub spent_micro: i64,
+    #[serde(default, rename = "resetsAt")]
+    pub resets_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct ResearchSpend {
+    /// The account's research credit.
+    #[serde(default, rename = "balanceMicro")]
+    pub balance_micro: i64,
+    #[serde(default)]
+    pub budget: ResearchBudget,
+}
+
+/// Dollars from micro-dollars, with cents.
+pub fn dollars(micro: i64) -> String {
+    format!("${:.2}", micro as f64 / 1_000_000.0)
+}
+
+/// A monthly limit typed in dollars ("25", "$25.50"): micro-dollars, `Ok(None)`
+/// for an empty box (no limit), or an error to show.
+pub fn parse_limit(text: &str) -> Result<Option<i64>, &'static str> {
+    let t = text.trim().trim_start_matches('$').replace(',', "");
+    if t.is_empty() {
+        return Ok(None);
+    }
+    let v: f64 = t.parse().map_err(|_| "Type an amount in dollars, like 25, or leave it empty for no limit.")?;
+    if !v.is_finite() || v < 0.0 || v > 100_000.0 {
+        return Err("Type an amount from $0 to $100,000.");
+    }
+    Ok(Some((v * 1_000_000.0).round() as i64))
+}
+
 /// A pairing code and when it stops working.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +256,19 @@ impl Client {
             memories: Vec<Note>,
         }
         Ok(self.get::<R>(&format!("/api/businesses/{}/memory", enc(business)))?.memories)
+    }
+
+    pub fn research_spend(&self, business: &str) -> ApiResult<ResearchSpend> {
+        self.get(&format!("/api/businesses/{}/research-credit", enc(business)))
+    }
+
+    /// Sets the business's monthly research limit; `None` removes it.
+    pub fn set_research_budget(&self, business: &str, limit_micro: Option<i64>) -> ApiResult<ResearchBudget> {
+        #[derive(Deserialize)]
+        struct R {
+            budget: ResearchBudget,
+        }
+        Ok(self.call::<R>("PUT", &format!("/api/businesses/{}/research-budget", enc(business)), Some(json!({ "monthlyLimitMicro": limit_micro })))?.budget)
     }
 
     pub fn remember(&self, business: &str, kind: &str, text: &str) -> ApiResult<()> {
@@ -249,7 +305,7 @@ impl Client {
 
     /// Starts the bridge the server runs on its own computer; the status it reports.
     pub fn start_local_bridge(&self) -> ApiResult<String> {
-        let v: Value = self.post("/api/agent/bridges/local", json!({ "enabled": true }))?;
+        let v: Value = self.post("/api/agent/bridges/local", json!({ "connect": true }))?;
         Ok(v.get("status").and_then(Value::as_str).unwrap_or("").to_string())
     }
 }
@@ -277,5 +333,154 @@ mod tests {
         let i = &c.instances[0];
         assert_eq!((i.status(), i.model_count()), ("Connected", "1 of 2 models on".to_string()));
         assert_eq!(i.login_command(false), "node openrecord-bridge.mjs login --instance l1");
+    }
+}
+
+#[cfg(test)]
+mod research_limit_tests {
+    use super::{dollars, parse_limit};
+
+    #[test]
+    fn a_typed_limit_is_dollars_and_an_empty_box_is_no_limit() {
+        assert_eq!(parse_limit(""), Ok(None));
+        assert_eq!(parse_limit("  "), Ok(None));
+        assert_eq!(parse_limit("25"), Ok(Some(25_000_000)));
+        assert_eq!(parse_limit("$12.50"), Ok(Some(12_500_000)));
+        assert_eq!(parse_limit("1,000"), Ok(Some(1_000_000_000)));
+        assert_eq!(parse_limit("0"), Ok(Some(0)));
+        assert!(parse_limit("ten").is_err());
+        assert!(parse_limit("-5").is_err());
+        assert!(parse_limit("200000").is_err());
+        assert_eq!(dollars(12_500_000), "$12.50");
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStatus {
+    pub checked_at: String,
+    pub version: Option<String>,
+    pub database: String,
+    pub agent_worker_online: bool,
+    pub browser_host_online: bool,
+    pub requests: RequestStatus,
+    pub browser_commands: QueueStatus,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestStatus {
+    pub queued: u64,
+    pub running: u64,
+    pub interrupted_last_day: u64,
+}
+#[derive(Clone, Deserialize)]
+pub struct QueueStatus {
+    pub queued: u64,
+    pub running: u64,
+}
+impl Client {
+    pub fn system_status(&self) -> ApiResult<SystemStatus> { self.get("/api/system/status") }
+}
+
+/// Search only navigation metadata; credentials and business notes are never indexed.
+pub fn matching_pages(query: &str) -> Vec<crate::state::SettingsPage> {
+    use crate::state::SettingsPage;
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let entries = [
+        (
+            SettingsPage::General,
+            "theme appearance dark light system chat width motion animation home background wallpaper language startup landing",
+        ),
+        (
+            SettingsPage::Agent,
+            "model provider connection computer pairing helper response style composer return voice microphone dictation notification memory weekly brief research spending budget limit",
+        ),
+        (
+            SettingsPage::Integrations,
+            "Linear Jira MCP outside tool server token connection reviewed actions",
+        ),
+        (
+            SettingsPage::Tasks,
+            "recurring schedule daily weekly workflow step review buying signal competitor watch",
+        ),
+        (
+            SettingsPage::Shortcuts,
+            "keyboard keybinding rebind shortcut reset navigation",
+        ),
+        (
+            SettingsPage::Account,
+            "sign in session identity email remote devices invitation revoke",
+        ),
+        (
+            SettingsPage::Privacy,
+            "privacy data credential retention processing delete",
+        ),
+        (SettingsPage::About, "version build OpenRecord information"),
+        (SettingsPage::Diagnostics, "health status worker browser database heartbeat queue interrupted troubleshooting"),
+    ];
+    entries
+        .into_iter()
+        .filter_map(|(page, keywords)| {
+            let text =
+                format!("{} {} {}", page.title(), page.description(), keywords).to_lowercase();
+            terms.iter().all(|term| text.contains(term)).then_some(page)
+        })
+        .collect()
+}
+
+pub fn matching_workspace_pages(query: &str) -> Vec<(crate::state::Page, &'static str)> {
+    use crate::state::Page;
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    [
+        (
+            Page::Usage,
+            "Usage",
+            "tokens cost spending cache hit rate model usage",
+        ),
+        (
+            Page::Businesses,
+            "Businesses",
+            "business workspace company",
+        ),
+        (
+            Page::Clients,
+            "Clients and products",
+            "business client product workspace",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(page, title, keywords)| {
+        let text = format!("{title} {keywords}").to_lowercase();
+        terms
+            .iter()
+            .all(|term| text.contains(term))
+            .then_some((page, title))
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{matching_pages, matching_workspace_pages};
+    use crate::state::SettingsPage;
+    #[test]
+    fn finds_settings_by_terms_and_requires_each_word() {
+        assert_eq!(
+            matching_pages("  jIrA   MCP "),
+            vec![SettingsPage::Integrations]
+        );
+        assert_eq!(matching_pages("cache dragons"), Vec::<SettingsPage>::new());
+        assert_eq!(matching_pages("  "), Vec::<SettingsPage>::new());
+        assert_eq!(matching_workspace_pages("cache hit")[0].1, "Usage");
+        assert!(matching_workspace_pages(" ").is_empty());
+        assert!(matching_pages("model").contains(&SettingsPage::Agent));
+        assert!(matching_pages("dark").contains(&SettingsPage::General));
+        assert!(matching_pages("keybinding").contains(&SettingsPage::Shortcuts));
     }
 }

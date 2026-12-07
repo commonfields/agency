@@ -13,6 +13,8 @@
 // input, status, findings, coverage, date), reused on the same day when the
 // capability allows it, and bounded by a daily run quota per business.
 // Retrieved content is untrusted data; it never changes what the agent may do.
+import { recordMissingCapability } from "../capability-signals.js"
+import { measuredResearch, priceUsd, rankResearch, researchStats, type ResearchStats } from "./ranking.js"
 import { createHash } from "node:crypto"
 import { SqlClient } from "@effect/sql"
 import { Effect, JSONSchema, Schema } from "effect"
@@ -21,11 +23,17 @@ import { AgentNotInScope } from "../agent-tool-errors.js"
 import type { AgentToolDeps, AgentToolResult } from "../agent-tools.js"
 import type { ToolContext, ToolDeclaration } from "../agent-registry.js"
 import { businessWebsite } from "../agent-web-tools.js"
-import { CAPABILITIES, INDEX, capability, describe, findCapabilities } from "./catalog.js"
+import { CAPABILITIES, capability, describe, findCapabilities } from "./catalog.js"
 import { normalizeDomain, normalizeUrl } from "./inputs.js"
 import { researchNet } from "./net.js"
-import { balanceOf, recentCalls, spendSince, usd } from "./endpoints/metering.js"
+import { balanceOf, budgetOf, recentCalls, spendSince, usd } from "./endpoints/metering.js"
 import { isRefused, type AnyCapability, type Observed, type Refused, type TimelineEvent } from "./types.js"
+import { buildSeoPlaybook, seoDeclarations, SeoInvestigationInput, SeoPlaybookInput, startSeoInvestigation } from "./seo-investigation.js"
+import { buildGrowthReport, growthDeclarations, GrowthInvestigationInput, GrowthReportInput, startGrowthInvestigation } from "./growth-analysis.js"
+import { topicDeclarations, topicPulse, TopicPulseInput } from "./topic-pulse.js"
+import { audienceDeclarations, AudienceInput, profileAudience } from "./audience-profile.js"
+import { buildSignalList, planBuyingSignals, signalDeclarations, SignalListInput, SignalPlanInput } from "./buying-signals.js"
+import { buildSeasonalReport, seasonalDeclarations, SeasonalInvestigationInput, SeasonalReportInput, startSeasonalInvestigation } from "./seasonal-campaign.js"
 
 const scoped = (accountId: string, businessId: string) => Effect.gen(function*() {
   if (!(yield* (yield* BusinessRepository).getScoped(accountId, businessId))) return yield* Effect.fail(new AgentNotInScope())
@@ -52,7 +60,7 @@ const toObservation = (r: Record<string, unknown>): Observation => ({
 
 type Reservation = { kind: "cached"; row: Observation } | { kind: "in_flight" } | { kind: "quota"; used: number } | { kind: "reserved"; id: string }
 /** Reuses today's saved observation for the same request, or reserves a new one within the daily quota. Serialised per business. */
-const reserve = (ctx: ToolContext, key: string, c: AnyCapability, subject: string, question: string, params: unknown) => Effect.gen(function*() {
+const reserve = (ctx: ToolContext, key: string, c: AnyCapability, subject: string, question: string, params: unknown, scheduled: boolean) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const done = (r: Reservation) => r
   return yield* sql.withTransaction(Effect.gen(function*() {
@@ -61,7 +69,8 @@ const reserve = (ctx: ToolContext, key: string, c: AnyCapability, subject: strin
     if (existing) {
       const row = toObservation(existing)
       if (row.status === "OBSERVED" || row.status === "NO_DATA") return done({ kind: "cached", row })
-      if (row.status === "PENDING" && Date.now() - new Date(existing["updated_at"] as string).getTime() < STALE_PENDING_MS) return done({ kind: "in_flight" })
+      if (row.status === "PENDING" && (scheduled || Date.now() - new Date(existing["updated_at"] as string).getTime() < STALE_PENDING_MS)) return done({ kind: "in_flight" })
+      if (scheduled) return done({ kind: "cached", row })
     }
     const used = Number((yield* sql`SELECT count(*)::int AS n FROM research_observations WHERE business_id = ${ctx.businessId} AND source <> 'TEAM_UPLOAD'
       AND created_at >= date_trunc('day', now(), 'UTC')`)[0]?.["n"] ?? 0)
@@ -113,9 +122,9 @@ const RunInput = Schema.Struct({
 })
 const answer = (status: string, summary: string, recovery: string, extra: Record<string, unknown> = {}): AgentToolResult => ({ summary, citations: [], data: { status, recovery, ...extra } })
 
-export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type) => Effect.gen(function*() {
+export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type, scheduledRunAt?: string, registeredCapability?: AnyCapability) => Effect.gen(function*() {
   yield* scoped(ctx.accountId, ctx.businessId)
-  const c = capability(args.capability)
+  const c = registeredCapability ?? capability(args.capability)
   if (!c) return answer("UNKNOWN_CAPABILITY", `No research capability ${args.capability}`, "Use one of the listed capabilities, or call find_research_capabilities.",
     { suggestions: findCapabilities(args.capability.replace(/[._]/g, " "), undefined, 4).map(x => x.id) })
   // Input that does not fit the capability's own schema is refused before anything runs.
@@ -130,9 +139,12 @@ export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type) => Eff
   const params = { capability: c.id, input }
   // The same company written two ways (https://www.example.com, example.com) is the same request.
   const keyed = Object.fromEntries(Object.entries(input as Record<string, unknown>).map(([k, v]) => [k, typeof v !== "string" ? v : k === "domain" ? normalizeDomain(v) ?? v : k === "url" ? normalizeUrl(v) ?? v : v]))
-  const key = sha256(JSON.stringify(["research:v2", ctx.businessId, c.id, keyed, c.cache === "day" ? new Date().toISOString().slice(0, 10) : `${Date.now()}:${Math.random()}`]))
+  const period = scheduledRunAt === undefined
+    ? c.cache === "day" ? new Date().toISOString().slice(0, 10) : `${Date.now()}:${Math.random()}`
+    : `schedule:${scheduledRunAt}`
+  const key = sha256(JSON.stringify(["research:v2", ctx.businessId, c.id, keyed, period]))
   const question = args.question.trim()
-  const r = yield* reserve(ctx, key, c, subject, question, params)
+  const r = yield* reserve(ctx, key, c, subject, question, params, scheduledRunAt !== undefined)
   if (r.kind === "in_flight") return answer("IN_FLIGHT", `${c.title}: the same research is already running`, "Wait for it, then read it with read_research_evidence.")
   if (r.kind === "quota") return answer("QUOTA_REACHED", `${c.title}: today's research limit (${dailyRuns()} runs) is used up`, "Answer from research already saved (read_research_evidence) and say what was not checked.")
   let row: Observation, reused = false
@@ -140,7 +152,7 @@ export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type) => Eff
   else {
     const net = yield* researchNet
     // Capabilities need only services the agent's tools already have.
-    const out = yield* (c.run({ accountId: ctx.accountId, userId: ctx.userId, businessId: ctx.businessId, net, now: new Date() }, input) as Effect.Effect<Observed | Refused, unknown, AgentToolDeps>).pipe(Effect.either)
+    const out = yield* (c.run({ accountId: ctx.accountId, userId: ctx.userId, businessId: ctx.businessId, net, now: new Date(), observationId: r.id }, input) as Effect.Effect<Observed | Refused, unknown, AgentToolDeps>).pipe(Effect.either)
     if (out._tag === "Left") row = yield* settle(r.id, { status: "FAILED", failure: "UNAVAILABLE" })
     else if (isRefused(out.right)) {
       row = yield* settle(r.id, { status: "FAILED", failure: out.right.refused.replace(/[^A-Z_]/g, "").slice(0, 40) || "REFUSED" })
@@ -171,10 +183,20 @@ export const runResearch = (ctx: ToolContext, args: typeof RunInput.Type) => Eff
 const FindInput = Schema.Struct({ need: Schema.String.pipe(Schema.minLength(2), Schema.maxLength(300)), platform: Schema.optional(Schema.String.pipe(Schema.maxLength(40))) })
 export const findResearch = (ctx: ToolContext, args: typeof FindInput.Type) => Effect.gen(function*() {
   yield* scoped(ctx.accountId, ctx.businessId)
-  const found = findCapabilities(args.need, args.platform, 8)
-  const rows = yield* Effect.forEach(found, c => Effect.map(availabilityOf(c, ctx), a => ({ ...describe(c), available: a === null, ...(a ? { unavailableBecause: a } : {}) })))
-  return { summary: `${rows.length} research capabilit${rows.length === 1 ? "y" : "ies"} for “${args.need.slice(0, 60)}”`, citations: [],
-    data: { capabilities: rows, platforms: [...new Set(CAPABILITIES.map(c => c.platform))], note: "Run one with run_research: capability id, the input object matching its schema, and the question it answers." } } satisfies AgentToolResult
+  const matched = findCapabilities(args.need, args.platform, 8)
+  // How each source has worked here: one that mostly found nothing usable moves after the rest.
+  const stats = yield* researchStats(ctx.accountId, matched.map(c => c.id)).pipe(Effect.orElseSucceed(() => new Map() as ResearchStats))
+  const found = rankResearch(matched, stats)
+  const rows = yield* Effect.forEach(found, c => Effect.map(availabilityOf(c, ctx), a => {
+    const price = priceUsd(c.id)
+    return { ...describe(c), available: a === null, ...(a ? { unavailableBecause: a } : {}), measured: measuredResearch(stats.get(c.id)), ...(price !== null ? { priceUsd: price } : {}) }
+  }))
+  if (!rows.length) yield* recordMissingCapability(ctx, args.need, "SEARCH_MISS")
+  return { summary: rows.length ? `${rows.length} research capabilit${rows.length === 1 ? "y" : "ies"} for “${args.need.slice(0, 60)}”` : `No research capability for “${args.need.slice(0, 60)}”`, citations: [],
+    data: { capabilities: rows, found: rows.length > 0, platforms: [...new Set(CAPABILITIES.map(c => c.platform))],
+      note: rows.length
+        ? "Best fit first. measured shows what each source returned in this workspace over 30 days (null: too few runs to say); priceUsd is the cost per call on OpenRecord's account. Where several fit, prefer the one that has found data here, then the cheaper. Run one with run_research: capability id, the input object matching its schema, and the question it answers."
+        : "Nothing in the research catalog fits, and it is saved as a request for the team. Do not search again with other words: answer with what you have and say plainly what is unknown." } } satisfies AgentToolResult
 })
 
 // ---------------------------------------------------------------- saved research and timeline
@@ -330,15 +352,25 @@ export const readResearchCredit = (ctx: ToolContext, args: typeof CreditInput.Ty
   const balance = yield* balanceOf(ctx.accountId)
   const spend = yield* spendSince(ctx.accountId, 30)
   const calls = yield* recentCalls(ctx.accountId, ctx.businessId, args.limit ?? 10)
-  return { summary: `Research credit ${usd(balance)}; ${spend.calls} provider calls in 30 days, ${spend.paidCalls} on OpenRecord's accounts (${usd(spend.spentMicro)})`, citations: [],
+  const budget = yield* budgetOf(ctx.businessId)
+  const limit = budget.limitMicro === null ? "no monthly limit" : `${usd(budget.spentMicro)} of its ${usd(budget.limitMicro)} monthly limit spent, resets ${budget.resetsAt.slice(0, 10)}`
+  return { summary: `Research credit ${usd(balance)}; ${spend.calls} provider calls in 30 days, ${spend.paidCalls} on OpenRecord's accounts (${usd(spend.spentMicro)}); this business: ${limit}`, citations: [],
     data: { balanceMicro: balance, balance: usd(balance), last30Days: { ...spend, spent: usd(spend.spentMicro) },
+      monthlyBudget: { limitMicro: budget.limitMicro, limit: budget.limitMicro === null ? null : usd(budget.limitMicro), spentMicro: budget.spentMicro, spent: usd(budget.spentMicro),
+        remainingMicro: budget.limitMicro === null ? null : Math.max(0, budget.limitMicro - budget.spentMicro), resetsAt: budget.resetsAt },
       calls: calls.map(c => ({ endpoint: c.endpoint, provider: c.provider, servedBy: c.credentialSource, status: c.status, failure: c.failure, cost: usd(c.costMicro), refunded: c.refunded, at: c.startedAt, durationMs: c.durationMs })),
-      note: "Calls on the business's own connection or a public route are never charged. A failed paid call is refunded. Ask before running many paid calls; say what each costs." } } satisfies AgentToolResult
+      note: "Calls on the business's own connection or a public route are never charged. A failed paid call is refunded. A paid call that would pass the business's monthly limit is refused (BUDGET_REACHED); only the team can raise the limit. Ask before running many paid calls; say what each costs and what is left of the limit." } } satisfies AgentToolResult
 })
 
 // ---------------------------------------------------------------- declarations
 
 export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
+  ...seoDeclarations,
+  ...growthDeclarations,
+  ...seasonalDeclarations,
+  ...signalDeclarations,
+  ...topicDeclarations,
+  ...audienceDeclarations,
   { name: "cross_source_marketing_investigation",
     description: "Start or re-plan a marketing investigation around the owner's objective: which research capabilities are available now (and why any are not), research already saved for the companies involved, internal evidence to read, and the method (competing explanations, SEEN/ESTIMATED/INFERRED labels, and the choice to propose, ask, keep investigating or recommend no action). Read-only.",
     parametersJsonSchema: JSONSchema.make(FrameInput) },
@@ -355,7 +387,7 @@ export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
     description: "Find OpenRecord's research capabilities for a need (for example 'how does this competitor advertise', 'pricing history', 'what do AI assistants say about us'), with each one's input schema and whether it is available here. Read-only.",
     parametersJsonSchema: JSONSchema.make(FindInput) },
   { name: "run_research",
-    description: `Run one research capability for a concrete marketing question and save the result as dated evidence. Pass capability (id), question (why it is needed) and input (an object matching the capability's schema; most take {"domain": "example.com"}). Capabilities: ${INDEX}. The same input on the same day reuses the saved result. Results are labelled SEEN, ESTIMATED or INFERRED; NO_DATA and refusals are unknown, never zero.`,
+    description: `Run one research capability for a concrete marketing question and save the result as dated evidence. Pass capability (id), question (why it is needed) and input (an object matching the capability's schema; most take {"domain": "example.com"}). Discover capability IDs and exact schemas with find_research_capabilities before calling; no arbitrary provider paths or model-written schemas are accepted. The same input on the same day reuses the saved result. Results are labelled SEEN, ESTIMATED or INFERRED; NO_DATA and refusals are unknown, never zero.`,
     parametersJsonSchema: JSONSchema.make(RunInput) },
   { name: "read_research_evidence",
     description: "Read research saved for this business from earlier chats: a list (optionally for one company or subject) or one observation by observationId with findings, coverage and date. Use it before running the same research again and to cite earlier findings. Read-only.",
@@ -368,10 +400,20 @@ export const researchDeclarations: ReadonlyArray<ToolDeclaration> = [
     parametersJsonSchema: JSONSchema.make(TimelineInput) },
 ]
 /** Tools that save research observations; the rest only read. */
-export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research"])
+export const RESEARCH_SAVES = new Set(["run_research", "research_company", "ask_ai_assistants", "web_research", "build_seo_playbook", "build_growth_report", "build_seasonal_report", "build_signal_list", "topic_pulse", "profile_audience"])
 
 export const dispatchResearch = (ctx: ToolContext, name: string, raw: unknown) => Effect.gen(function*() {
   const decode = <A, I>(schema: Schema.Schema<A, I>) => Schema.decodeUnknown(schema, { onExcessProperty: "error" })(raw)
+  if (name === "investigate_seo") return yield* startSeoInvestigation(ctx, yield* decode(SeoInvestigationInput))
+  if (name === "build_seo_playbook") return yield* buildSeoPlaybook(ctx, yield* decode(SeoPlaybookInput))
+  if (name === "investigate_growth") return yield* startGrowthInvestigation(ctx, yield* decode(GrowthInvestigationInput))
+  if (name === "build_growth_report") return yield* buildGrowthReport(ctx, yield* decode(GrowthReportInput))
+  if (name === "topic_pulse") return yield* topicPulse(ctx, yield* decode(TopicPulseInput))
+  if (name === "profile_audience") return yield* profileAudience(ctx, yield* decode(AudienceInput))
+  if (name === "plan_buying_signals") return yield* planBuyingSignals(ctx, yield* decode(SignalPlanInput))
+  if (name === "build_signal_list") return yield* buildSignalList(ctx, yield* decode(SignalListInput))
+  if (name === "investigate_seasonal_campaign") return yield* startSeasonalInvestigation(ctx, yield* decode(SeasonalInvestigationInput))
+  if (name === "build_seasonal_report") return yield* buildSeasonalReport(ctx, yield* decode(SeasonalReportInput))
   if (name === "run_research") return yield* runResearch(ctx, yield* decode(RunInput))
   if (name === "research_company") return yield* researchCompany(ctx, yield* decode(CompanyInput))
   if (name === "ask_ai_assistants") return yield* askAiAssistants(ctx, yield* decode(AskInput))

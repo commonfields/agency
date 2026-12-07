@@ -6,9 +6,19 @@
 //! `cargo run` opens the window. Headless, with fixture data and no network:
 //! `cargo run -- --snap agent.png --scene agent [--theme dark]`.
 
+mod prompt_links;
+mod notifications;
+mod shortcuts;
+mod capture;
+mod uploads;
 mod account;
+mod ai_search;
 mod artifacts;
+mod backdrop;
 mod native_preview;
+mod prospects;
+mod page_shot;
+mod panel_thread;
 mod api;
 mod brand_marks;
 mod brands;
@@ -27,25 +37,32 @@ mod followups;
 mod format;
 mod icons;
 mod insights;
+mod logos;
 mod net;
 mod navigation;
 mod prefs;
 mod settings;
 mod setup;
 mod side;
+mod agent_browser;
+mod browser_import;
 mod state;
 mod surface;
 mod theme;
+mod tick;
 mod timeline;
+mod ugc;
 mod ui;
 mod update;
 mod visual;
+mod words_pane;
 
 use rune::{AppSpec, Chrome, KeyEvent, Tx, Waker};
 
 use crate::state::App;
 
 fn setup(s: &mut App, waker: Waker) {
+    s.images = Some(std::sync::Arc::new(rune::ImageCache::new(waker.clone())));
     s.net.set_waker(waker);
     s.start();
 }
@@ -59,7 +76,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen != state::Screen::Workspace {
         return false;
     }
-    if ev.is_command(',') {
+    if s.record_shortcut(ev) { return true; }
+    if s.prefs.matches_command(shortcuts::Command::Settings, ev) {
         s.open_settings(state::SettingsPage::General);
         return true;
     }
@@ -69,7 +87,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             rune::Key::Escape => s.find = None,
             rune::Key::Up => ui::find::step(s, -1),
             rune::Key::Down => ui::find::step(s, 1),
-            _ if ev.is_command('k') => s.find = None,
+            _ if s.prefs.matches_command(shortcuts::Command::Find, ev) => s.find = None,
             _ => return false,
         }
         return true;
@@ -79,8 +97,16 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.step_decision(if ev.key == rune::Key::Up { -1 } else { 1 });
         return true;
     }
+    // Y, N and S decide in the inbox, while nothing is open over it.
+    if s.settings.is_none() && s.view == state::View::Workspace && s.page == state::Page::Inbox && s.menu.is_none() && s.new_chat.is_none() && s.business_picker.is_none() && s.add_business.is_none() && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+        if let rune::Key::Text(c) = &ev.key {
+            if s.inbox_key(c, tx) {
+                return true;
+            }
+        }
+    }
     // F (when no text field has the key) or ⌘K opens it, as on the web.
-    if s.settings.is_none() && (ev.is_command('k') || (matches!(&ev.key, rune::Key::Text(c) if c == "f" || c == "F") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)) {
+    if s.settings.is_none() && (s.prefs.matches_command(shortcuts::Command::Find, ev) || (matches!(&ev.key, rune::Key::Text(c) if c == "f" || c == "F") && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt)) {
         s.toggle_find(tx);
         return true;
     }
@@ -96,7 +122,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.settings.is_some() {
         if ev.key == rune::Key::Escape {
-            s.settings = None;
+            s.close_settings();
             return true;
         }
         return false;
@@ -107,40 +133,40 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     // ⌘+ (or ⌘=), ⌘− and ⌘0 zoom the interface, as a browser does.
-    if ev.is_command('=') || ev.is_command('+') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomIn, ev) {
         s.zoom_by(1);
         return true;
     }
-    if ev.is_command('-') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomOut, ev) {
         s.zoom_by(-1);
         return true;
     }
-    if ev.is_command('0') {
+    if s.prefs.matches_command(shortcuts::Command::ZoomReset, ev) {
         s.zoom_by(0);
         return true;
     }
     // ⌥⌘B folds the right panel; the key can arrive as "∫" with Option held.
-    if ev.mods.alt && (ev.is_command('b') || ev.is_command('∫')) {
-        s.toggle_side();
+    if s.prefs.matches_command(shortcuts::Command::SidePanel, ev) {
+        s.toggle_side_smooth(tx);
         return true;
     }
-    if ev.is_command('b') {
-        s.toggle_sidebar();
+    if s.prefs.matches_command(shortcuts::Command::Sidebar, ev) {
+        s.toggle_sidebar(tx);
         return true;
     }
-    if ev.is_command('n') {
+    if s.prefs.matches_command(shortcuts::Command::NewChat, ev) {
         s.open_new_chat(tx);
         return true;
     }
-    if ev.is_command('r') {
+    if s.prefs.matches_command(shortcuts::Command::Refresh, ev) {
         s.refresh();
         return true;
     }
-    if ev.is_command('1') {
+    if s.prefs.matches_command(shortcuts::Command::Agent, ev) {
         s.show_view(state::View::Agent);
         return true;
     }
-    if ev.is_command('2') {
+    if s.prefs.matches_command(shortcuts::Command::Workspace, ev) {
         s.show_view(state::View::Workspace);
         return true;
     }
@@ -150,11 +176,28 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("signin", fixtures::signin),
     ("agent", fixtures::agent),
+    ("agent-connect", fixtures::agent_connect),
+    ("agent-guest", fixtures::agent_guest),
     ("agent-artifact", fixtures::agent_artifact),
+    ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),
+    ("agent-browser", agent_browser::fixture),
+    ("agent-browser-human", agent_browser::fixture_human),
+    ("agent-browser-import", agent_browser::fixture_import),
+    ("agent-browser-continue", agent_browser::fixture_continue),
+    ("agent-browser-continuation-waiting", agent_browser::fixture_waiting_continuation),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),
+    ("channels-api-import", fixtures::channels_api_import),
+    ("channels-custom-credentials", fixtures::channels_custom_credentials),
+    ("channels-api-actions", fixtures::channels_api_actions),
+    ("channels-workflow", fixtures::channels_workflow),
+    ("channels-research-dataset", fixtures::channels_dataset),
+    ("channels-research-export", fixtures::channels_export),
+    ("channels-research-billing", fixtures::channels_billing),
+    ("channels-shared-research", fixtures::channels_shared_research),
+    ("channels-registered-tools", fixtures::channels_registered_tools),
     ("channels-wordpress", fixtures::channels_wordpress),
     ("channels-google", fixtures::channels_google),
     ("channels-github", fixtures::channels_github),
@@ -167,6 +210,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-chart-top", fixtures::agent_chart_top),
     ("agent-working", fixtures::agent_working),
     ("agent-steer", fixtures::agent_steer),
+    ("agent-queue-held", fixtures::agent_queue_held),
     ("agent-blanks", fixtures::agent_blanks),
     ("agent-feedforward", fixtures::agent_feedforward),
     ("agent-models", fixtures::agent_models),
@@ -193,9 +237,25 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-archived", fixtures::agent_archived),
     ("overview-agent", fixtures::overview_agent),
     ("settings-general", fixtures::settings_general),
+    ("settings-search", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("Jira");}),
+    ("settings-search-empty", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("unknown control");}),
+    ("settings-diagnostics", |s| {
+        fixtures::settings_general(s);s.settings=Some(state::SettingsPage::Diagnostics);
+        s.system_status=state::Load::Ready(settings::SystemStatus {checked_at:"2026-12-07T09:00:00Z".into(),version:Some("test-build".into()),database:"CONNECTED".into(),agent_worker_online:true,browser_host_online:false,requests:settings::RequestStatus{queued:2,running:1,interrupted_last_day:1},browser_commands:settings::QueueStatus{queued:0,running:0}});
+    }),
+    ("settings-diagnostics-error", |s| {fixtures::settings_general(s);s.settings=Some(state::SettingsPage::Diagnostics);s.system_status=state::Load::Failed("TEST unavailable".into());}),
     ("settings-agent", fixtures::settings_agent),
     ("settings-account", fixtures::settings_account),
+    ("settings-connections", fixtures::settings_connections),
+    ("settings-linear", fixtures::settings_linear),
+    ("settings-external-actions", fixtures::settings_external_actions),
+    ("settings-jira", fixtures::settings_jira),
+    ("settings-shortcuts", fixtures::settings_shortcuts),
+    ("workflow-builder", ui::workflow_builder_fixture),
+    ("workflow-review", ui::workflow_review_fixture),
+    ("recurring-tasks", fixtures::recurring_tasks),
     ("inbox", fixtures::inbox),
+    ("inbox-long", fixtures::inbox_long),
     ("inbox-wordpress", fixtures::inbox_wordpress),
     ("inbox-check", fixtures::inbox_check),
     ("inbox-decline", fixtures::inbox_decline),
@@ -210,12 +270,21 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("overview-realtime", fixtures::overview_realtime),
     ("overview-events", fixtures::overview_events),
     ("campaigns", fixtures::campaigns),
+    ("ugc", fixtures::ugc),
+    ("prospects", fixtures::prospects),
+    ("prospect-open", fixtures::prospect_open),
+    ("ugc-catalog", fixtures::ugc_catalog),
+    ("ugc-detail", fixtures::ugc_detail),
+    ("ugc-brands", fixtures::ugc_brands),
+    ("campaigns-empty", fixtures::campaigns_empty),
     ("campaign", fixtures::campaign_open),
     ("campaign-brief", fixtures::campaign_brief),
     ("ai-answers", fixtures::ai_answers),
     ("ai-answer", fixtures::ai_answer),
     ("ai-answer-review", fixtures::ai_answer_review),
     ("channels", fixtures::channels),
+    ("ai-search", fixtures::ai_search),
+    ("home", fixtures::home_brief),
     ("collapsed", fixtures::collapsed),
     ("collapsed-peek", fixtures::collapsed_peek),
     ("business-menu", fixtures::business_menu),
@@ -234,6 +303,10 @@ fn main() {
         println!("{}", native_preview::document("<style>html,body{margin:0;height:100%;background:blue}</style><script>document.body.style.background='red'</script>"));
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("--preview-test-video") {
+        if let Some(html) = std::env::args().nth(2).and_then(|url| native_preview::video_document(&url)) { println!("{html}"); } else { std::process::exit(2); }
+        return;
+    }
     rune::prewarm_gpu();
     let spec = AppSpec {
         min_size: Some((820.0, 560.0)),
@@ -244,9 +317,16 @@ fn main() {
         ..AppSpec::new("OpenRecord", (1280.0, 800.0), App::new, ui::view)
     };
     rune::App::new(spec)
-        .chrome(Chrome { full_size_content: true, traffic_lights: Some((16.0, 22.0)), drag_regions: true })
-        .titlebar(rune::Titlebar::new(50.0).traffic_lights(16.0, 22.0))
+        .chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some((ui::TRAFFIC_LIGHT_INSET, ui::TRAFFIC_LIGHT_INSET)),
+            drag_regions: true,
+        })
+        .titlebar(rune::Titlebar::new(ui::TITLEBAR).traffic_lights(ui::TRAFFIC_LIGHT_INSET, ui::TRAFFIC_LIGHT_INSET))
+        .on_open_url(prompt_links::receive)
         .standard_menus()
+        // Native pages follow where their slots are drawn, frame by frame.
+        .on_frame_drawn(ui::follow_drawn)
         // Clear where the app paints nothing, so the browser's page, drawn
         // behind the app's view, shows through with the chat box over it.
         .window_options(rune::WindowOptions { transparent: true, ..Default::default() })

@@ -7,4 +7,6 @@ dist
 .env
 .vite
 backups/
+# Local reference clones, never product dependencies
+/vendor/
 /apps/web/public/openrecord-bridge.mjs

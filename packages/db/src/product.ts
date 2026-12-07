@@ -359,7 +359,10 @@ export const ProductReadRepositoryLive = Layer.effect(
           LEFT JOIN check_runs cr ON cr.id = o.check_run_id
           LEFT JOIN buyer_questions q ON q.id = cr.question_id
           LEFT JOIN human_judgments j ON j.claim_id = c.id AND NOT EXISTS (SELECT 1 FROM human_judgments child WHERE child.supersedes_id = j.id)
-          WHERE c.business_id = ${businessId} ORDER BY c.created_at DESC`) as Array<Record<string, unknown>>
+          WHERE c.business_id = ${businessId}
+            -- A question the business stopped tracking leaves its old answers out of the issues.
+            AND (q.id IS NULL OR q.active)
+          ORDER BY c.created_at DESC`) as Array<Record<string, unknown>>
       }),
     issueDetailRow: (businessId: string, claimId: string) =>
       Effect.gen(function*() {

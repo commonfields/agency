@@ -9,7 +9,7 @@ import { Effect, Exit, Layer, Redacted, Scope } from "effect"
 import { PgClient } from "@effect/sql-pg"
 import pg from "pg"
 import type { ExecutionOperation, ExecutionTarget, GrowthOpportunity } from "@openrecord/contracts"
-import { AcquisitionRepositoryLive, AuthRepositoryLive, RecordRepositoryLive } from "@openrecord/db"
+import { AcquisitionRepositoryLive, AuthRepositoryLive, GrowthExecutionRepository, RecordRepositoryLive } from "@openrecord/db"
 import { executionPatchSha256, fixtureGitHub, fixtureGitHubLayer, gitBlobSha, sha256Text, removeNoindexFromHtml } from "@openrecord/site-operator"
 import { growthExecutionApi } from "./growth-execution-routes.js"
 import { growthApi } from "./growth-routes.js"
@@ -49,7 +49,7 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     const accountId = String((await pool.query("INSERT INTO accounts(name) VALUES('TEST Exec API') RETURNING id", [])).rows[0].id)
     const userId = String((await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST-only') RETURNING id", [`exec-${randomUUID()}@example.test`])).rows[0].id)
     await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [accountId, userId])
-    const cookie = String((await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [accountId, userId])).rows[0].id)
+    const cookie = String((await pool.query("INSERT INTO sessions(id,account_id,user_id,expires_at,token_digest) SELECT u,$1::uuid,$2::uuid,now()+interval '1 hour',encode(sha256(convert_to(u::text,'UTF8')),'hex') FROM gen_random_uuid() u RETURNING id", [accountId, userId])).rows[0].id)
     return { accountId, userId, cookie }
   }
   type Acct = Awaited<ReturnType<typeof account>>
@@ -155,6 +155,73 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     expect(s.provider.fixture.writes).toEqual([])
   })
 
+  it("lets the agent prepare a new landing page only where no file exists", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const provider = fixtureGitHubLayer(s.provider.fixture, (owner, repo, account) => account === s.a.accountId && owner === s.provider.owner && repo === s.provider.repo)
+    const layer = Layer.provideMerge(provider, repos)
+    const ctx = { accountId: s.a.accountId, userId: s.a.userId, businessId: s.businessId }
+    const run = (args: unknown) => Effect.runPromise(Effect.either(dispatchToolSpec(ctx, "prepare_page_change", args).pipe(Effect.provide(layer))))
+    const reason = (r: Awaited<ReturnType<typeof run>>) => r._tag === "Left" ? (r.left as { reason?: string }).reason : "accepted"
+    const content = "---\ntitle: Spring colour offer\n---\n\n# Book your spring colour\n"
+    const base = { opportunityId: oid, targetId: t.id, siteFindingId: null, actionKind: "CREATE_PAGE", rationale: "TEST campaign landing page" }
+    expect(reason(await run({ ...base, filePath: PAGE, liveUrl: LIVE, value: { content: "<html><title>New</title></html>" } }))).toBe("PageAlreadyExists")
+    expect(reason(await run({ ...base, filePath: "outside/spring.md", liveUrl: "https://salon.test/spring", value: { content } }))).toBe("PathNotPermitted")
+    const made = await run({ ...base, filePath: "pages/spring.md", liveUrl: "https://salon.test/spring", value: { content } })
+    expect(made._tag).toBe("Right")
+    if (made._tag !== "Right") throw new Error("New page preparation failed")
+    const data = made.right.data as { operationId: string; diff: string }
+    expect(data.diff).toContain("+# Book your spring colour")
+    const operation = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "GET", `${s.base}/connected-executions/${data.operationId}`))).operation
+    expect(operation).toMatchObject({ state: "PREPARED", actionKind: "CREATE_PAGE", filePath: "pages/spring.md", afterSha256: sha256Text(content) })
+    expect(s.provider.fixture.writes).toEqual([])
+  })
+
+  it("links a prepared repository change to a campaign's website deliverable and follows it through approval", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const provider = fixtureGitHubLayer(s.provider.fixture, (owner, repo, account) => account === s.a.accountId && owner === s.provider.owner && repo === s.provider.repo)
+    const layer = Layer.provideMerge(provider, repos)
+    const ctx = { accountId: s.a.accountId, userId: s.a.userId, businessId: s.businessId }
+    const run = (name: string, args: unknown) => Effect.runPromise(Effect.either(dispatchToolSpec(ctx, name, args).pipe(Effect.provide(layer))))
+    const right = async (name: string, args: unknown) => { const r = await run(name, args); if (r._tag !== "Right") throw new Error(`${name} failed: ${JSON.stringify(r.left)}`); return r.right.data as any }
+    const reason = (r: Awaited<ReturnType<typeof run>>) => r._tag === "Left" ? (r.left as { reason?: string }).reason : "accepted"
+    const prepareTitle = async (filePath: string, liveUrl: string, title: string) =>
+      (await right("prepare_page_change", { opportunityId: oid, targetId: t.id, filePath, liveUrl, siteFindingId: null, actionKind: "SET_TITLE", value: { title }, rationale: "TEST campaign landing title" })).operationId as string
+    // Prepared before the campaign run exists: it cannot become this run's deliverable.
+    const early = await prepareTitle("plain.html", "https://salon.test/plain.html", "Plain page for the campaign")
+    const draft = async (title: string) => {
+      const campaignId = (await right("record_campaign_draft", { title, deliverables: [{ title: "Landing page", channel: "WEBSITE", content: "Draft" }] })).campaignId as string
+      const runs = await right("record_campaign_run", { campaignId })
+      return { campaignId, runId: String(runs.runs[0].id), taskId: runs.runs[0].tasks[0].taskId as string }
+    }
+    const c = await draft("TEST salon pricing launch")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, githubOperationId: early }))).toBe("ChangePreparedBeforeRun")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId }))).toBe("DeliveryReferenceRequired")
+    const operationId = await prepareTitle(PAGE, LIVE, "Salon prices and packages")
+    const link = { runId: c.runId, taskId: c.taskId, githubOperationId: operationId }
+    const linked = await right("record_campaign_delivery", link)
+    expect(linked.runs[0].tasks[0]).toMatchObject({ state: "WAITING_FOR_APPROVAL", adapter: "github", githubOperationId: operationId, wordpressChangeId: null })
+    await right("record_campaign_delivery", link)
+    // One deliverable, one destination: neither a WordPress change nor another campaign can take it.
+    const wordpressChangeId = (await pool.query(`INSERT INTO wordpress_changes(business_id,account_id,kind,post_type,post_id,target_title,before_values,after_values,rationale,status,proposed_by,created_by_user_id,request_key,objective_goal_id)
+      VALUES($1,$2,'UPDATE_COPY','pages',1,'Landing page','{}','{"content":"Draft"}','TEST','PROPOSED','ASSISTANT',$3,$4,$5) RETURNING id`,
+      [s.businessId, s.a.accountId, s.a.userId, randomUUID().replaceAll("-", "").repeat(2), s.goalId])).rows[0].id
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, wordpressChangeId }))).toBe("DeliverableAlreadyLinked")
+    const other = await draft("TEST second salon campaign")
+    expect(reason(await run("record_campaign_delivery", { runId: other.runId, taskId: other.taskId, githubOperationId: operationId }))).toBe("ChangeAlreadyLinked")
+    const results = await right("read_campaign_results", { campaignId: c.campaignId })
+    expect(results.site.deliverables[0]).toMatchObject({ adapter: "github", state: "WAITING_FOR_APPROVAL", githubOperationId: operationId })
+    // Links for posts and emails point at the repository page, tagged with this campaign; GA4 is not bound here.
+    expect(results.tracking).toMatchObject({ campaignTag: `or-${c.campaignId.replaceAll("-", "").slice(0, 8)}`, destination: LIVE })
+    expect(results.traffic).toMatchObject({ status: "NOT_CONNECTED" })
+    // The person approves the exact patch; the campaign then waits for merge and the live check.
+    const operation = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "GET", `${s.base}/connected-executions/${operationId}`))).operation
+    await s.ok(s.call(s.a, "POST", `${s.base}/connected-executions/${operationId}/authorize`, {
+      reviewedPatchSha256: operation.patchSha256, expectedRevision: operation.revision, reason: "TEST reviewed campaign change", idempotencyKey: randomUUID() }))
+    expect((await right("read_campaign_runs", { campaignId: c.campaignId })).runs[0].tasks[0].state).toBe("VERIFYING")
+    expect(reason(await run("record_campaign_delivery", { runId: c.runId, taskId: c.taskId, githubOperationId: early }))).toBe("DeliverableAlreadyLinked")
+    expect(s.provider.fixture.writes).toEqual([])
+  })
+
   it("prepares exactly the deterministic change, binds it to a patch hash and never exposes file bytes or credentials", async () => {
     const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
     const body = prepareBody(t)
@@ -212,6 +279,7 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
       ["GET", `${s.base}/connected-executions/${op.id}`, undefined],
       ["POST", `${s.base}/connected-executions/${op.id}/authorize`, { reviewedPatchSha256: op.patchSha256, expectedRevision: 1, reason: "TEST", idempotencyKey: k() }],
       ["POST", `${s.base}/connected-executions/${op.id}/dispatch`, { expectedRevision: 1, idempotencyKey: k() }],
+      ["POST", `${s.base}/connected-executions/${op.id}/approve`, { reviewedPatchSha256: op.patchSha256, expectedRevision: 1, reason: "TEST", idempotencyKey: k() }],
       ["POST", `${s.base}/connected-executions/${op.id}/cancel`, { expectedRevision: 1, reason: "TEST", idempotencyKey: k() }],
       ["POST", `${s.base}/connected-executions/${op.id}/check`, { idempotencyKey: k() }], ["POST", `${s.base}/connected-executions/${op.id}/live-check`, { idempotencyKey: k() }],
     ]
@@ -280,5 +348,38 @@ suite("connected execution over HTTP (authorization, tenancy, exact change; fixt
     expect(await s.refusal(s.call(s.a, "POST", `${s.base}/opportunities/${oid}/approve`, { expectedStatus: "APPROVED", expectedRevision: 2, idempotencyKey: randomUUID(), reason: "x" }))).toBeTruthy()
     const cancel = await s.refusal(s.call(s.a, "POST", `${s.base}/opportunities/${oid}/cancel`, { expectedStatus: "APPROVED", expectedRevision: 2, idempotencyKey: randomUUID(), reason: "TEST cancel" }))
     expect(cancel).toEqual({ status: 409, reason: "ExecutionUnresolved" })
+  })
+
+  it("refuses approval from an Inbox card after the change is declined", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const { operation } = await s.ok<{ operation: ExecutionOperation }>(prepare(s, oid, prepareBody(t)))
+    const path = `${s.base}/connected-executions/${operation.id}`
+    await s.ok(s.call(s.a, "POST", `${path}/cancel`, {
+      expectedRevision: operation.revision, reason: "TEST declined", idempotencyKey: randomUUID(),
+    }))
+    expect(await s.refusal(s.call(s.a, "POST", `${path}/approve`, {
+      reviewedPatchSha256: operation.patchSha256, expectedRevision: operation.revision, reason: "TEST stale approval", idempotencyKey: randomUUID(),
+    }))).toEqual({ status: 409, reason: "StaleExecution" })
+    expect(s.provider.fixture.writes).toEqual([])
+  })
+
+  it("waits in the Inbox until approved there: one approval authorizes the reviewed change and queues its pull request", async () => {
+    const s = await setup(makeProvider()), t = await targetOf(s), oid = await opportunity(s)
+    const op = (await s.ok<{ operation: ExecutionOperation }>(prepare(s, oid, prepareBody(t)))).operation
+    const waiting = () => Effect.runPromise(Effect.flatMap(GrowthExecutionRepository, r => r.awaitingApproval(s.a.accountId, s.businessId)).pipe(Effect.provide(repos)))
+    expect((await waiting()).map(o => o.id)).toEqual([op.id])
+    const path = `${s.base}/connected-executions/${op.id}/approve`
+    const body = { reviewedPatchSha256: op.patchSha256, expectedRevision: 1, reason: "TEST approved in the Inbox", idempotencyKey: randomUUID() }
+    expect((await s.call(s.b, "POST", path, body)).status).toBe(404)
+    expect(await s.refusal(s.call(s.a, "POST", path, { ...body, reviewedPatchSha256: "0".repeat(64), idempotencyKey: randomUUID() }))).toEqual({ status: 409, reason: "PatchMismatch" })
+    const done = (await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "POST", path, body))).operation
+    expect(done.state).toBe("DISPATCHING")
+    // A replay of the same approval changes nothing and queues no second pull request.
+    expect((await s.ok<{ operation: ExecutionOperation }>(s.call(s.a, "POST", path, body))).operation.state).toBe("DISPATCHING")
+    expect(await s.refusal(s.call(s.a, "POST", path, { ...body, reviewedPatchSha256: "0".repeat(64) }))).toEqual({ status: 409, reason: "PatchMismatch" })
+    expect(await s.refusal(s.call(s.a, "POST", path, { ...body, idempotencyKey: randomUUID() }))).toEqual({ status: 409, reason: "StaleExecution" })
+    expect(Number((await pool.query("SELECT count(*) FROM growth_execution_jobs WHERE operation_id=$1 AND kind='DISPATCH'", [op.id])).rows[0].count)).toBe(1)
+    expect(await waiting()).toEqual([])
+    expect(s.provider.fixture.writes).toEqual([])
   })
 })

@@ -31,6 +31,8 @@ export interface DiscoverySignals {
   readonly bodyDigest: string | null
   readonly fetchedAt: string
   readonly siteName: string | null
+  /** The site's own icon (absent on homepages read before it was kept). */
+  readonly iconUrl?: string | null
   readonly title: string | null
   readonly description: string | null
   readonly headings: ReadonlyArray<string>

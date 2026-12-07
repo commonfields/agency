@@ -1,28 +1,20 @@
 //! The Overview and its sections (`routes/today.tsx`): Summary, Performance,
-//! Revenue, Funnel, Events, Realtime and AI discovery.
+//! Revenue, Funnel, Events and Realtime. AI discovery is a tab of AI presence.
 
 use rune::{Color, Cursor, El, col, el, row};
 
 use crate::format;
 use crate::insights::{Analytics, Discovery, Goal, Insights, PERIODS, Report, Section, Source, Verdicts, int, pct};
 use crate::state::{App, Load, Page};
-use crate::theme::{Theme, shadows, type_};
+use crate::theme::{Theme, type_};
 use crate::ui::{charts, discovery, kit};
-use crate::ui::widgets::{CONTROL, Variant, button, card, failure, label, skeleton};
+use crate::ui::widgets::{CONTROL, Variant, button, card, failure, label, skeleton, track_hover};
 
-pub fn view(s: &App, t: &Theme) -> El {
+/// Space at the left and right of the analytics sheet, inside the content panel.
+const PAGE_INSET_X: f32 = 20.0;
+
+pub fn view(s: &App, t: &Theme, in_side: bool) -> El {
     let sec = s.section;
-    // One page, its sections as tabs across the top with the date range beside
-    // them, so moving between them never changes where the controls are.
-    let head = col()
-        .w_full()
-        .gap(4.0)
-        .child(label("Analytics", type_::TITLE, t.foreground).role("heading"))
-        .child(label(sec.description(), type_::SM, t.muted_foreground).wrap());
-    let mut bar = row().key("analytics-bar").w_full().gap(12.0).center_y().flex_wrap().child(section_tabs(s, t)).child(el().grow(1.0));
-    if sec.has_period() {
-        bar = bar.child(periods(s, t));
-    }
     let body = match &s.insights {
         Load::Ready(i) => match sec {
             Section::Summary => summary(s, t, i),
@@ -30,24 +22,66 @@ pub fn view(s: &App, t: &Theme) -> El {
             Section::Revenue => revenue(s, t, i),
             Section::Funnel => funnel(s, t, i),
             Section::Events => events(s, t, i),
-            Section::Realtime => realtime(s, t, i),
+            Section::Realtime => realtime(s, t, i, in_side),
             Section::Answers => answers(s, t, i),
         },
         Load::Failed(e) => failure(t, "insights-failed", e, |s: &mut App| s.refresh()),
         _ => col().w_full().gap(16.0).child(skeleton(t, 1)).child(skeleton(t, 2)),
     };
-    col().key(format!("overview-{}", sec.key())).w_full().gap(20.0).child(head).child(bar).child(body)
+    // Plain section chips (not overlapping folder tabs) so switching sections does not
+    // rebuild heavy vector shapes or bounce the whole tree on new keys.
+    let inner = col()
+        .key(format!("analytics-body-{}", sec.key()))
+        .w_full()
+        .gap(20.0)
+        .children(sec.has_period().then(|| periods(s, t)))
+        .child(body);
+    let content = col()
+        .key("analytics-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(col().w_full().pt(20.0).px(28.0).pb(28.0).child(inner))
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    // Straight on the content panel under the section chips: no sheet behind it.
+    let sheet = col().key("analytics-sheet").w_full().grow(1.0).min_h(0.0).child(content);
+    let slot = in_side as usize;
+    col()
+        .key("overview-shell")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .px(PAGE_INSET_X)
+        .pt(0.0)
+        .on_layout(move |s: &mut App, r: [f32; 4]| {
+            let w = r[2];
+            if (s.analytics_w[slot] - w).abs() > 0.5 {
+                s.analytics_w[slot] = w;
+            }
+        })
+        .child(section_picker(s, t))
+        .child(sheet)
 }
 
-/// The sections as a segmented control: the chosen one raised on the track.
-fn section_tabs(s: &App, t: &Theme) -> El {
-    let mut track = row().key("section-tabs").w_full().min_w(0.0).flex_wrap().min_h(32.0).padding(2.0).gap(2.0).radius(8.0).fill(t.sidebar).role("tablist").label("Analytics section");
+/// Section chips between the breadcrumbs and the sheet.
+fn section_picker(s: &App, t: &Theme) -> El {
+    let mut r = row()
+        .key("section-picker")
+        .w_full()
+        .min_h(28.0)
+        .pb(8.0)
+        .gap(4.0)
+        .flex_wrap()
+        .role("tablist")
+        .label("Analytics section");
     for sec in Section::ALL {
         let on = s.section == sec;
-        let mut tab = row()
+        let hover_key = format!("section-tab:{}", sec.key());
+        let hovered = s.row_hover.as_deref() == Some(hover_key.as_str());
+        let mut chip = row()
             .key(format!("section-{}", sec.key()))
-            .h(28.0)
-            .px(12.0)
+            .h(24.0)
+            .px(6.0)
             .radius(6.0)
             .center()
             .role("tab")
@@ -56,13 +90,27 @@ fn section_tabs(s: &App, t: &Theme) -> El {
             .focusable(true)
             .cursor(Cursor::Pointer)
             .motion(CONTROL)
-            // Only the section changes: Analytics beside the chat stays in the panel.
-            .on_press(move |s: &mut App| s.section = sec)
-            .child(label(sec.label(), type_::XS_MEDIUM.lh(16.0), if on { t.foreground } else { t.muted_foreground }));
-        tab = if on { shadows(tab.fill(t.control), &t.control_shadow) } else { tab.hover(t.hover_tint) };
-        track = track.child(tab);
+            .on_hover_change(track_hover(hover_key))
+            .on_press(move |st: &mut App| {
+                if st.section != sec {
+                    st.show_section(sec);
+                }
+            })
+            .child(label(
+                sec.label(),
+                if on { type_::XS_MEDIUM } else { type_::XS },
+                if on { t.foreground } else { t.muted_foreground },
+            ));
+        chip = if on {
+            chip.fill(t.hover_tint)
+        } else if hovered {
+            chip.fill(t.hover_tint)
+        } else {
+            chip.hover(t.hover_tint)
+        };
+        r = r.child(chip);
     }
-    shadows(track, &t.track_inner)
+    r
 }
 
 fn ask(request: &'static str) -> impl Fn(&mut App) + 'static {
@@ -72,7 +120,7 @@ fn ask(request: &'static str) -> impl Fn(&mut App) + 'static {
 }
 
 /// The 7, 30 and 90 day switch.
-fn periods(s: &App, t: &Theme) -> El {
+pub(crate) fn periods(s: &App, t: &Theme) -> El {
     // Kobbe's text tabs: plain labels, the chosen one on a soft pill.
     let mut r = row().w_full().min_h(28.0).flex_wrap().gap(2.0).role("radiogroup").label("Time range");
     for d in PERIODS {
@@ -88,7 +136,6 @@ fn periods(s: &App, t: &Theme) -> El {
             .checked(on)
             .focusable(true)
             .cursor(Cursor::Pointer)
-            .motion(CONTROL)
             .on_press(move |s: &mut App| s.set_days(d))
             .child(label(format!("{d} days"), type_::XS_MEDIUM, if on { t.foreground } else { t.muted_foreground }));
         chip = if on { chip.fill(t.accent) } else { chip.hover(t.hover_tint) };
@@ -102,18 +149,24 @@ fn panel(t: &Theme, key: &str, title: &str, description: Option<String>) -> El {
     if let Some(d) = description {
         head = head.child(label(d, type_::XS, t.muted_foreground).wrap());
     }
-    card(t).key(key).px(20.0).py(18.0).gap(16.0).child(head)
+    card(t).key(key).px(0.0).py(18.0).gap(16.0).child(head)
 }
 
 fn tile(t: &Theme, key: &str, name: &str, value: String, hint: Option<String>, delta: Option<El>, tone: Option<Color>, open: Option<Page>) -> El {
     kpi(t, key, name, value, hint, delta, tone, false, open)
 }
 
-/// One number in Kobbe's key-number strip: its name with the change on the
+/// One number in the key-number strip: its name with the change on the
 /// right, the value under it, and a short note. Frameless, split from its
-/// neighbour by a hairline; the selected one is raised onto a card.
+/// neighbour by a hairline; the selected one is in full ink.
 #[allow(clippy::too_many_arguments)]
 fn kpi(t: &Theme, key: &str, name: &str, value: String, hint: Option<String>, delta: Option<El>, tone: Option<Color>, selected: bool, open: Option<Page>) -> El {
+    kpi_ruled(t, key, name, value, hint, delta, tone, selected, open, true)
+}
+
+/// A key number; `rule` draws the hairline on its left, which the first of a strip leaves out.
+#[allow(clippy::too_many_arguments)]
+fn kpi_ruled(t: &Theme, key: &str, name: &str, value: String, hint: Option<String>, delta: Option<El>, tone: Option<Color>, selected: bool, open: Option<Page>, rule: bool) -> El {
     let mut head = row().w_full().gap(6.0).center_y();
     if let Some(c) = tone {
         head = head.child(el().size(6.0, 6.0).radius(3.0).fill(c));
@@ -139,12 +192,8 @@ fn kpi(t: &Theme, key: &str, name: &str, value: String, hint: Option<String>, de
     if let Some(p) = open {
         c = c.role("button").label(name).focusable(true).cursor(Cursor::Pointer).hover(t.hover_tint).motion(CONTROL).on_press(move |s: &mut App| s.show_page(p));
     }
-    if selected {
-        shadows(c.fill(t.card), &t.card_shadow)
-    } else {
-        // The hairline on its left, inset from top and bottom.
-        c.child(el().pin(Some(0.0), Some(14.0), None, Some(14.0)).w(1.0).fill(t.border))
-    }
+    // On the canvas, the chosen figure reads in full ink rather than on a card; the hairline sits on its left.
+    if rule { c.child(el().pin(Some(0.0), Some(14.0), None, Some(14.0)).w(1.0).fill(t.border)) } else { c.pl(0.0) }
 }
 
 /// A change against the period before: green when better, red when worse.
@@ -196,7 +245,7 @@ fn board(t: &Theme, key: &str, title: &str, sub: Option<String>, height: f32, bo
         head = head.child(label(d, type_::XS, t.muted_foreground).truncate());
     }
     // A height of 0 lets the card follow its content.
-    let c = card(t).key(key.to_string()).w(0.0).grow(1.0).min_w(280.0).px(20.0).py(18.0).gap(14.0).child(head);
+    let c = card(t).key(key.to_string()).w(0.0).grow(1.0).min_w(280.0).px(0.0).py(18.0).gap(14.0).child(head);
     if height > 0.0 {
         c.h(height).clip_rounded(12.0).child(col().key(format!("{key}-body")).w_full().grow(1.0).min_h(0.0).child(body).scroll(rune::ScrollSpec { stick_bottom: false }))
     } else {
@@ -230,7 +279,7 @@ fn stat_tile(t: &Theme, key: &str, name: &str, value: &str, change: Option<f64>,
         .grow(1.0)
         .min_w(150.0)
         .h(128.0)
-        .px(18.0)
+        .px(0.0)
         .py(16.0)
         .gap(6.0)
         .child(head)
@@ -274,7 +323,7 @@ fn summary(s: &App, t: &Theme, i: &Insights) -> El {
     // what waits on the person beside the work and the questions.
     let mut c = col().w_full().gap(16.0);
     c = c.child(health(s, t, i));
-    c = c.child(card(t).key("goal-card").w_full().h(420.0).px(24.0).py(20.0).clip_rounded(12.0).child(goal_card(s, t, i)));
+    c = c.child(card(t).key("goal-card").w_full().h(420.0).px(0.0).py(20.0).clip_rounded(12.0).child(goal_card(s, t, i)));
     let mut boards = vec![needs_you(s, t, 340.0)];
     if !i.initiatives.is_empty() {
         boards.push(initiatives(t, i));
@@ -379,7 +428,7 @@ fn goal_tile(t: &Theme, i: &Insights) -> Option<El> {
     let now: f64 = g.points.iter().filter(|(d, _)| d.as_str() > cut.as_str()).map(|p| p.1).sum();
     let before: f64 = g.points.iter().filter(|(d, _)| d.as_str() <= cut.as_str() && d.as_str() > start.as_str()).map(|p| p.1).sum();
     let d = (before > 0.0).then(|| (now - before) / before);
-    Some(kpi(t, "health-goal", &g.label, charts::format_count(now), Some(format!("In the last {} days", i.days)), d.map(|d| delta(t, change_text(d), Some(d >= 0.0))), None, true, None))
+    Some(kpi_ruled(t, "health-goal", &g.label, charts::format_count(now), Some(format!("In the last {} days", i.days)), d.map(|d| delta(t, change_text(d), Some(d >= 0.0))), None, true, None, false))
 }
 
 fn health(_s: &App, t: &Theme, i: &Insights) -> El {
@@ -489,9 +538,11 @@ fn questions(t: &Theme, a: &Analytics, days: u32, height: f32) -> El {
 
 // ---- AI discovery -----------------------------------------------------------
 
-fn answers(s: &App, t: &Theme, i: &Insights) -> El {
+pub(crate) fn answers(s: &App, t: &Theme, i: &Insights) -> El {
     let mut c = col().w_full().gap(24.0);
-    c = c.child(discovery_panel(t, &i.discovery));
+    if let Some(panel) = discovery_panel(t, &i.discovery) {
+        c = c.child(panel);
+    }
     match &i.analytics {
         Ok(a) => {
             let st = discovery::stats(a);
@@ -522,7 +573,7 @@ fn share_tile(t: &Theme, key: &str, name: &str, part: Option<(f64, f64)>, of: &s
         Some((n, d)) if d > 0.0 => (format!("{:.0}%", n / d * 100.0), format!("{} of {} {of}", int(n), int(d)), (n / d) as f32),
         _ => ("No data".into(), "Not measured yet".into(), 0.0),
     };
-    card(t).key(key.to_string()).w(0.0).grow(1.0).min_w(170.0).h(128.0).px(18.0).py(16.0).gap(6.0)
+    card(t).key(key.to_string()).w(0.0).grow(1.0).min_w(170.0).h(128.0).px(0.0).py(16.0).gap(6.0)
         .child(label(name.to_string(), type_::XS_MEDIUM, t.muted_foreground).truncate())
         .child(label(value, rune::TextStyle::new(24.0, 600.0).lh(30.0).features("'tnum' 1"), t.figure))
         .child(el().grow(1.0))
@@ -537,11 +588,11 @@ fn of_pair(s: &str) -> Option<(f64, f64)> {
 }
 
 /// What AI assistants say about you, and visits they sent, as four tiles.
-fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
+fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> Option<El> {
     let d = match d {
         Ok(Some(d)) => d,
-        Ok(None) => return label("Nothing measured yet. Answers and visits from AI assistants show here once they are checked.", type_::SM_13, t.muted_foreground).wrap(),
-        Err(_) => return label("This could not load right now. That does not mean there is nothing to show.", type_::SM_13, t.muted_foreground).wrap(),
+        Ok(None) => return Some(label("Nothing measured yet. Answers and visits from AI assistants show here once they are checked.", type_::SM_13, t.muted_foreground).wrap()),
+        Err(_) => return Some(label("This could not load right now. That does not mean there is nothing to show.", type_::SM_13, t.muted_foreground).wrap()),
     };
     let (surface, range) = d.period.as_ref().map(|p| (p.0.clone(), p.4.clone())).unwrap_or_default();
     let mentions = d.period.as_ref().and_then(|p| of_pair(&p.2));
@@ -549,14 +600,14 @@ fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
     let visits = d.referral.as_ref().map(|r| (r.0, r.1));
     let signups = d.referral.as_ref().and_then(|r| r.3);
     if mentions.is_none() && cited.is_none() && visits.is_none() && signups.is_none() {
-        return label("Mentions, links and visits from AI assistants show here once they are measured. Ask the agent to set this up.", type_::SM_13, t.muted_foreground).wrap();
+        return None;
     }
-    let signup_tile = card(t).key("ai-signups").w(0.0).grow(1.0).min_w(170.0).h(128.0).px(18.0).py(16.0).gap(6.0)
+    let signup_tile = card(t).key("ai-signups").w(0.0).grow(1.0).min_w(170.0).h(128.0).px(0.0).py(16.0).gap(6.0)
         .child(label("Sign-ups after those visits", type_::XS_MEDIUM, t.muted_foreground).truncate())
         .child(label(signups.map(int).unwrap_or_else(|| "No data".into()), rune::TextStyle::new(24.0, 600.0).lh(30.0).features("'tnum' 1"), t.figure))
         .child(el().grow(1.0))
         .child(label(d.referral.as_ref().map(|r| r.2.clone()).unwrap_or_else(|| "Not measured yet".into()), type_::XS, t.muted_foreground).truncate());
-    col().key("discovery").w_full().gap(10.0)
+    Some(col().key("discovery").w_full().gap(10.0)
         .child(row().w_full().gap(16.0).flex_wrap()
             .child(share_tile(t, "ai-mentions", "Answers that mention you", mentions, "answers"))
             .child(share_tile(t, "ai-cited", "Answers that link to your site", cited, "answers"))
@@ -564,7 +615,7 @@ fn discovery_panel(t: &Theme, d: &Result<Option<Discovery>, String>) -> El {
             .child(signup_tile))
         .child(label(
             if surface.is_empty() { "Visits come from your Google Analytics export and are counted separately from the answers.".to_string() } else { format!("Answers from {surface}, {range}. Visits come from your Google Analytics export and are counted separately.") },
-            type_::XS, t.muted_foreground).wrap())
+            type_::XS, t.muted_foreground).wrap()))
 }
 
 /// How every answer of the period was rated, against the period before.
@@ -627,7 +678,7 @@ fn metric_board(s: &App, t: &Theme, key: &str, metrics: &[crate::insights::Metri
         let d = m.delta.map(|d| delta(t, change_text(d), if d.abs() < 0.005 { None } else { Some((d >= 0.0) != m.lower_better) }));
         let board = key.to_string();
         strip = strip.child(
-            kpi(t, &format!("{key}-kpi-{k}"), &m.label, m.value.clone(), None, d, Some(t.chart.tone(k)), k == picked, None)
+            kpi_ruled(t, &format!("{key}-kpi-{k}"), &m.label, m.value.clone(), None, d, Some(t.chart.tone(k)), k == picked, None, k > 0)
                 .min_w((kit::analytics_width(s) - 48.0).clamp(40.0, 128.0))
                 .role("tab")
                 .label(m.label.clone())
@@ -641,7 +692,7 @@ fn metric_board(s: &App, t: &Theme, key: &str, metrics: &[crate::insights::Metri
                 }),
         );
     }
-    let mut c = card(t).key(format!("{key}-board")).w_full().px(24.0).pt(12.0).pb(20.0).gap(18.0).child(strip);
+    let mut c = card(t).key(format!("{key}-board")).w_full().px(0.0).pt(12.0).pb(20.0).gap(18.0).child(strip);
     if let Some((m, d)) = metrics.get(picked).and_then(|m| m.days.as_ref().map(|d| (m, d))) {
         let chart_key = format!("{key}-chart-{picked}");
         let mut tr = charts::Trend::new(&chart_key, &m.label, &d.dates, &d.now, t.chart.tone(picked)).compare(&d.before, "Period before".into()).height(280.0).width_hint(1000.0);
@@ -709,11 +760,11 @@ fn source(s: &App, t: &Theme, key: &str, title: &str, src: &Source) -> El {
             }
             c
         }
-        Source::NotConnected(why) => shadows(row().key(key.to_string()).w_full().h(76.0).px(20.0).radius(12.0).fill(t.card).gap(14.0).center_y(), &t.card_shadow)
+        Source::NotConnected(why) => row().key(key.to_string()).w_full().h(76.0).gap(14.0).center_y()
             .child(el().size(8.0, 8.0).radius(4.0).fill(t.muted_foreground.alpha(0.5)))
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(title.to_string(), type_::SM_MEDIUM, t.foreground)).child(label(why.clone(), type_::XS, t.muted_foreground).truncate()))
             .child(button(t, &format!("{key}-connect"), "Connect", Variant::Outline).on_press(|s: &mut App| s.show_page(Page::Channels))),
-        Source::Failed(e) => shadows(row().key(key.to_string()).w_full().h(76.0).px(20.0).radius(12.0).fill(t.card).gap(14.0).center_y(), &t.card_shadow)
+        Source::Failed(e) => row().key(key.to_string()).w_full().h(76.0).gap(14.0).center_y()
             .child(el().size(8.0, 8.0).radius(4.0).fill(t.wrong))
             .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(format!("{title} could not load"), type_::SM_MEDIUM, t.foreground)).child(label(e.clone(), type_::XS, t.muted_foreground).truncate())),
     }
@@ -778,7 +829,7 @@ fn revenue(s: &App, t: &Theme, i: &Insights) -> El {
         .grow(2.0)
         .min_w(420.0_f32.min(kit::analytics_width(s)))
         .h(432.0)
-        .px(24.0)
+        .px(0.0)
         .py(20.0)
         .gap(6.0)
         .child(row().w_full().gap(8.0).center_y()
@@ -805,7 +856,7 @@ fn revenue(s: &App, t: &Theme, i: &Insights) -> El {
         .grow(1.0)
         .min_w(300.0_f32.min(kit::analytics_width(s)))
         .h(432.0)
-        .px(24.0)
+        .px(0.0)
         .py(20.0)
         .gap(14.0)
         .child(col().gap(2.0).child(label("Where it went", type_::SM_MEDIUM, t.foreground).role("heading")).child(label("From what was charged to what you kept", type_::XS, t.muted_foreground)))
@@ -841,7 +892,8 @@ fn revenue(s: &App, t: &Theme, i: &Insights) -> El {
 /// The journey as a funnel: seen in search, clicked, the goal, paid. Each
 /// step is a band narrowing to the next, with its count, its change and the
 /// share that reached the next step.
-fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
+/// The journey's steps from what is connected: seen in Google, clicked, the goal, paid.
+pub(crate) fn funnel_steps(i: &Insights) -> Vec<crate::ui::sources::Step<'static>> {
     let metric = |src: &Source, name: &str| match src {
         Source::Reports(list) => list.first().and_then(|r| r.metrics.iter().find(|m| m.label == name)).and_then(|m| number(&m.value).map(|v| (v, m.delta))),
         _ => None,
@@ -854,7 +906,7 @@ fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
         let before: f64 = g.points.iter().filter(|(d, _)| d.as_str() <= cut.as_str() && d.as_str() > start.as_str()).map(|p| p.1).sum();
         (g.label.clone(), now, (before > 0.0).then(|| (now - before) / before))
     });
-    let mut steps: Vec<(String, f64, Option<f64>, &str)> = Vec::new();
+    let mut steps: Vec<crate::ui::sources::Step<'static>> = Vec::new();
     if let Some((v, d)) = metric(&i.search, "Impressions") {
         steps.push(("Saw you in Google".into(), v, d, "Search Console"));
     }
@@ -867,6 +919,11 @@ fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
     if let Some(r) = &i.revenue_data {
         steps.push(("Paid".into(), r.paying.0, (r.paying.1 > 0.0).then(|| (r.paying.0 - r.paying.1) / r.paying.1), "Stripe"));
     }
+    steps
+}
+
+fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
+    let steps = funnel_steps(i);
     if steps.len() < 2 {
         return panel(t, "funnel", "Not enough connected yet to draw the journey", None)
             .child(note(t, "The funnel needs at least two steps: Search Console for how people find you, a goal for what they do, and Stripe for who pays."))
@@ -908,7 +965,7 @@ fn funnel(s: &App, t: &Theme, i: &Insights) -> El {
         values = values.child(right);
     }
     col().w_full().gap(16.0)
-        .child(card(t).key("funnel").w_full().px(28.0).py(28.0).gap(20.0)
+        .child(card(t).key("funnel").w_full().px(0.0).py(28.0).gap(20.0)
             .child(col().gap(2.0).child(label(format!("The last {} days", i.days), type_::SM_MEDIUM, t.foreground).role("heading")).child(label("From being seen to paying, step by step", type_::XS, t.muted_foreground)))
             .child(row().key("funnel-diagram-scroll").w_full().min_w(0.0).scroll_x()
                 .child(row().key("funnel-diagram").min_w(860.0).grow(1.0).gap(20.0).items_start().justify_center().child(labels.child(el())).child(shape).child(values))))
@@ -929,7 +986,7 @@ fn events(s: &App, t: &Theme, i: &Insights) -> El {
             ))
         }
         (_, Some(g)) => {
-            let chart = card(t).key("goal-card").h(420.0).px(24.0).py(20.0).clip_rounded(12.0).child(goal_card(s, t, i));
+            let chart = card(t).key("goal-card").h(420.0).px(0.0).py(20.0).clip_rounded(12.0).child(goal_card(s, t, i));
             c = c.child(crate::ui::sources::events(s, t, i, g, chart));
         }
     }
@@ -948,14 +1005,20 @@ fn flag(t: &Theme, code: &str) -> El {
 
 /// Who is on the site now: the key numbers, a world map of where people are
 /// (zoom and pan), then the latest activity and the countries ranked.
-fn realtime(s: &App, t: &Theme, i: &Insights) -> El {
+fn realtime(s: &App, t: &Theme, i: &Insights, in_side: bool) -> El {
     let Some(r) = &i.realtime else {
         return panel(t, "realtime", "Connect Google Analytics to see who is on your site now", None)
             .child(note(t, "Realtime reads your Google Analytics property: people on the site in the last 30 minutes, where they are and what they read."))
             .child(row().child(button(t, "realtime-connect", "Connect on the Channels page", Variant::Outline).on_press(|s: &mut App| s.show_page(Page::Channels))));
     };
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
-    let pulse = (0.55 + 0.45 * (now_ms / 600.0).sin().abs()) as f32;
+    // Side Analytics and reduce-motion skip the Live dot pulse redraw.
+    let pulse = if in_side || s.prefs.reduce_motion {
+        0.85
+    } else {
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+        (0.55 + 0.45 * (now_ms / 600.0).sin().abs()) as f32
+    };
+    let map_h = if in_side { 300.0 } else { 520.0 };
     let opt = |x: Option<f64>| x.map(crate::insights::int).unwrap_or_else(|| "—".into());
     let live = row().gap(6.0).center_y().child(el().size(7.0, 7.0).radius(4.0).fill(t.chart.primary.alpha(pulse))).child(label("Live", type_::XS11, t.muted_foreground));
     let thirty = || label("30 min", type_::XS11, t.muted_foreground);
@@ -965,7 +1028,7 @@ fn realtime(s: &App, t: &Theme, i: &Insights) -> El {
         .gap(0.0)
         .items_stretch()
         .flex_wrap()
-        .child(kpi(t, "rt-online", "Online now", crate::insights::int(r.active), None, Some(live), None, false, None))
+        .child(kpi_ruled(t, "rt-online", "Online now", crate::insights::int(r.active), None, Some(live), None, false, None, false))
         .child(kpi(t, "rt-visitors", "Visitors", opt(r.visitors), None, Some(thirty()), None, false, None))
         .child(kpi(t, "rt-views", "Views", opt(r.views), None, Some(thirty()), None, false, None))
         .child(kpi(t, "rt-events", "Events", opt(r.events), None, Some(thirty()), None, false, None));
@@ -973,7 +1036,7 @@ fn realtime(s: &App, t: &Theme, i: &Insights) -> El {
     let map = card(t)
         .key("realtime-map")
         .w_full()
-        .px(16.0)
+        .px(0.0)
         .pt(16.0)
         .pb(16.0)
         .gap(12.0)
@@ -993,7 +1056,7 @@ fn realtime(s: &App, t: &Theme, i: &Insights) -> El {
                 )
                 .child(label("Pinch or ⌘ and scroll to zoom, drag to move", type_::XS11, t.muted_foreground).wrap().min_w(0.0)),
         )
-        .child(crate::ui::world::view(s, t, 520.0, &r.countries));
+        .child(crate::ui::world::view(s, t, map_h, &r.countries));
 
     // The latest events, when the source reports them; otherwise the pages being read.
     let activity = if r.activity.is_empty() {
@@ -1045,4 +1108,37 @@ fn realtime(s: &App, t: &Theme, i: &Insights) -> El {
     let minutes_card = kit::panel(t, "rt-minutes", "Each minute", Some("Active people, the last 30 minutes, newest on the right".into()), None, 0.0,
         col().w_full().gap(8.0).child(minutes).child(row().w_full().child(label("30 min ago", type_::AXIS, t.chart.axis)).child(el().grow(1.0)).child(label("now", type_::AXIS, t.chart.axis))));
     col().w_full().gap(16.0).child(strip).child(map).child(kit::responsive_cols(s, vec![activity, countries])).child(minutes_card)
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::fixtures;
+    use crate::state::App;
+    use crate::theme::Theme;
+    use std::time::Instant;
+
+    fn bench(s: &App) -> std::time::Duration {
+        let t = Theme::light();
+        let start = Instant::now();
+        for _ in 0..40 {
+            let _ = view(s, &t, false);
+        }
+        start.elapsed()
+    }
+
+    #[test]
+    fn overview_sections_rebuild_quickly() {
+        let budget = std::time::Duration::from_millis(1500);
+        for sec in Section::ALL {
+            let mut s = App::new();
+            fixtures::overview(&mut s);
+            s.section = sec;
+            if sec == Section::Answers {
+                s.chart_hover = Some(("hero-trend".into(), 20));
+            }
+            let took = bench(&s);
+            assert!(took < budget, "{:?} builds too slow: {took:?}", sec);
+        }
+    }
 }

@@ -37,7 +37,7 @@ suite("campaign API isolation, concurrency and audit", () => {
       const a = (await pool.query("INSERT INTO accounts(name) VALUES('TEST campaigns') RETURNING id")).rows[0].id
       const u = (await pool.query("INSERT INTO users(email,password_hash) VALUES($1,'TEST') RETURNING id", [`campaign-${randomUUID()}@example.test`])).rows[0].id
       await pool.query("INSERT INTO account_users(account_id,user_id) VALUES($1,$2)", [a, u])
-      const s = (await pool.query("INSERT INTO sessions(account_id,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour') RETURNING id", [a, u])).rows[0].id
+      const s = (await pool.query("INSERT INTO sessions(id,account_id,user_id,expires_at,token_digest) SELECT u,$1::uuid,$2::uuid,now()+interval '1 hour',encode(sha256(convert_to(u::text,'UTF8')),'hex') FROM gen_random_uuid() u RETURNING id", [a, u])).rows[0].id
       if (i === 0) {
         accountId = a; userId = u
         cookie = s
@@ -133,7 +133,9 @@ suite("campaign API isolation, concurrency and audit", () => {
     const [first, second] = await Promise.all([run("record_campaign_run", { campaignId: id }), run("record_campaign_run", { campaignId: id })])
     const runId = String(first.data.runs[0]!.id)
     expect(second.data.runs[0]!.id).toBe(runId)
-    expect(first.data.runs[0]!.status).toBe("WAITING_FOR_REVIEW")
+    // The task has only a note, no linked artifact revision: the run is blocked on a real draft.
+    expect(first.data.runs[0]!.status).toBe("BLOCKED")
+    expect(first.data.runs[0]!.tasks[0]!.state).toBe("NEEDS_ARTIFACT")
     const foreignBusiness = (await pool.query("INSERT INTO businesses(account_id,name) VALUES($1,'TEST other business') RETURNING id", [foreignAccountId])).rows[0].id
     const change = async (business: string, account: string) => (await pool.query(`INSERT INTO wordpress_changes(business_id,account_id,kind,post_type,post_id,target_title,before_values,after_values,rationale,status,proposed_by,created_by_user_id,request_key)
       VALUES($1,$2,'UPDATE_COPY','pages',1,'Landing page','{}','{"content":"Draft landing page copy"}','TEST campaign delivery','PROPOSED','ASSISTANT',$3,$4) RETURNING id`, [business, account, userId, randomUUID().replaceAll("-", "").repeat(2)])).rows[0].id
@@ -161,6 +163,8 @@ suite("campaign API isolation, concurrency and audit", () => {
     expect((await run("read_campaign_runs", { campaignId: id })).data.runs[0]!.status).toBe("CANCELLED")
     await expect(run("record_campaign_delivery", { ...link, runId: latestId })).rejects.toThrow()
     expect((await pool.query("SELECT status FROM wordpress_changes WHERE id=$1", [wordpressChangeId])).rows[0].status).toBe("PUBLISHED")
+    const missing = await Effect.runPromise(Effect.flip(dispatchCampaignRun(ctx, "record_campaign_delivery", { runId: latestId, taskId }).pipe(Effect.provide(repos))))
+    expect((missing as { reason?: string }).reason).toBe("DeliveryReferenceRequired")
     const oversized = { ...brief, tasks: Array.from({ length: 31 }, () => ({ ...brief.tasks[0]!, id: randomUUID() })) }
     const largeId = randomUUID()
     expect((await call("POST", cookie, { id: largeId, revision: 0, brief: oversized })).status).toBe(200)

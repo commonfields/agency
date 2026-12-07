@@ -11,13 +11,17 @@ import { Cause, Effect, Schedule, Schema } from "effect"
 import { BusinessRepository, type Session } from "@openrecord/db"
 import { decodeRouteId, HarnessSelection } from "@openrecord/contracts"
 import { enqueueAgentRequest } from "./agent-request-queue.js"
+import { AgentWorkRetry, enqueueAgentWork, isWorkRetry } from "./agent-work-queue.js"
 import { sendSessionTurn } from "./agent-sessions.js"
+import { retryableTurnFailure, sendUnattendedTurn, type UnattendedSender } from "./unattended-agent.js"
 import { businessWebsite } from "./agent-web-tools.js"
 import { decode, json, operatorSessionFor, readJson, type WithSession } from "./record-routes.js"
 
 export const BRIEF_INTERVAL_DAYS = 7
 const PRIVATE = { "cache-control": "no-store" }
 
+// The desktop recognises this opening and shows a "Scheduled weekly brief" line
+// instead of the instructions (apps/desktop/src/chat.rs, is_brief_request).
 export const BRIEF_PROMPT = (today: string) => `Write this week's growth brief for this business (today is ${today}). It is for the owner: plain words, in their language.
 
 First read: read_objective_investigations (the goal the owner set and what is being investigated), read_results, read_search_performance (28 days), read_ad_performance (28 days), read_local_profile (28 days), read_revenue (28 days), read_acquisition_overview, read_ai_referral_evidence and read_open_issues, read_competitors and read_proposals. Some may say not connected; don't treat that as zero.
@@ -50,18 +54,11 @@ const toBrief = (r: Record<string, unknown>): Brief => ({
   startedAt: new Date(r["started_at"] as string).toISOString(), finishedAt: r["finished_at"] ? new Date(r["finished_at"] as string).toISOString() : null,
 })
 
-/** The model this person last used for this business, if any. */
-export const lastSelection = (scope: Scope) => Effect.gen(function*() {
-  const sql = yield* SqlClient.SqlClient
-  const rows = yield* sql`SELECT m->'inference' AS inference FROM agent_conversations c, jsonb_array_elements(c.messages) WITH ORDINALITY AS e(m, i)
-    WHERE c.account_id = ${scope.accountId} AND c.user_id = ${scope.userId} AND c.business_id = ${scope.businessId}
-      AND m->>'role' = 'agent' AND m->'inference' ? 'instanceId' ORDER BY c.updated_at DESC, i DESC LIMIT 1`
-  const inf = rows[0]?.["inference"] as { instanceId?: string; requestedModel?: string; reasoningEffort?: HarnessSelection["reasoningEffort"] } | undefined
-  return inf?.instanceId && inf.requestedModel ? { instanceId: inf.instanceId, model: inf.requestedModel, ...(inf.reasoningEffort ? { reasoningEffort: inf.reasoningEffort } : {}) } as HarnessSelection : undefined
-})
+/** @deprecated Use `lastChatSelection` from `unattended-agent.ts`. */
+export { lastChatSelection as lastSelection } from "./unattended-agent.js"
 
 /** Runs the brief's turn: the session runtime in production, a fixture in tests. */
-export type BriefSender<R> = (scope: Scope, body: { readonly message: string; readonly requestId: string; readonly conversationId: string; readonly revision: number; readonly selection: HarnessSelection | undefined }) => Effect.Effect<unknown, unknown, R>
+export type BriefSender<R> = UnattendedSender<R>
 export const production: BriefSender<Effect.Effect.Context<ReturnType<typeof sendSessionTurn>>> = (scope, body) => sendSessionTurn(scope, body)
 
 const dayLabel = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
@@ -71,8 +68,17 @@ const dayLabel = (d: Date) => d.toLocaleDateString("en-US", { month: "short", da
  * background. If one is already being written for this business, that one is
  * returned instead.
  */
-export const startBrief = <R = Effect.Effect.Context<ReturnType<typeof sendSessionTurn>>>(scope: Scope, trigger: Brief["trigger"], sender: BriefSender<R> = production as unknown as BriefSender<R>) => Effect.gen(function*() {
+export const startBrief = <R = Effect.Effect.Context<ReturnType<typeof sendSessionTurn>>>(
+  scope: Scope,
+  trigger: Brief["trigger"],
+  sender: BriefSender<R> = production as unknown as BriefSender<R>,
+  opts?: { readonly inline?: boolean },
+) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
+  // A brief whose job was cut off mid-run (or that has no job left) would block every later one.
+  yield* sql`UPDATE growth_briefs b SET status = 'FAILED', failure = 'INTERRUPTED', finished_at = now()
+    WHERE b.business_id = ${scope.businessId} AND b.status = 'RUNNING' AND b.started_at < now() - interval '30 minutes'
+      AND NOT EXISTS (SELECT 1 FROM agent_work_jobs j WHERE j.kind = 'GROWTH_BRIEF_WRITE' AND j.ref_id = b.id AND j.status IN ('QUEUED', 'RUNNING'))`
   const running = yield* sql`SELECT * FROM growth_briefs WHERE business_id = ${scope.businessId} AND status = 'RUNNING'`
   if (running[0]) return toBrief(running[0])
   const now = new Date()
@@ -87,19 +93,41 @@ export const startBrief = <R = Effect.Effect.Context<ReturnType<typeof sendSessi
   }))
   if (!inserted[0]) return toBrief((yield* sql`SELECT * FROM growth_briefs WHERE business_id = ${scope.businessId} AND status = 'RUNNING'`)[0]!)
   const brief = toBrief(inserted[0])
-  yield* Effect.forkDaemon(writeBrief(scope, brief.id, conversationId, now, sender))
+  const day = now.toISOString().slice(0, 10)
+  if (opts?.inline) yield* Effect.forkDaemon(writeBrief(scope, brief.id, conversationId, day, sender))
+  else {
+    yield* enqueueAgentWork({
+      accountId: scope.accountId, userId: scope.userId, businessId: scope.businessId,
+      kind: "GROWTH_BRIEF_WRITE", refId: brief.id,
+      payload: { scope, briefId: brief.id, conversationId, day } satisfies GrowthBriefWritePayload,
+    })
+  }
   return brief
 })
 
-const writeBrief = <R>(scope: Scope, briefId: string, conversationId: string, now: Date, sender: BriefSender<R>) => Effect.gen(function*() {
+export type GrowthBriefWritePayload = {
+  readonly scope: Scope
+  readonly briefId: string
+  readonly conversationId: string
+  readonly day: string
+}
+
+export const writeGrowthBriefJob = (raw: GrowthBriefWritePayload, tries: { readonly finalAttempt: boolean } = { finalAttempt: true }) =>
+  writeBrief(raw.scope, raw.briefId, raw.conversationId, raw.day, production as unknown as BriefSender<Effect.Effect.Context<ReturnType<typeof sendSessionTurn>>>, tries)
+
+const writeBrief = <R>(scope: Scope, briefId: string, conversationId: string, day: string, sender: BriefSender<R>,
+  tries: { readonly finalAttempt: boolean } = { finalAttempt: true }) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const message = BRIEF_PROMPT(now.toISOString().slice(0, 10))
-  const send = (selection: HarnessSelection | undefined) => sender(scope, { message, requestId: randomUUID(), conversationId, revision: 0, selection })
-  const selection = yield* lastSelection(scope)
-  // The person's own model first; the hosted model if that one is gone.
-  let result: import("effect").Either.Either<unknown, unknown> = yield* send(selection).pipe(Effect.either)
-  if (result._tag === "Left" && selection) result = yield* send(undefined).pipe(Effect.either)
+  const since = new Date()
+  const message = BRIEF_PROMPT(day)
+  const result: import("effect").Either.Either<unknown, unknown> = yield* sendUnattendedTurn(scope, sender, {
+    message, requestId: randomUUID(), conversationId, revision: 0,
+  }).pipe(Effect.either)
   if (result._tag === "Left") {
+    // A provider that was down or busy before anything was saved: the brief stays
+    // RUNNING and the queue writes it again later, instead of waiting a week.
+    const retry = tries.finalAttempt ? null : yield* retryableTurnFailure(result.left, conversationId, since)
+    if (retry) return yield* Effect.fail(new AgentWorkRetry({ reason: retry }))
     const e = result.left as { _tag?: string; reason?: string }
     const failure = e._tag === "AgentModelError" ? `MODEL_${e.reason ?? "UNAVAILABLE"}` : "FAILED"
     yield* sql`UPDATE growth_briefs SET status = 'FAILED', failure = ${failure.slice(0, 40)}, finished_at = now() WHERE id = ${briefId}`
@@ -112,7 +140,7 @@ const writeBrief = <R>(scope: Scope, briefId: string, conversationId: string, no
         provider = ${typeof reply.provider === "string" ? reply.provider : null}, model = ${typeof reply.requestedModel === "string" ? reply.requestedModel : null}, finished_at = now() WHERE id = ${briefId}`
     : sql`UPDATE growth_briefs SET status = 'FAILED', failure = 'EMPTY', finished_at = now() WHERE id = ${briefId}`
 }).pipe(
-  Effect.catchAllCause(cause => Effect.gen(function*() {
+  Effect.catchAllCause(cause => isWorkRetry(cause) ? Effect.failCause(cause) : Effect.gen(function*() {
     yield* Effect.logWarning("growth brief failed").pipe(Effect.annotateLogs({ brief: briefId, cause: Cause.pretty(cause).slice(0, 500) }))
     const sql = yield* SqlClient.SqlClient
     yield* sql`UPDATE growth_briefs SET status = 'FAILED', failure = 'FAILED', finished_at = now() WHERE id = ${briefId} AND status = 'RUNNING'`
@@ -140,6 +168,7 @@ export const runDueBriefs = <R = Effect.Effect.Context<ReturnType<typeof sendSes
     WHERE s.business_id IN (SELECT business_id FROM growth_brief_schedules WHERE enabled AND next_run_at <= now() AND (lease_until IS NULL OR lease_until < now())
       ORDER BY next_run_at LIMIT 5 FOR UPDATE SKIP LOCKED)
       AND EXISTS (SELECT 1 FROM account_users au WHERE au.account_id = s.account_id AND au.user_id = s.user_id)
+      AND EXISTS (SELECT 1 FROM businesses b WHERE b.id = s.business_id AND b.archived_at IS NULL)
     RETURNING s.business_id, s.account_id, s.user_id`
   for (const r of due) {
     yield* startBrief({ accountId: String(r["account_id"]), userId: String(r["user_id"]), businessId: String(r["business_id"]) }, "SCHEDULE", sender).pipe(

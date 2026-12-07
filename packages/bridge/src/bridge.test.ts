@@ -36,7 +36,7 @@ describe("local harness protocol boundary (fixture binaries; no provider calls)"
     model: "fixture-model",
     input: { system: "TEST", contents: [{ role: "user", parts: [{ text: "TEST message" }] }], tools: [] }
   })
-  for (const driver of ["codex", "claude", "opencode", "cursor"] as const) {
+  for (const driver of ["codex", "claude", "opencode"] as const) {
     it(`discovers and executes the ${driver} protocol with local tools refused`, async () => {
       const i = instance(driver)
       const status = await probe(i)
@@ -182,6 +182,13 @@ describe("local harness protocol boundary (fixture binaries; no provider calls)"
     expect(() =>
       parseAnswer(JSON.stringify({ kind: "tools", calls: [{ name: "read_record", argsJson: "[]" }] }))
     ).toThrow()
+    // A readable reply slightly off the contract is accepted, not failed.
+    const seven = Array.from({ length: 7 }, (_, i) => ({ name: `read_${i}`, argsJson: i === 0 ? "" : '{"id":"TEST"}' }))
+    expect(parseAnswer(JSON.stringify({ kind: "tools", text: "", calls: seven }))).toEqual({ kind: "tools",
+      calls: [{ name: "read_0", args: {} }, ...[1, 2, 3, 4, 5].map(i => ({ name: `read_${i}`, args: { id: "TEST" } }))] })
+    expect(parseAnswer(JSON.stringify({ kind: "tools", text: "Done.", calls: [] }))).toEqual({ kind: "text", text: "Done." })
+    expect(parseAnswer('Here it is:\n{"kind":"text","text":"Hi","calls":[]}')).toEqual({ kind: "text", text: "Hi" })
+    expect(() => parseAnswer("not json")).toThrow()
     expect(failureReason("quota_exhausted private details")).toBe("RATE_LIMITED")
     expect(failureReason("authentication_required private details")).toBe("UNAUTHENTICATED")
   })
@@ -212,5 +219,18 @@ describe("local harness protocol boundary (fixture binaries; no provider calls)"
     }
     expect(seen.size).toBe(32)
     expect(reports[0]?.models).toHaveLength(500)
+  })
+})
+
+describe("Claude model names", () => {
+  it("names the default alias after the model it resolves to", async () => {
+    const { claudeModels } = await import("./claude-sdk.js")
+    const rows = [
+      { value: "default", displayName: "Default (recommended)", resolvedModel: "claude-opus-5-5", description: "Opus 5.5 · Best for everyday tasks" },
+      { value: "opus", displayName: "Opus 5.5", resolvedModel: "claude-opus-5-5", description: "For complex work" },
+    ]
+    expect(claudeModels(rows).map(m => [m.id, m.name])).toEqual([["default", "Opus 5.5"], ["opus", "Opus 5.5"]])
+    expect(claudeModels([{ ...rows[0]!, resolvedModel: undefined }])[0]!.name).toBe("Opus 5.5")
+    expect(claudeModels([{ value: "default", displayName: "Default (recommended)" }])[0]!.name).toBe("Default (recommended)")
   })
 })

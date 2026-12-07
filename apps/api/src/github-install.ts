@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "@effect/platform"
 import { SqlClient } from "@effect/sql"
-import { Effect, Schema } from "effect"
-import { BusinessRepository } from "@openrecord/db"
+import { Effect, Option, Schema } from "effect"
+import { BusinessRepository, sessionTokenDigest, type Session } from "@openrecord/db"
 import { decodeRouteId, executionRepositoryDenied } from "@openrecord/contracts"
 import { appRequest, boundedJson, githubAppConfig, githubEffect } from "@openrecord/site-operator"
+import { OAuthSessionId } from "./session-override.js"
 import { adsConfig } from "./ads.js"
 import { desktopAuthorization, desktopOAuthCallback } from "./desktop-oauth.js"
 import { json, operatorSessionFor, type WithSession } from "./record-routes.js"
@@ -17,6 +18,16 @@ const Installations = Schema.Struct({ installations: Schema.Array(Schema.Struct(
 const Repositories = Schema.Struct({ repositories: Schema.Array(Schema.Struct({ id: ProviderId, full_name: Schema.String.pipe(Schema.pattern(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/)), permissions: Schema.Struct({ admin: Schema.Boolean }) })) })
 const Token = Schema.Struct({ access_token: Schema.NonEmptyString })
 const back = (status: string) => HttpServerResponse.empty({ status: 303, headers: { ...PRIVATE, location: `${process.env["APP_BASE_URL"] ?? "http://localhost:3000"}/?github=${status}` } })
+
+const sessionRow = (session: Session) => Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest
+  const override = yield* Effect.serviceOption(OAuthSessionId)
+  const sql = yield* SqlClient.SqlClient
+  const rows = yield* sql`SELECT s.id FROM sessions s JOIN account_users u ON u.account_id=s.account_id AND u.user_id=s.user_id
+    WHERE s.account_id=${session.accountId} AND s.user_id=${session.userId} AND s.expires_at>now()
+      AND ((s.id=${Option.getOrNull(override)}::uuid) OR (${Option.isNone(override)} AND s.token_digest=${sessionTokenDigest(request.cookies["or_session"]??"")}))`
+  return rows[0] ? String(rows[0]["id"]) : null
+})
 
 export const githubInstallApi = (withSession: WithSession) => {
   const operator = operatorSessionFor(withSession)
@@ -31,9 +42,11 @@ export const githubInstallApi = (withSession: WithSession) => {
     const config = githubAppConfig()
     if (!config) return back("unavailable")
     const sql = yield* SqlClient.SqlClient
+    const sid = yield* sessionRow(session)
+    if (!sid) return back("failed")
     // Claim before contacting GitHub. Replays and a different live session cannot bind anything.
     const pending = yield* sql`UPDATE github_install_states SET consumed_at = now()
-      WHERE state_sha256 = ${hash(state)} AND session_id = ${request.cookies["or_session"] ?? ""}::uuid
+      WHERE state_sha256 = ${hash(state)} AND session_id = ${sid}::uuid
         AND account_id = ${session.accountId} AND expires_at > now() AND consumed_at IS NULL
         AND EXISTS (SELECT 1 FROM businesses b WHERE b.id = business_id AND b.account_id = ${session.accountId}) RETURNING business_id`
     if (!pending.length) return back("failed")
@@ -72,7 +85,7 @@ export const githubInstallApi = (withSession: WithSession) => {
     if (result._tag === "Left" || !result.right.length) return back("failed")
     const saved = yield* sql.withTransaction(Effect.gen(function*() {
       const live = yield* sql`SELECT 1 FROM sessions s JOIN account_users u ON u.account_id = s.account_id AND u.user_id = s.user_id
-        WHERE s.id = ${request.cookies["or_session"] ?? ""}::uuid AND s.account_id = ${session.accountId} AND s.expires_at > now()`
+        WHERE s.id = ${sid}::uuid AND s.account_id = ${session.accountId} AND s.expires_at > now()`
       if (!live.length) return 0
       let count = 0
       for (const { installation, repositories } of result.right) {
@@ -99,12 +112,13 @@ export const githubInstallApi = (withSession: WithSession) => {
       if (!(yield* (yield* BusinessRepository).getScoped(session.accountId, businessId))) return yield* json(404, { _tag: "BusinessNotFound" }, PRIVATE)
       const config = githubAppConfig(), cipher = (yield* adsConfig).cipher
       if (!config || !cipher) return yield* failed()
-      const request = yield* HttpServerRequest.HttpServerRequest
+      const sid = yield* sessionRow(session)
+      if (!sid) return yield* json(401,{_tag:"NotAuthenticated"},PRIVATE)
       const state = randomBytes(32).toString("base64url")
       const sql = yield* SqlClient.SqlClient
       yield* sql`DELETE FROM github_install_states WHERE expires_at < now() - interval '1 day'`
       yield* sql`INSERT INTO github_install_states(state_sha256, session_id, account_id, business_id)
-        VALUES (${hash(state)}, ${request.cookies["or_session"] ?? ""}::uuid, ${session.accountId}, ${businessId})`
+        VALUES (${hash(state)}, ${sid}::uuid, ${session.accountId}, ${businessId})`
       const url = new URL(`https://github.com/apps/${config.slug}/installations/new`)
       url.searchParams.set("state", state)
       url.searchParams.set("redirect_uri", config.callbackUrl)
