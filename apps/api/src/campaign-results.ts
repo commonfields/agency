@@ -22,6 +22,7 @@ import { rememberLesson } from "./business-memory.js"
 import { readCampaignRuns } from "./campaign-engine.js"
 import { providerConfig, read as readGoogle } from "./growth-ga4-routes.js"
 import { isDemoBusiness } from "./demo-data.js"
+import { readScriptAttribution } from "./campaign-attribution.js"
 import { revenueForCampaignWindow } from "./revenue.js"
 import type { ToolContext, ToolDeclaration } from "./agent-registry.js"
 import { json, operatorSessionFor, type WithSession } from "./record-routes.js"
@@ -179,8 +180,10 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
     WHERE d.business_id=${ctx.businessId} AND r.campaign_id=${campaignId} AND a.status='DONE'`)[0]?.["day"]
   const start = typeof firstDistribution === "string" && firstDistribution > plannedStart ? firstDistribution : plannedStart
   const today = new Date().toISOString().slice(0, 10)
+  const tag = campaignTag(campaignId)
   const traffic = yield* campaignTrafficReading(ctx, campaignId, start)
-  const revenue = yield* revenueForCampaignWindow(ctx.accountId, ctx.businessId, start, today, campaignTag(campaignId))
+  const revenue = yield* revenueForCampaignWindow(ctx.accountId, ctx.businessId, start, today, tag)
+  const scriptAttribution = yield* readScriptAttribution(ctx.businessId, tag)
   const bindings = yield* sql`SELECT task_id,opportunity_id,plan_id FROM marketing_campaign_measurement_bindings
     WHERE business_id=${ctx.businessId} AND campaign_id=${campaignId} AND dissolved_at IS NULL ORDER BY bound_at DESC`
   const hasObservedSiteOrSocial = Boolean(
@@ -206,10 +209,13 @@ export const campaignResults = (ctx: Pick<ToolContext, "accountId" | "businessId
     },
     traffic,
     revenue,
+    scriptAttribution,
     measurementBindings: bindings.map(b => ({ taskId: String(b["task_id"]), opportunityId: String(b["opportunity_id"]), planId: String(b["plan_id"]) })),
     pages, totals: { views: pages.reduce((n, p) => n + p.views, 0), inquiries },
     againstTarget: target === null ? null : { target, recordedInquiries: inquiries, note: "Recorded inquiries are compared with the stated target; the target may count qualified requests, which are not recorded here." },
-    sufficiency: hasObservedSiteOrSocial && pages.length === 0 ? trafficSufficiency(traffic) : sufficiencyOf(pages), limitations: LIMITS,
+    sufficiency: scriptAttribution.pageViews >= MIN_VIEWS && scriptAttribution.daysActive >= MIN_DAYS_LIVE
+      ? { sufficient: true, reasons: [] }
+      : hasObservedSiteOrSocial && pages.length === 0 ? trafficSufficiency(traffic) : sufficiencyOf(pages), limitations: LIMITS,
     latestReview: latest ? { id: String(latest["id"]), verdict: String(latest["verdict"]), status: String(latest["status"]), summary: String(latest["summary"]),
       nextExperiment: { hypothesis: String(latest["next_hypothesis"]), change: String(latest["next_change"]) } } : null,
   }

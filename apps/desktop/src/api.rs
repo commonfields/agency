@@ -1330,6 +1330,17 @@ impl Client {
         Ok(read_experiment_ledger(&v))
     }
 
+    pub fn weekly_growth_brief(&self, business: &str) -> ApiResult<WeeklyGrowthBrief> {
+        let v: Value = self.get(&format!("/api/businesses/{}/weekly-growth-brief", enc(business)))?;
+        Ok(read_weekly_growth_brief(&v))
+    }
+
+    pub fn approve_campaign_bundle(&self, business: &str, campaign_id: &str) -> ApiResult<(usize, usize)> {
+        let v: Value = self.post(&format!("/api/businesses/{}/campaigns/{}/bundle/approve", enc(business), enc(campaign_id)), json!({}))?;
+        let n = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+        Ok((n("approved"), n("skipped")))
+    }
+
     /// The content calendar for the local week starting at `start` (a Monday midnight).
     pub fn calendar(&self, business: &str, start: i64) -> ApiResult<Calendar> {
         let end = crate::format::week_start(start + 3 * 86_400, 1);
@@ -2006,5 +2017,48 @@ fn read_experiment_ledger(v: &Value) -> ExperimentLedger {
         inconclusive: i64_of(s, "inconclusive"),
         win_rate: s.get("winRate").and_then(Value::as_f64),
         experiments,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeeklyCampaignPulse {
+    pub campaign_id: String,
+    pub title: String,
+    pub pending_bundle_count: i64,
+    pub suggested_verdict: Option<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeeklyGrowthBrief {
+    pub headline: String,
+    pub attribution_snippet: String,
+    pub ready_for_verdict: Vec<WeeklyCampaignPulse>,
+    pub ready_to_ship: Vec<WeeklyCampaignPulse>,
+}
+
+fn read_pulse_list(v: &Value, key: &str) -> Vec<WeeklyCampaignPulse> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|x| WeeklyCampaignPulse {
+                    campaign_id: x.get("campaignId").and_then(Value::as_str).unwrap_or("").to_string(),
+                    title: x.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                    pending_bundle_count: x.get("pendingBundleCount").and_then(Value::as_i64).unwrap_or(0),
+                    suggested_verdict: x.get("suggestedVerdict").and_then(Value::as_str).map(String::from),
+                    note: x.get("note").and_then(Value::as_str).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_weekly_growth_brief(v: &Value) -> WeeklyGrowthBrief {
+    WeeklyGrowthBrief {
+        headline: v.get("headline").and_then(Value::as_str).unwrap_or("").to_string(),
+        attribution_snippet: v.get("attributionSnippet").and_then(Value::as_str).unwrap_or("").to_string(),
+        ready_for_verdict: read_pulse_list(v, "readyForVerdict"),
+        ready_to_ship: read_pulse_list(v, "readyToShip"),
     }
 }

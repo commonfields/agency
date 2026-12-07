@@ -18,6 +18,8 @@ import { planDeclaration, updatePlan } from "./agent-plan.js"
 import { campaignPublicationDeclarations, dispatchCampaignPublication } from "./campaign-publication.js"
 import { campaignResultsDeclarations, dispatchCampaignResults } from "./campaign-results.js"
 import { dispatchExperimentLedger, experimentLedgerDeclarations } from "./experiment-ledger.js"
+import { campaignBundleDeclarations, dispatchCampaignBundle } from "./campaign-bundle.js"
+import { dispatchWeeklyGrowthBrief, weeklyGrowthBriefDeclarations } from "./weekly-growth-loop.js"
 import { dispatchStrategy, strategyDeclarations } from "./marketing-strategy.js"
 import { channelDeclarations, dispatchChannel } from "./campaign-channels.js"
 import { AgentProposalRepository } from "@openrecord/db"
@@ -104,6 +106,13 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   // Structured, outcome-backed experiment ledger for compounding campaign learning.
   ...experimentLedgerDeclarations.map((declaration): AgentToolSpec => ({
     declaration, effect: "read", replay: "safe", scope: "general", run: (ctx, args) => dispatchExperimentLedger(ctx, args),
+  })),
+  // One-click campaign bundle summary & proactive weekly growth brief.
+  ...campaignBundleDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "read", replay: "safe", scope: "general", run: (ctx, args) => dispatchCampaignBundle(ctx, args),
+  })),
+  ...weeklyGrowthBriefDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "read", replay: "safe", scope: "general", run: (ctx) => dispatchWeeklyGrowthBrief(ctx),
   })),
   // Finished pieces of work the person sees rendered beside the chat. A save is a new row or a new version, never a publication.
   ...artifactDeclarations.map((declaration): AgentToolSpec => {

@@ -106,14 +106,17 @@ const summarizeCharges = (
   }
 }
 
-/** True when a Stripe charge's metadata explicitly carries the exact OpenRecord campaign tag (e.g. metadata[utm_campaign]=or-...). */
+/** True when a Stripe charge's metadata or client_reference_id/description carries the exact OpenRecord campaign tag (e.g. metadata[utm_campaign]=or-... or Payment Link client_reference_id=or-...). */
 export const chargeMatchesCampaignTag = (ch: Record<string, unknown>, campaignTag: string): boolean => {
   const needle = campaignTag.trim().toLowerCase()
   if (!needle) return false
+  const clientRef = text(ch["client_reference_id"], 120).toLowerCase()
+  if (clientRef === needle) return true
   const meta = ch["metadata"]
-  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false
-  for (const v of Object.values(meta as Record<string, unknown>)) {
-    if (typeof v === "string" && v.trim().toLowerCase() === needle) return true
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    for (const v of Object.values(meta as Record<string, unknown>)) {
+      if (typeof v === "string" && v.trim().toLowerCase() === needle) return true
+    }
   }
   return false
 }

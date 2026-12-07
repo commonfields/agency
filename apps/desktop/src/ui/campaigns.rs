@@ -94,6 +94,113 @@ fn verdict_tone(t: &Theme, v: &str) -> (Color, Color) {
     }
 }
 
+fn weekly_brief_panel(s: &App, t: &Theme) -> El {
+    let body = match &s.weekly_brief {
+        Load::Ready(brief) => {
+            let mut body = col().w_full().gap(10.0).child(label(brief.headline.clone(), type_::SM_MEDIUM, t.foreground));
+            for p in &brief.ready_to_ship {
+                let cid = p.campaign_id.clone();
+                let busy = s.bundle_approving.as_deref() == Some(cid.as_str());
+                let btn_label = if busy {
+                    "Approving…".to_string()
+                } else {
+                    format!("Approve & Ship ({})", p.pending_bundle_count)
+                };
+                body = body.child(
+                    row()
+                        .key(format!("brief-ship-{}", p.campaign_id))
+                        .w_full()
+                        .py(6.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(label(p.title.clone(), type_::SM_MEDIUM, t.foreground).truncate())
+                                .child(label(p.note.clone(), type_::XS, t.muted_foreground).truncate()),
+                        )
+                        .child(
+                            campaign_button(t, &format!("ship-bundle-{}", p.campaign_id), &btn_label, Variant::Primary).on_press(move |s: &mut App| {
+                                if s.bundle_approving.is_some() {
+                                    return;
+                                }
+                                if let Some(b) = s.active.clone() {
+                                    s.bundle_approving = Some(cid.clone());
+                                    s.net.approve_campaign_bundle(b, cid.clone());
+                                }
+                            }),
+                        ),
+                );
+            }
+            for p in &brief.ready_for_verdict {
+                let verdict = p.suggested_verdict.as_deref().unwrap_or("INCONCLUSIVE");
+                let (ink, soft) = verdict_tone(t, verdict);
+                let req = format!("/campaign-review {}", p.title);
+                body = body.child(
+                    row()
+                        .key(format!("brief-verdict-{}", p.campaign_id))
+                        .w_full()
+                        .py(6.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(status_chip(t, decision_name(verdict), ink, soft))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(label(p.title.clone(), type_::SM_MEDIUM, t.foreground).truncate())
+                                .child(label(p.note.clone(), type_::XS, t.muted_foreground).truncate()),
+                        )
+                        .child(campaign_button(t, &format!("review-verdict-{}", p.campaign_id), "Review", Variant::Outline).on_press(ask(req))),
+                );
+            }
+            if !brief.attribution_snippet.is_empty() {
+                let snip = brief.attribution_snippet.clone();
+                body = body.child(
+                    col()
+                        .w_full()
+                        .pt(6.0)
+                        .gap(4.0)
+                        .child(label("1-line attribution script (auto-tags forms & Stripe Payment Links)", type_::XS_MEDIUM, t.muted_foreground))
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .center_y()
+                                .child(label(brief.attribution_snippet.clone(), type_::XS11, t.foreground).truncate().grow(1.0).min_w(0.0))
+                                .child(campaign_button(t, "copy-attr-snippet", "Copy snippet", Variant::Outline).on_press(move |s: &mut App| {
+                                    let _ = std::process::Command::new("pbcopy")
+                                        .stdin(std::process::Stdio::piped())
+                                        .spawn()
+                                        .and_then(|mut child| {
+                                            use std::io::Write;
+                                            if let Some(mut stdin) = child.stdin.take() {
+                                                let _ = stdin.write_all(snip.as_bytes());
+                                            }
+                                            child.wait()
+                                        });
+                                    s.notice = Some("Copied 1-line attribution script to clipboard.".into());
+                                })),
+                        ),
+                );
+            }
+            body
+        }
+        Load::Failed(_) => kit::note(t, "Weekly growth brief could not be loaded."),
+        _ => skeleton(t, 2),
+    };
+    kit::panel(
+        t,
+        "cp-weekly-brief",
+        "Weekly Growth Brief",
+        Some("Proactive verdicts, 1-click campaign bundles, and zero-dev attribution".into()),
+        None,
+        0.0,
+        body,
+    )
+}
+
 fn experiment_ledger_panel(s: &App, t: &Theme) -> El {
     let body = match &s.experiment_ledger {
         Load::Ready(ledger) if ledger.total_decided == 0 => kit::note(
@@ -215,6 +322,7 @@ pub fn view(s: &App, t: &Theme) -> El {
                 "Start with a brief: define the goal, audience, offer and decision window. Then prepare, distribute, monitor and learn.",
                 Some(campaign_button(t, "new-campaign", "Create campaign brief", Variant::Primary).on_press(|s: &mut App| s.edit_campaign(None))),
             ))
+            .child(weekly_brief_panel(s, t))
             .child(experiment_ledger_panel(s, t))
             // Posts need no campaign: the calendar shows even before the first brief.
             .child(super::calendar::panel(s, t));
@@ -427,6 +535,7 @@ pub fn view(s: &App, t: &Theme) -> El {
                 .child(plan_button(t)),
         )
         .child(strip)
+        .child(weekly_brief_panel(s, t))
         .child(experiment_ledger_panel(s, t))
         .child(super::calendar::panel(s, t))
         .child(portfolio)
