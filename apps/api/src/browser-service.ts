@@ -5,9 +5,14 @@ import {
   HttpServerResponse,
 } from "@effect/platform"
 import { Effect, Schema } from "effect"
-import { AgentMediaRef } from "@openrecord/contracts"
+import {
+  createBrowserContinuation,
+  cancelBrowserContinuation,
+} from "./browser-continuations.js"
+import { AgentMediaRef, AgentMessageRequest } from "@openrecord/contracts"
 import {
   BrowserName,
+  BrowserContinuation,
   BrowserPrepared,
   browserDeclarations,
   BROWSER_READS,
@@ -51,7 +56,7 @@ export const pendingBrowserActions = (scope: ToolContext) =>
       cipher = yield* browserCipher
     yield* sql`UPDATE browser_actions SET status='EXPIRED' WHERE account_id=${scope.accountId} AND user_id=${scope.userId} AND status='PENDING' AND expires_at<=now()`
     const rows =
-      yield* sql`SELECT id,request_hash,status,payload_ciphertext,expires_at FROM browser_actions WHERE account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId} ORDER BY created_at DESC LIMIT 20`
+      yield* sql`SELECT a.id,a.request_hash,a.status,a.payload_ciphertext,a.expires_at,i.status AS continuation_status,i.reason AS continuation_reason FROM browser_actions a LEFT JOIN browser_chat_continuations i ON i.id=a.id WHERE a.account_id=${scope.accountId} AND a.user_id=${scope.userId} AND a.business_id=${scope.businessId} ORDER BY a.created_at DESC LIMIT 20`
     return yield* Effect.forEach(rows, (row) =>
       Effect.gen(function* () {
         const action = yield* Effect.try(() =>
@@ -69,12 +74,18 @@ export const pendingBrowserActions = (scope: ToolContext) =>
           expiresAt: new Date(String(row["expires_at"])).toISOString(),
           ...(action._tag === "Some"
             ? {
+                canContinue: action.value.continuation !== undefined,
+                sourceConversationId:
+                  action.value.continuation?.conversationId ?? null,
+                continuationTitle: action.value.continuation?.title ?? null,
                 name: action.value.name,
                 input: action.value.input,
                 tabId: action.value.binding.tabId,
                 url: action.value.binding.url,
               }
             : {}),
+          continuationStatus: row["continuation_status"] ?? null,
+          continuationReason: row["continuation_reason"] ?? null,
           available: action._tag === "Some",
         }
       }),
@@ -89,12 +100,48 @@ export const dispatchBrowser = (
   Effect.gen(function* () {
     const parsed = yield* Schema.decodeUnknown(BrowserName)(name)
     const input = yield* Schema.decodeUnknown(BrowserPayload)(raw)
+    const sql = yield* SqlClient.SqlClient
+    const source = scope.conversationId
+      ? (yield* sql`SELECT j.request_id,j.payload,coalesce(c.task_title,c.last_reply->>'title','Originating chat') AS title FROM agent_request_jobs j JOIN agent_conversations c ON c.id=j.conversation_id
+      WHERE j.conversation_id=${scope.conversationId} AND j.account_id=${scope.accountId} AND j.user_id=${scope.userId} AND j.business_id=${scope.businessId}
+        AND j.status='RUNNING' AND j.lease_until>now() AND j.continuation_policy='AUTO' AND c.depth=0 AND c.user_archived_at IS NULL LIMIT 1`)[0]
+      : undefined
+    const body = source
+      ? yield* Schema.decodeUnknown(AgentMessageRequest)(source["payload"])
+      : undefined
+    const continuation = body
+      ? yield* Schema.decodeUnknown(BrowserContinuation)({
+          conversationId: scope.conversationId,
+          requestId: source?.["request_id"],
+          title: String(source?.["title"] ?? "Originating chat").slice(0, 120),
+          ...(body.selection ? { selection: body.selection } : {}),
+          ...(body.style ? { style: body.style } : {}),
+          ...(body.surfaces ? { surfaces: body.surfaces } : {}),
+        })
+      : undefined
     const response = yield* browserCommand(scope, {
       kind: "TOOL",
       name: parsed,
       input,
+      ...(continuation ? { continuation } : {}),
     })
-    return yield* Schema.decodeUnknown(ToolAnswer)(response["tool"])
+    const answer = yield* Schema.decodeUnknown(ToolAnswer)(response["tool"])
+    if (parsed !== "browser_status" || !scope.conversationId) return answer
+    const actions =
+      yield* sql`SELECT a.id,a.status FROM browser_actions a JOIN browser_chat_continuations i ON i.id=a.id
+      WHERE i.conversation_id=${scope.conversationId} AND a.account_id=${scope.accountId} AND a.user_id=${scope.userId} AND a.business_id=${scope.businessId}
+      ORDER BY a.created_at DESC LIMIT 20`
+    const data = yield* Schema.decodeUnknown(BrowserPayload)(answer.data)
+    return {
+      ...answer,
+      data: {
+        ...data,
+        approvedActions: actions.map((action) => ({
+          id: String(action["id"]),
+          status: String(action["status"]),
+        })),
+      },
+    }
   }).pipe(
     Effect.catchAll(() =>
       Effect.succeed({
@@ -115,6 +162,7 @@ export const decideBrowserAction = (
   id: string,
   hash: string,
   approve: boolean,
+  continueChat = false,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient
@@ -125,16 +173,33 @@ export const decideBrowserAction = (
         if (!member)
           return yield* Effect.fail(new BrowserQueueError("NOT_FOUND"))
         const row =
-          (yield* sql`SELECT status,request_hash,expires_at FROM browser_actions WHERE id=${id} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId} FOR UPDATE`)[0]
+          (yield* sql`SELECT status,request_hash,expires_at,payload_ciphertext FROM browser_actions WHERE id=${id} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId} FOR UPDATE`)[0]
         if (!row) return yield* Effect.fail(new BrowserQueueError("NOT_FOUND"))
         if (row["request_hash"] !== hash)
           return yield* Effect.fail(new BrowserQueueError("CONFLICT"))
-        if (row["status"] !== "PENDING")
-          return { status: String(row["status"]) }
+        if (row["status"] !== "PENDING") {
+          const intent =
+            (yield* sql`SELECT status FROM browser_chat_continuations WHERE id=${id} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId}`)[0]
+          const continuing =
+            intent && ["WAITING", "QUEUED"].includes(String(intent["status"]))
+          if (continueChat && !continuing)
+            return yield* Effect.fail(new BrowserQueueError("CONFLICT"))
+          return {
+            status: String(row["status"]),
+            continuationRequested: Boolean(continuing),
+          }
+        }
         if (new Date(String(row["expires_at"])).getTime() <= Date.now()) {
           yield* sql`UPDATE browser_actions SET status='EXPIRED' WHERE id=${id}`
           return { status: "EXPIRED" }
         }
+        if (approve && continueChat)
+          yield* createBrowserContinuation(
+            scope,
+            id,
+            String(row["payload_ciphertext"]),
+            hash,
+          )
         yield* sql`UPDATE browser_actions SET status=${approve ? "QUEUED" : "DISMISSED"},decided_at=now() WHERE id=${id}`
         if (approve)
           yield* enqueueBrowser(
@@ -142,7 +207,10 @@ export const decideBrowserAction = (
             { kind: "APPROVE", actionId: id, hash },
             id,
           )
-        return { status: approve ? "QUEUED" : "DISMISSED" }
+        return {
+          status: approve ? "QUEUED" : "DISMISSED",
+          continuationRequested: approve && continueChat,
+        }
       }),
     )
   })
@@ -272,6 +340,17 @@ export const browserServiceApi = (withSession: WithSession) => {
           )
           if (!body) return yield* json(422, { _tag: "InvalidRequest" })
           const command = body.command
+          if (command.kind === "CANCEL_CONTINUATION")
+            return yield* json(
+              200,
+              {
+                cancelled: yield* cancelBrowserContinuation(
+                  scope,
+                  command.actionId,
+                ),
+              },
+              { "cache-control": "no-store" },
+            )
           if (command.kind === "REMOVE_RECORDING") {
             const sql = yield* SqlClient.SqlClient
             yield* sql`DELETE FROM agent_browser_recordings WHERE id=${command.recordingId} AND account_id=${scope.accountId} AND user_id=${scope.userId} AND business_id=${scope.businessId}`
@@ -289,6 +368,7 @@ export const browserServiceApi = (withSession: WithSession) => {
                 command.actionId,
                 command.hash,
                 command.kind === "APPROVE",
+                command.kind === "APPROVE" && command.continueChat === true,
               ),
               { "cache-control": "no-store" },
             )

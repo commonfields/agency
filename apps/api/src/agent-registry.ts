@@ -51,6 +51,7 @@ import { artifactDeclarations, dispatchArtifact } from "./artifacts.js"
 export type ToolEffect = "read" | "propose" | "delegate" | "record"
 export interface ToolContext {
   readonly accountId: string; readonly userId: string; readonly businessId: string
+  readonly conversationId?: string | undefined
   readonly origin?: AgentOrigin | undefined
 }
 export interface ToolDeclaration { readonly name: string; readonly description: string; readonly parametersJsonSchema: unknown }

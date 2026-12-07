@@ -43,6 +43,38 @@ pub fn fixture_human(s: &mut App) {
     }
 }
 
+pub fn fixture_continue(s: &mut App) {
+    fixture(s);
+    if let Some(action) = s
+        .agent_browser
+        .state
+        .as_mut()
+        .and_then(|state| state.actions.first_mut())
+    {
+        action.can_continue = true;
+        action.source_conversation_id = Some("00000000-0000-4000-8000-000000000004".into());
+        action.continuation_title = Some("Check the signup page".into());
+    }
+}
+pub fn fixture_waiting_continuation(s: &mut App) {
+    fixture_continue(s);
+    if let Some(action) = s
+        .agent_browser
+        .state
+        .as_mut()
+        .and_then(|state| state.actions.first_mut())
+    {
+        action.status = "QUEUED".into();
+        action.continuation_status = Some("WAITING".into());
+    }
+}
+
+pub fn fixture_import(s:&mut App) {
+    fixture_human(s);
+    if let Some(tab)=s.agent_browser.state.as_mut().and_then(|state|state.tabs.first_mut()){tab.dialog=None;}
+    s.agent_browser.import_profiles=Some(vec![crate::browser_import::fixture_profile()]);
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Tab {
@@ -73,6 +105,12 @@ pub struct Action {
     pub hash: String,
     pub status: String,
     pub available: bool,
+    #[serde(default)]
+    pub can_continue: bool,
+    pub source_conversation_id: Option<String>,
+    pub continuation_title: Option<String>,
+    pub continuation_status: Option<String>,
+    pub continuation_reason: Option<String>,
     pub name: Option<String>,
     pub input: Option<Value>,
     pub url: Option<String>,
@@ -138,6 +176,8 @@ pub struct Browser {
     pub read_at: Instant,
     pub sending: bool,
     pub remove_recording: Option<String>,
+    pub import_profiles: Option<Vec<crate::browser_import::Profile>>,
+    pub import_request: Option<String>,
 }
 impl Default for Browser {
     fn default() -> Self {
@@ -153,6 +193,8 @@ impl Default for Browser {
             read_at: Instant::now() - Duration::from_secs(10),
             sending: false,
             remove_recording: None,
+            import_profiles: None,
+            import_request: None,
         }
     }
 }
@@ -337,12 +379,15 @@ impl App {
         {
             return;
         }
+        let imported=self.agent_browser.import_request.as_deref()==Some(id.as_str());
+        self.agent_browser.import_request=None;
         let sending = self.agent_browser.sending;
         self.agent_browser.pending = None;
         self.agent_browser.sending = false;
         self.agent_browser.read_at = Instant::now();
         match self.failed(result) {
             Ok(snapshot) => {
+                if imported{self.notice=Some("Browser sign-in copied. Refresh the page, then hand control back when ready.".into());}
                 if !snapshot
                     .status
                     .tabs
@@ -434,6 +479,26 @@ mod tests {
 }
 
 impl App {
+    pub fn browser_import_read_failed(&mut self,business:String,request:String,message:String){
+        if self.active.as_deref()==Some(business.as_str()) && self.agent_browser.business.as_deref()==Some(business.as_str()) && self.agent_browser.pending.as_deref()==Some(request.as_str()){
+            self.agent_browser.pending=None;self.agent_browser.import_request=None;self.agent_browser.sending=false;self.notice=Some(message.clone());self.agent_browser.error=Some(message);
+        }
+    }
+    pub fn show_browser_import(&mut self) {
+        self.agent_browser.import_profiles=Some(crate::browser_import::profiles());
+    }
+    pub fn import_browser_profile(&mut self,profile:crate::browser_import::Profile) {
+        let Some(tab)=self.agent_browser.state.as_ref().filter(|state|state.tabs.len()==1).and_then(|state|state.tabs.iter().find(|tab|Some(tab.tab_id.as_str())==self.agent_browser.selected.as_deref())).filter(|tab|tab.owner=="person" && tab.dialog.is_none()).cloned() else{return};
+        let Some(business)=self.active.clone().filter(|_|!self.general)else{return};
+        if self.agent_browser.sending{return;}
+        let Ok(url)=url::Url::parse(&tab.url)else{return};
+        if url.scheme()!="https"{self.agent_browser.error=Some("Open an HTTPS website before importing a sign-in.".into());return;}
+        self.agent_browser.import_profiles=None;
+        self.agent_browser.error=None;
+        self.agent_browser.sending=true;
+        let request=crate::api::uuid();self.agent_browser.pending=Some(request.clone());self.agent_browser.import_request=Some(request.clone());
+        self.net.import_browser_profile(business,request,tab,profile,url.origin().ascii_serialization());
+    }
     pub fn save_browser_recording(&mut self, recording: String, tx: &mut Tx) {
         let Some(business) = self.active.clone().filter(|_| !self.general) else {
             return;

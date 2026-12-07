@@ -34,7 +34,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
   .child(label("Open a public website",type_::XS_MEDIUM,t.foreground))
   .child(row().w_full().gap(8.0).child(TextInput::new(&b.address).label("Website address").placeholder("https://example.com").on_edit(|s:&mut App|&mut s.agent_browser.address).build(k).grow(1.0))
    .child(button(t,"agent-browser-open","Open",Variant::Outline).disabled(busy||b.address.text.trim().is_empty()).on_press(|s:&mut App|s.send_browser_command(json!({"kind":"OPEN","url":s.agent_browser.address.text.trim()})))))
-  .child(button(t,"agent-browser-refresh","Refresh",Variant::Ghost).disabled(busy).on_press(|s:&mut App|s.refresh_agent_browser()));
+  .child(row().child(button(t,"agent-browser-refresh","Refresh",Variant::Ghost).disabled(busy).on_press(|s:&mut App|s.refresh_agent_browser())));
     if let Some(error) = &b.error {
         content = content.child(
             label(error.clone(), type_::XS, t.wrong)
@@ -100,6 +100,18 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
     .child(label(if own{"You control this page"}else{"Agent control · actions require approval"},type_::XS,t.muted_foreground).grow(1.0).wrap())
     .child(button(t,"browser-control",if own{"Hand back"}else{"Take control"},Variant::Outline).disabled(busy).on_press(move |s:&mut App|s.send_browser_command(json!({"kind":"CONTROL","sessionId":session,"tabId":id,"owner":owner}))))
     .child(button(t,"browser-close-page","Close page",Variant::Ghost).disabled(busy).on_press(move |s:&mut App|s.send_browser_command(json!({"kind":"CLOSE","sessionId":close_session,"tabId":close_id})))));
+            if own {
+                content=content.child(row().gap(8.0).child(button(t,"browser-import-signin","Import browser sign-in",Variant::Outline).disabled(busy||tab.dialog.is_some()||state.tabs.len()!=1||!tab.url.starts_with("https://")).on_press(|s:&mut App|s.show_browser_import())));
+                if state.tabs.len()!=1 {content=content.child(label("Close the other Agent browser pages before importing a sign-in, so older page actions cannot use the new identity.",type_::XS,t.muted_foreground).wrap());}
+                if let Some(profiles)=&b.import_profiles {
+                    let host=url::Url::parse(&tab.url).ok().and_then(|u|u.host_str().map(str::to_string)).unwrap_or_default();
+                    let destination=if s.net.live(){url::Url::parse(&crate::state::api_base()).ok().map(|u|u.origin().ascii_serialization()).unwrap_or_else(||"the configured server".into())}else{"the configured OpenRecord server".into()};
+                    content=content.child(label(format!("Destination: {destination}. Close the source browser. Choose a profile to copy cookies for {host} into this business’s private browser on your OpenRecord server. The agent can use the sign-in after you hand control back. Keychain may ask for permission. Other sites, container and partitioned cookies are excluded. Safari import is unavailable. Some sites still require signing in again."),type_::XS,t.muted_foreground).wrap());
+                    for (i,profile) in profiles.iter().enumerate(){let profile=profile.clone();content=content.child(row().child(button(t,&format!("browser-import-profile-{i}"),&profile.label,Variant::Outline).disabled(busy).on_press(move|s:&mut App|s.import_browser_profile(profile.clone()))));}
+                    if profiles.is_empty(){content=content.child(label("No supported Chrome, Edge, Brave or Firefox profiles found. You can sign in directly in this private browser. Safari import is not available.",type_::XS,t.muted_foreground).wrap());}
+                    content=content.child(row().child(button(t,"cancel-browser-import","Cancel import",Variant::Ghost).on_press(|s:&mut App|s.agent_browser.import_profiles=None)));
+                }
+            }
             if let Some(dialog) = &tab.dialog {
                 let session = tab.session_id.clone();
                 let id = tab.tab_id.clone();
@@ -323,14 +335,82 @@ pub fn view(s: &App, t: &Theme, k: &Kit) -> El {
                 let agent_control = state.tabs.iter().any(|tab| {
                     Some(tab.tab_id.as_str()) == action.tab_id.as_deref() && tab.owner == "agent"
                 });
+                if action.can_continue {
+                    let id = action.id.clone();
+                    let hash = action.hash.clone();
+                    card=card.child(label(format!("After the browser attempt returns, continue in “{}” using its model. This starts another agent turn; normal model usage applies.",action.continuation_title.as_deref().unwrap_or("the originating chat")),type_::XS,t.muted_foreground).wrap())
+                        .child(row().child(button(t,&format!("approve-continue-{id}"),"Approve and continue chat",Variant::Primary).disabled(busy||!action.available||!agent_control).on_press(move|s:&mut App|s.send_browser_command(json!({"kind":"APPROVE","actionId":id,"hash":hash,"continueChat":true})))));
+                }
                 let id = action.id.clone();
                 let hash = action.hash.clone();
                 let decline_id = id.clone();
                 let decline_hash = hash.clone();
                 card=card.child(label("Approval runs exactly this action once. It may send a form or change the site. Changed pages and expired requests require a fresh proposal. Hand the page back before approving.",type_::XS,t.muted_foreground).wrap())
      .child(row().gap(8.0)
-      .child(button(t,&format!("browser-approve-{id}"),"Approve action",Variant::Primary).disabled(busy||!action.available||!agent_control).on_press(move |s:&mut App|s.send_browser_command(json!({"kind":"APPROVE","actionId":id,"hash":hash}))))
+      .child(button(t,&format!("browser-approve-{id}"),if action.can_continue {"Approve only"}else{"Approve action"},if action.can_continue {Variant::Outline}else{Variant::Primary}).disabled(busy||!action.available||!agent_control).on_press(move |s:&mut App|s.send_browser_command(json!({"kind":"APPROVE","actionId":id,"hash":hash}))))
       .child(button(t,&format!("browser-dismiss-{decline_id}"),"Dismiss",Variant::Outline).disabled(busy).on_press(move |s:&mut App|s.send_browser_command(json!({"kind":"DISMISS","actionId":decline_id,"hash":decline_hash})))));
+            }
+            if let Some(status) = &action.continuation_status {
+                let message = match status.as_str() {
+                    "WAITING" => {
+                        "Waiting to add a continuation to the originating chat. You can cancel it."
+                    }
+                    "QUEUED" => {
+                        "Continuation sent to the originating chat’s queue. Open that chat to manage its work."
+                    }
+                    "CANCELLED" => "Chat continuation cancelled.",
+                    "SKIPPED" => match action.continuation_reason.as_deref() {
+                        Some("EXPIRED") => {
+                            "Chat was not resumed because this continuation expired."
+                        }
+                        Some("REQUEST_UNREADABLE") => {
+                            "The saved request could not be verified. Continue manually in the originating chat."
+                        }
+                        _ => {
+                            "The originating chat or request changed. Review it before continuing."
+                        }
+                    },
+                    _ => "Review the originating chat before continuing.",
+                };
+                card = card.child(label(message, type_::XS, t.muted_foreground).wrap());
+                if status == "WAITING" {
+                    let id = action.id.clone();
+                    card = card.child(
+                        row().child(
+                            button(
+                                t,
+                                &format!("cancel-browser-continuation-{id}"),
+                                "Cancel chat continuation",
+                                Variant::Outline,
+                            )
+                            .disabled(busy)
+                            .on_press(move |s: &mut App| {
+                                s.send_browser_command(
+                                    json!({"kind":"CANCEL_CONTINUATION","actionId":id}),
+                                )
+                            }),
+                        ),
+                    );
+                }
+            }
+            if let Some(id) = &action.source_conversation_id {
+                let id = id.clone();
+                let business = b.business.clone();
+                card = card.child(
+                    row().child(
+                        button(
+                            t,
+                            &format!("open-browser-source-{id}"),
+                            "Open originating chat",
+                            Variant::Ghost,
+                        )
+                        .on_press(move |s: &mut App| {
+                            if s.active.as_ref() == business.as_ref() {
+                                s.open_session(&id);
+                            }
+                        }),
+                    ),
+                );
             }
             content = content.child(card);
         }

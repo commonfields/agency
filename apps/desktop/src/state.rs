@@ -223,6 +223,7 @@ pub enum SettingsPage {
     Account,
     Privacy,
     About,
+    Diagnostics,
 }
 
 impl SettingsPage {
@@ -236,6 +237,7 @@ impl SettingsPage {
             Self::Account => "Account",
             Self::Privacy => "Privacy and data",
             Self::About => "About",
+            Self::Diagnostics => "Diagnostics",
         }
     }
     pub fn description(self) -> &'static str {
@@ -248,6 +250,7 @@ impl SettingsPage {
             Self::Account => "Your sign-in details and current session.",
             Self::Privacy => "What leaves this app, and what is kept.",
             Self::About => "Version and build information.",
+            Self::Diagnostics => "Service status and queued work for your sign-in.",
         }
     }
     pub fn key(self) -> &'static str {
@@ -260,6 +263,7 @@ impl SettingsPage {
             Self::Account => "account",
             Self::Privacy => "privacy",
             Self::About => "about",
+            Self::Diagnostics => "diagnostics",
         }
     }
 }
@@ -715,6 +719,9 @@ pub struct App {
     pub chat_filter: Option<String>,
     /// Settings, when open, and what it shows.
     pub settings: Option<SettingsPage>,
+    pub settings_query: TextEdit,
+    pub system_status: Load<crate::settings::SystemStatus>,
+    pub system_status_request: Option<String>,
     pub prefs: crate::prefs::Prefs,
     pub identity: Load<crate::settings::Identity>,
     pub memory: Load<Vec<crate::settings::Note>>,
@@ -983,6 +990,9 @@ impl App {
             archived: Load::Idle,
             chat_filter: None,
             settings: None,
+            settings_query: TextEdit::new(""),
+            system_status: Load::Idle,
+            system_status_request: None,
             prefs: crate::prefs::Prefs::load(),
             identity: Load::Idle,
             memory: Load::Idle,
@@ -2461,6 +2471,7 @@ impl App {
     // ---- Settings ---------------------------------------------------------
 
     pub fn open_settings(&mut self, page: SettingsPage) {
+        self.settings_query = TextEdit::new("");
         self.device_invitation=None;
         if page==SettingsPage::Account { self.net.remote_devices(); }
         self.menu = None;
@@ -2471,6 +2482,7 @@ impl App {
 
     pub fn close_settings(&mut self) { self.settings=None; self.device_invitation=None; self.close_channel(); self.shortcut_recording=None; }
     pub fn show_settings(&mut self, page: SettingsPage) {
+        self.settings_query = TextEdit::new("");
         if self.settings!=Some(page) { self.close_channel(); self.shortcut_recording=None; }
         self.device_invitation=None;
         if page==SettingsPage::Account { self.net.remote_devices(); }
@@ -2480,8 +2492,16 @@ impl App {
         self.load_settings(page);
     }
 
+    pub fn refresh_system_status(&mut self) {
+        let id=crate::api::uuid();
+        self.system_status_request=Some(id.clone());
+        self.system_status=Load::Loading;
+        self.net.system_status(id);
+    }
+
     fn load_settings(&mut self, page: SettingsPage) {
         match page {
+            SettingsPage::Diagnostics => self.refresh_system_status(),
             SettingsPage::Account => {
                 self.identity = keep_or_load(&self.identity);
                 self.net.identity();
@@ -3758,6 +3778,7 @@ impl App {
         let here = |s: &App, b: &str| s.active.as_deref() == Some(b);
         match reply {
             Reply::AgentBrowser(business,id,result)=>self.apply_browser_snapshot(business,id,result),
+            Reply::BrowserImportReadFailed(business,id,message)=>self.browser_import_read_failed(business,id,message),
             Reply::BrowserRecordingSaved(result)=>{match self.failed(result){Ok(())=>self.notice=Some("Private browser recording saved.".into()),Err(error)=>{if !error.is_empty(){self.notice=Some(error);}}}},
             Reply::Restored(r) => match r {
                 Ok(()) => self.enter_workspace(),
@@ -4254,6 +4275,12 @@ impl App {
             }
             Reply::Catalog(r) => self.catalog = to_load(self.failed(r)),
             Reply::ArchivedChats(r) => self.archived = to_load(self.failed(r)),
+            Reply::SystemStatus(id,r) => {
+                if self.system_status_request.as_ref()==Some(&id) {
+                    self.system_status_request=None;
+                    self.system_status=to_load(self.failed(r));
+                }
+            }
             Reply::Identity(r) => self.identity = to_load(self.failed(r)),
             Reply::Memory(b, r) if here(self, &b) => self.memory = to_load(self.failed(r)),
             Reply::Memory(..) => {}

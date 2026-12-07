@@ -1,3 +1,4 @@
+import { MAX_QUEUED } from "./agent-queue-limits.js"
 // Messages queued behind a chat's turn, on the server: kept in order, edited,
 // reordered and removed by their owner only; the next one starts when a turn
 // completes; stopping or failing holds the queue until it is resumed; "send
@@ -12,7 +13,7 @@ import { AuthRepositoryLive } from "@openrecord/db"
 import pg from "pg"
 import { agentRequestApi } from "./agent-request-routes.js"
 import { cancelAgentRequest, enqueueAgentRequest, executeAgentRequest } from "./agent-request-queue.js"
-import { editQueued, MAX_QUEUED, moveQueued, queueMessage, readQueue, removeQueued, resumeQueue, sendQueuedNow } from "./agent-message-queue.js"
+import { editQueued, moveQueued, queueMessage, readQueue, removeQueued, resumeQueue, sendQueuedNow } from "./agent-message-queue.js"
 import { AgentModelError } from "./agent-model.js"
 import type { Responder } from "./agent-conversations.js"
 import { requireSession } from "./router.js"

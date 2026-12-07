@@ -15,7 +15,8 @@ import {
   browserHash,
   browserBinding,
 } from "./browser-queue.js"
-import { decideBrowserAction } from "./browser-service.js"
+import { dispatchBrowserContinuations } from "./browser-continuations.js"
+import { dispatchBrowser, pendingBrowserActions, decideBrowserAction } from "./browser-service.js"
 const url = process.env["TEST_DATABASE_URL"] ?? ""
 const suite =
   url && process.env["OPENRECORD_BROWSER_RUNTIME"] === "1"
@@ -143,6 +144,20 @@ suite(
         expect((await tool("browser_status"))["tool"]).toMatchObject({
           data: { tabs: [{ url: "https://example.com/" }] },
         })
+        phase = "private site cookie import"
+        const importedCookie={name:"TEST_session",value:"TEST-cookie-private-value",domain:"example.com",path:"/",expires:-1,secure:true,httpOnly:true,sameSite:"Lax"}
+        await expect(run(browserCommand(scope,{kind:"IMPORT_COOKIES",sessionId:tab.sessionId,tabId:tab.tabId,generation:tab.generation,origin:"https://example.com",cookies:[importedCookie]}))).rejects.toThrow()
+        const controlled=Schema.decodeUnknownSync(Schema.Struct({tab:Tab}))(await run(browserCommand(scope,{kind:"CONTROL",sessionId:tab.sessionId,tabId:tab.tabId,owner:"person"}))).tab
+        const importCommand={kind:"IMPORT_COOKIES",sessionId:tab.sessionId,tabId:tab.tabId,generation:controlled.generation,origin:"https://example.com",cookies:[importedCookie]}
+        await expect(run(browserCommand(scope,{...importCommand,cookies:[{...importedCookie,domain:"other.test"}]}))).rejects.toThrow()
+        const extra=Schema.decodeUnknownSync(Schema.Struct({data:Schema.Struct({tabId:Schema.String})}))((await tool("browser_open",{url:"https://example.com",newTab:true}))["tool"])
+        await expect(run(browserCommand(scope,importCommand))).rejects.toThrow()
+        await tool("browser_close",{tabId:extra.data.tabId})
+        expect(await run(browserCommand(scope,importCommand))).toMatchObject({imported:1})
+        await expect(run(browserCommand(scope,importCommand))).rejects.toThrow()
+        expect(JSON.stringify((await pool.query("SELECT * FROM browser_commands WHERE account_id=$1",[account])).rows)).not.toContain(importedCookie.value)
+        expect(JSON.stringify(await tool("browser_status"))).not.toContain(importedCookie.value)
+        await run(browserCommand(scope,{kind:"CONTROL",sessionId:tab.sessionId,tabId:tab.tabId,owner:"agent"}))
         phase = "approval from an old browser session"
         const oldId = randomUUID(),
           oldPayload = {
@@ -212,13 +227,88 @@ suite(
         )
         expect(
           await run(decideBrowserAction(scope, action.id, action.hash, true)),
-        ).toEqual({ status: "QUEUED" })
+        ).toEqual({ status: "QUEUED", continuationRequested: false })
         expect(await run(awaitBrowserResult(scope, action.id))).toMatchObject({
           status: "DONE",
         })
         await run(decideBrowserAction(scope, action.id, action.hash, true))
         expect(readStatus((await tool("browser_status"))["tool"]).title).toBe(
           "Approved 1",
+        )
+        phase = "trusted source chat continuation"
+        const conversationId = String(
+          (
+            await pool.query(
+              "INSERT INTO agent_conversations(account_id,user_id,business_id) VALUES($1,$2,$3) RETURNING id",
+              [account, user, business],
+            )
+          ).rows[0].id,
+        )
+        const requestId = randomUUID()
+        const selection = {
+          instanceId: randomUUID(),
+          model: "TEST-preserved-model",
+        }
+        await pool.query(
+          "INSERT INTO agent_request_jobs(request_id,account_id,user_id,business_id,conversation_id,payload,digest,status,lease_until) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7,'RUNNING',now()+interval '2 minutes')",
+          [
+            requestId,
+            account,
+            user,
+            business,
+            conversationId,
+            JSON.stringify({
+              message: "Check the page",
+              requestId,
+              conversationId,
+              revision: 0,
+              selection,
+              style: "concise",
+            }),
+            "c".repeat(64),
+          ],
+        )
+        const continued = getProposal(
+          await run(
+            dispatchBrowser({ ...scope, conversationId }, "browser_evaluate", {
+              expression: 'document.title = "Continued once"',
+            }),
+          ),
+        )
+        expect(await run(pendingBrowserActions(scope))).toContainEqual(
+          expect.objectContaining({
+            id: continued.id,
+            canContinue: true,
+            sourceConversationId: conversationId,
+          }),
+        )
+        await run(
+          decideBrowserAction(scope, continued.id, continued.hash, true, true),
+        )
+        expect(
+          await run(awaitBrowserResult(scope, continued.id)),
+        ).toMatchObject({ status: "DONE" })
+        await pool.query(
+          "UPDATE agent_request_jobs SET status='COMPLETED',finished_at=now(),lease_until=NULL WHERE request_id=$1",
+          [requestId],
+        )
+        expect(await run(dispatchBrowserContinuations)).toBe(1)
+        expect(await run(dispatchBrowserContinuations)).toBe(0)
+        const receipt = await run(dispatchBrowser({...scope,conversationId},"browser_status",{}))
+        expect(receipt.data).toMatchObject({approvedActions:[{id:continued.id,status:"DONE"}]})
+        const otherChat = await run(dispatchBrowser({...scope,conversationId:randomUUID()},"browser_status",{}))
+        expect(otherChat.data).toMatchObject({approvedActions:[]})
+        const followups = await pool.query(
+          "SELECT payload FROM agent_queued_messages WHERE conversation_id=$1",
+          [conversationId],
+        )
+        expect(followups.rows).toHaveLength(1)
+        expect(followups.rows[0].payload).toMatchObject({
+          selection,
+          style: "concise",
+        })
+        expect(readStatus((await tool("browser_status"))["tool"]).title).toBe(
+          "Continued once",
         )
         // Exercise the real CDP JPEG capture and FFmpeg encoder, not just metadata.
         expect((await tool("browser_record_start"))["tool"]).toMatchObject({
@@ -257,7 +347,7 @@ suite(
           refused: "STALE_BROWSER",
         })
         expect(readStatus((await tool("browser_status"))["tool"]).title).toBe(
-          "Approved 1",
+          "Continued once",
         )
         await run(
           browserCommand(scope, {

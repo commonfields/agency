@@ -45,6 +45,7 @@ mod settings;
 mod setup;
 mod side;
 mod agent_browser;
+mod browser_import;
 mod state;
 mod surface;
 mod theme;
@@ -182,6 +183,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("side-browser", fixtures::side_browser),
     ("agent-browser", agent_browser::fixture),
     ("agent-browser-human", agent_browser::fixture_human),
+    ("agent-browser-import", agent_browser::fixture_import),
+    ("agent-browser-continue", agent_browser::fixture_continue),
+    ("agent-browser-continuation-waiting", agent_browser::fixture_waiting_continuation),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),
@@ -232,6 +236,13 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-archived", fixtures::agent_archived),
     ("overview-agent", fixtures::overview_agent),
     ("settings-general", fixtures::settings_general),
+    ("settings-search", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("Jira");}),
+    ("settings-search-empty", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("unknown control");}),
+    ("settings-diagnostics", |s| {
+        fixtures::settings_general(s);s.settings=Some(state::SettingsPage::Diagnostics);
+        s.system_status=state::Load::Ready(settings::SystemStatus {checked_at:"2026-12-07T09:00:00Z".into(),version:Some("test-build".into()),database:"CONNECTED".into(),agent_worker_online:true,browser_host_online:false,requests:settings::RequestStatus{queued:2,running:1,interrupted_last_day:1},browser_commands:settings::QueueStatus{queued:0,running:0}});
+    }),
+    ("settings-diagnostics-error", |s| {fixtures::settings_general(s);s.settings=Some(state::SettingsPage::Diagnostics);s.system_status=state::Load::Failed("TEST unavailable".into());}),
     ("settings-agent", fixtures::settings_agent),
     ("settings-account", fixtures::settings_account),
     ("settings-connections", fixtures::settings_connections),

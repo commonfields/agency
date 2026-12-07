@@ -19,7 +19,7 @@ use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let settings_groups: [(&str, &[SettingsPage]); 2] = [
         ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts]),
-        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::About]),
+        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::Diagnostics, SettingsPage::About]),
     ];
     let workspace: [(&str, Page, &'static rune::Icon); 3] = [
         ("Usage", Page::Usage, &icons::GAUGE),
@@ -122,6 +122,15 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .pb(8.0)
         .gap(12.0)
         .child(label("Settings", type_::BASE_MEDIUM, t.foreground).px(8.0).pb(4.0))
+        .child(text_input(&s.settings_query, type_::SM_13)
+            .key("settings-search").w_full().h(36.0).px(8.0).radius(6.0)
+            .fill(t.control).color(t.foreground).label("Search settings pages")
+            .placeholder("Search settings…",t.muted_foreground)
+            .on_edit(|s: &mut App| &mut s.settings_query)
+            .on_submit(|s: &mut App,_tx| {
+                if let Some(page)=crate::settings::matching_pages(&s.settings_query.text).first().copied() {s.show_settings(page);}
+                else if let Some((page,_))=crate::settings::matching_workspace_pages(&s.settings_query.text).first().copied() {s.close_settings();s.show_page(page);}
+            }))
         .child(
             col()
                 .w_full()
@@ -133,7 +142,8 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .child(update_row(s, t))
         .child(sign_out);
 
-    let body = match page {
+    let searching = !s.settings_query.text.trim().is_empty();
+    let body = if searching { search_results(s,t) } else { match page {
         SettingsPage::General => general(s, t),
         SettingsPage::Agent => agent(s, t, k),
         SettingsPage::Integrations => integrations(s,t),
@@ -142,7 +152,8 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         SettingsPage::Account => account(s, t),
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
-    };
+        SettingsPage::Diagnostics => diagnostics(s,t),
+    }};
     let close = row()
         .key("settings-close")
         .size(28.0, 28.0)
@@ -161,7 +172,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         .py(16.0)
         .gap(16.0)
         .items_start()
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(page.title(), type_::TITLE.lh(24.0), t.foreground).role("heading")).child(label(page.description(), type_::SM_13, t.muted_foreground)))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label(if searching {"Search settings"} else {page.title()}, type_::TITLE.lh(24.0), t.foreground).role("heading")).child(label(if searching {"Find a settings page by its name or controls."} else {page.description()}, type_::SM_13, t.muted_foreground)))
         .child(close);
     let mut content = col().w_full().max_w(720.0).gap(20.0);
     if let Some(e) = &s.settings_error {
@@ -226,6 +237,118 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     ]
 }
 
+fn diagnostics(s: &App, t: &Theme) -> El {
+    let busy = matches!(s.system_status, Load::Loading);
+    let mut content = col().w_full().gap(16.0).child(
+        row().child(
+            button(
+                t,
+                "diagnostics-refresh",
+                if busy {
+                    "Checking…"
+                } else {
+                    "Refresh status"
+                },
+                Variant::Outline,
+            )
+            .disabled(busy)
+            .on_press(|s: &mut App| s.refresh_system_status()),
+        ),
+    );
+    match &s.system_status {
+        Load::Ready(status)=> {
+            let heartbeat=|online|if online {"Recent heartbeat"}else{"No recent heartbeat"};
+            content=content.child(group(t,"diagnostics-services","Services",Some("Heartbeats show that a service was recently reachable. They do not verify a model connection or prove a browser action succeeded."),vec![
+                setting(t,"Database",Some(if status.database=="CONNECTED" {"Connected".into()}else{"Unknown".into()}),None),
+                setting(t,"Agent worker",Some(heartbeat(status.agent_worker_online).into()),None),
+                setting(t,"Agent browser host",Some(heartbeat(status.browser_host_online).into()),None),
+                setting(t,"Server version",Some(status.version.clone().unwrap_or_else(||"Unknown".into())),None),
+            ]))
+            .child(group(t,"diagnostics-work","Your work",Some("Recorded queue states for your sign-in. Counts do not include other members. Refresh to check for changes."),vec![
+                setting(t,"Agent requests",Some(format!("{} queued · {} marked running",status.requests.queued,status.requests.running)),None),
+                setting(t,"Interrupted requests",Some(format!("{} in the last 24 hours. Review the chat before continuing; uncertain work is not automatically repeated.",status.requests.interrupted_last_day)),None),
+                setting(t,"Browser commands",Some(format!("{} queued · {} marked running",status.browser_commands.queued,status.browser_commands.running)),None),
+            ]))
+            .child(label(format!("Checked at {}",status.checked_at),type_::XS,t.muted_foreground).wrap());
+        }
+        Load::Failed(_)=>content=content.child(label("Could not read service status. Check the server connection and try again. No work was restarted.",type_::SM_13,t.wrong).wrap()),
+        _=>content=content.child(label("Checking service status…",type_::SM_13,t.muted_foreground)),
+    }
+    content.child(
+        row().child(
+            button(
+                t,
+                "diagnostics-connections",
+                "Check model connections",
+                Variant::Ghost,
+            )
+            .on_press(|s: &mut App| s.show_settings(SettingsPage::Agent)),
+        ),
+    )
+}
+
+fn search_results(s: &App, t: &Theme) -> El {
+    let pages = crate::settings::matching_pages(&s.settings_query.text);
+    let workspace = crate::settings::matching_workspace_pages(&s.settings_query.text);
+    let count = pages.len() + workspace.len();
+    let mut results = col()
+        .w_full()
+        .gap(16.0)
+        .key("settings-search-results")
+        .child(
+            label(
+                format!("{count} matching {}", if count == 1 { "page" } else { "pages" }),
+                type_::SM_13,
+                t.muted_foreground,
+            )
+            .live_region(rune::LiveRegion::Polite),
+        );
+    for page in pages {
+        results = results.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row().child(
+                        button(
+                            t,
+                            &format!("settings-search-{}", page.key()),
+                            &format!("Open {}", page.title()),
+                            Variant::Outline,
+                        )
+                        .on_press(move |s: &mut App| s.show_settings(page)),
+                    ),
+                )
+                .child(label(page.description(), type_::SM_13, t.muted_foreground).wrap()),
+        );
+    }
+    for (page, title) in workspace {
+        results = results.child(
+            row().child(
+                button(
+                    t,
+                    &format!("settings-search-workspace-{}", page.key()),
+                    &format!("Open {title}"),
+                    Variant::Outline,
+                )
+                .on_press(move |s: &mut App| {
+                    s.close_settings();
+                    s.show_page(page);
+                }),
+            ),
+        );
+    }
+    if count == 0 {
+        results=results.child(label("No settings pages match. Try a control name such as model, notification, Jira or shortcut.",type_::SM_13,t.muted_foreground).wrap());
+    }
+    results.child(
+        row().child(
+            button(t, "settings-search-clear", "Clear search", Variant::Ghost)
+                .on_press(|s: &mut App| s.settings_query = rune::TextEdit::new("")),
+        ),
+    )
+}
+
 fn page_icon(p: SettingsPage) -> &'static rune::Icon {
     match p {
         SettingsPage::General => &icons::SLIDERS_HORIZONTAL,
@@ -236,6 +359,7 @@ fn page_icon(p: SettingsPage) -> &'static rune::Icon {
         SettingsPage::Account => &icons::USER_ROUND,
         SettingsPage::Privacy => &icons::SHIELD,
         SettingsPage::About => &icons::INFO,
+        SettingsPage::Diagnostics => &icons::WRENCH,
     }
 }
 
