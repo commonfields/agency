@@ -242,12 +242,12 @@ fn chat_settings(s: &App, t: &Theme) -> El {
     let org = &s.chat_organization;
     let busy = org.mutation.is_some() || org.request.is_some() || !org.loaded;
     let mut views = col()
-        .w_full()
+        .w_full().min_w(0.0).items_start()
         .gap(12.0)
         .children(
             org.error
                 .as_ref()
-                .map(|error| label(error, type_::SM_13, t.wrong).wrap()),
+                .map(|error| label(error, type_::SM_13, t.wrong).wrap().w_full().min_w(0.0)),
         )
         .child(
             row().w_full().child(
@@ -279,7 +279,7 @@ fn chat_settings(s: &App, t: &Theme) -> El {
                 type_::SM_13,
                 t.muted_foreground,
             )
-            .wrap(),
+            .wrap().w_full().min_w(0.0),
         )
         .child(
             text_input(&org.view_name, type_::SM_13)
@@ -303,16 +303,16 @@ fn chat_settings(s: &App, t: &Theme) -> El {
         let id = view.id.clone();
         let revision = org.preferences.revision;
         views=views.child(row().w_full().gap(8.0).center_y()
-            .child(col().grow(1.0).gap(3.0).child(label(view.name.clone(),type_::SM_13,t.foreground).wrap()).child(label(format!("{} · {}",view.status.title(),view.business_id.as_ref().and_then(|id|s.businesses.iter().find(|b|&b.id==id)).map(|b|b.name.as_str()).unwrap_or(if view.business_id.is_some(){"Business unavailable"}else{"All businesses"})),type_::XS,t.muted_foreground).wrap()))
+            .child(col().grow(1.0).min_w(0.0).gap(3.0).child(label(view.name.clone(),type_::SM_13,t.foreground).wrap().w_full().min_w(0.0)).child(label(format!("{} · {}",view.status.title(),view.business_id.as_ref().and_then(|id|s.businesses.iter().find(|b|&b.id==id)).map(|b|b.name.as_str()).unwrap_or(if view.business_id.is_some(){"Business unavailable"}else{"All businesses"})),type_::XS,t.muted_foreground).wrap().w_full().min_w(0.0)))
             .child(button(t,&format!("chat-view-open-{id}"),"Open",Variant::Outline).disabled(busy).on_press(move|s:&mut App|{s.close_settings();s.choose_chat_list(view.status,view.business_id.clone());}))
             .child(button(t,&format!("chat-view-delete-{id}"),"Delete view",Variant::Ghost).disabled(busy).on_press(move|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"DELETE_VIEW","id":id,"expectedRevision":revision}),false))));
     }
-    col().w_full().gap(20.0)
+    col().w_full().min_w(0.0).items_start().gap(20.0)
         .child(views)
-        .child(label("Snooze durations in minutes (one to four, separated by commas). Snoozing hides a chat without stopping its agent work.",type_::SM_13,t.muted_foreground).wrap())
+        .child(label("Snooze durations in minutes (one to four, separated by commas). Snoozing hides a chat without stopping its agent work.",type_::SM_13,t.muted_foreground).wrap().w_full().min_w(0.0))
         .child(text_input(&org.presets,type_::SM_13).key("snooze-presets").w_full().h(36.0).px(12.0).radius(8.0).fill(t.control).border(1.0,t.border).color(t.foreground).label("Snooze durations in minutes").on_edit(|s:&mut App|&mut s.chat_organization.presets))
         .child(row().w_full().child(button(t,"save-snooze-presets","Save snooze durations",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.save_snooze_presets())))
-        .child(label("Drag chats within their business folder to change the order. Order and views are saved privately for your sign-in across devices.",type_::SM_13,t.muted_foreground).wrap())
+        .child(label("Drag chats within their business folder to change the order. Order and views are saved privately for your sign-in across devices.",type_::SM_13,t.muted_foreground).wrap().w_full().min_w(0.0))
         .child(row().w_full().child(button(t,"reset-chat-order","Sort by recent activity",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"RESET_ORDER","expectedRevision":s.chat_organization.preferences.revision}),false))))
 }
 
