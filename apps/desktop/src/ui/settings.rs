@@ -18,7 +18,7 @@ use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 /// The scrim and the dialog, as two layers over the window.
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let settings_groups: [(&str, &[SettingsPage]); 2] = [
-        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts]),
+        ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts, SettingsPage::Chats]),
         ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::Diagnostics, SettingsPage::About]),
     ];
     let workspace: [(&str, Page, &'static rune::Icon); 3] = [
@@ -153,6 +153,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
         SettingsPage::Diagnostics => diagnostics(s,t),
+        SettingsPage::Chats => chat_settings(s,t),
     }};
     let close = row()
         .key("settings-close")
@@ -235,6 +236,83 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(Color::BLACK.alpha(0.25)).a11y_hidden(),
         el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(dialog),
     ]
+}
+
+fn chat_settings(s: &App, t: &Theme) -> El {
+    let org = &s.chat_organization;
+    let busy = org.mutation.is_some() || org.request.is_some() || !org.loaded;
+    let mut views = col()
+        .w_full()
+        .gap(12.0)
+        .children(
+            org.error
+                .as_ref()
+                .map(|error| label(error, type_::SM_13, t.wrong).wrap()),
+        )
+        .child(
+            row().child(
+                button(
+                    t,
+                    "refresh-chat-views",
+                    if org.request.is_some() {
+                        "Loading views…"
+                    } else {
+                        "Refresh views"
+                    },
+                    Variant::Ghost,
+                )
+                .disabled(org.request.is_some())
+                .on_press(|s: &mut App| s.refresh_chat_workspace()),
+            ),
+        )
+        .child(
+            label(
+                format!(
+                    "Current view: {} · {}",
+                    org.status.title(),
+                    s.chat_filter
+                        .as_ref()
+                        .and_then(|id| s.businesses.iter().find(|b| &b.id == id))
+                        .map(|b| b.name.as_str())
+                        .unwrap_or("All businesses")
+                ),
+                type_::SM_13,
+                t.muted_foreground,
+            )
+            .wrap(),
+        )
+        .child(
+            text_input(&org.view_name, type_::SM_13)
+                .key("saved-view-name")
+                .w_full()
+                .h(36.0)
+                .label("Saved view name")
+                .placeholder("Name this view", t.muted_foreground)
+                .on_edit(|s: &mut App| &mut s.chat_organization.view_name),
+        )
+        .child(
+            row().child(
+                button(t, "chat-save-view", "Save current view", Variant::Outline)
+                    .disabled(busy)
+                    .on_press(|s: &mut App| s.save_chat_view()),
+            ),
+        );
+    for view in &org.preferences.views {
+        let view = view.clone();
+        let id = view.id.clone();
+        let revision = org.preferences.revision;
+        views=views.child(row().w_full().gap(8.0).center_y()
+            .child(col().grow(1.0).gap(3.0).child(label(view.name.clone(),type_::SM_13,t.foreground).wrap()).child(label(format!("{} · {}",view.status.title(),view.business_id.as_ref().and_then(|id|s.businesses.iter().find(|b|&b.id==id)).map(|b|b.name.as_str()).unwrap_or(if view.business_id.is_some(){"Business unavailable"}else{"All businesses"})),type_::XS,t.muted_foreground).wrap()))
+            .child(button(t,&format!("chat-view-open-{id}"),"Open",Variant::Outline).disabled(busy).on_press(move|s:&mut App|{s.close_settings();s.choose_chat_list(view.status,view.business_id.clone());}))
+            .child(button(t,&format!("chat-view-delete-{id}"),"Delete view",Variant::Ghost).disabled(busy).on_press(move|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"DELETE_VIEW","id":id,"expectedRevision":revision}),false))));
+    }
+    col().w_full().gap(20.0)
+        .child(views)
+        .child(label("Snooze durations in minutes (one to four, separated by commas). Snoozing hides a chat without stopping its agent work.",type_::SM_13,t.muted_foreground).wrap())
+        .child(text_input(&org.presets,type_::SM_13).key("snooze-presets").w_full().h(36.0).label("Snooze durations in minutes").on_edit(|s:&mut App|&mut s.chat_organization.presets))
+        .child(row().child(button(t,"save-snooze-presets","Save snooze durations",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.save_snooze_presets())))
+        .child(label("Drag chats within their business folder to change the order. Order and views are saved privately for your sign-in across devices.",type_::SM_13,t.muted_foreground).wrap())
+        .child(row().child(button(t,"reset-chat-order","Sort by recent activity",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"RESET_ORDER","expectedRevision":s.chat_organization.preferences.revision}),false))))
 }
 
 fn diagnostics(s: &App, t: &Theme) -> El {
@@ -360,6 +438,7 @@ fn page_icon(p: SettingsPage) -> &'static rune::Icon {
         SettingsPage::Privacy => &icons::SHIELD,
         SettingsPage::About => &icons::INFO,
         SettingsPage::Diagnostics => &icons::WRENCH,
+        SettingsPage::Chats => &icons::MESSAGES_SQUARE,
     }
 }
 

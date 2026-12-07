@@ -21,6 +21,10 @@ pub enum Go {
     Settings,
     Business(String),
     Claim(String),
+    Chat(String),
+    ChatList(crate::chat_organization::ListStatus, Option<String>),
+    ChatAction(String, &'static str, Option<u32>),
+    ChatSettings,
 }
 
 pub struct Item {
@@ -72,6 +76,29 @@ fn items(s: &App) -> Vec<Item> {
     out.push(item("Actions", "Settings", &icons::SETTINGS, "", Go::Settings));
     out.push(item("Actions", "Inbox", &icons::FILE_CHECK, "waiting approve approvals decisions inbox proposals pending", Go::Page(Page::Inbox)));
     out.push(item("Actions", "Businesses and clients", &icons::BUILDING, "clients agency all", Go::Page(Page::Businesses)));
+    out.push(item("Chat actions", "Manage saved chat views", &icons::SETTINGS, "snooze presets durations ordering", Go::ChatSettings));
+    for status in crate::chat_organization::ListStatus::ALL {
+        out.push(item("Chat views", status.title(), &icons::MESSAGES_SQUARE, "filter conversations", Go::ChatList(status, s.chat_filter.clone())));
+    }
+    for view in &s.chat_organization.preferences.views {
+        out.push(item("Saved chat views", &view.name, &icons::MESSAGES_SQUARE, view.status.title(), Go::ChatList(view.status, view.business_id.clone())));
+    }
+    for chat in &s.chats {
+        out.push(Item { hint: Some(chat.business_name.clone()), ..item("Chats", chat.title.as_deref().unwrap_or("New chat"), &icons::MESSAGES_SQUARE, "open conversation", Go::Chat(chat.id.clone())) });
+    }
+    if s.chat_organization.loaded && s.chat_organization.mutation.is_none() {
+        if let Some(chat) = s.chats.iter().find(|chat| s.chat_id.as_ref() == Some(&chat.id)) {
+            if let Some(org) = &chat.organization {
+                out.push(item("Current chat", if org.unread { "Mark chat as read" } else { "Mark chat as unread" }, &icons::MESSAGES_SQUARE, "triage read unread", Go::ChatAction(chat.id.clone(), if org.unread { "READ" } else { "UNREAD" }, None)));
+                if org.snoozed_until.as_deref().and_then(crate::format::parse_iso).is_some_and(|at| at > crate::format::now()) {
+                    out.push(item("Current chat", "Show snoozed chat now", &icons::CALENDAR_CLOCK, "wake unsnooze", Go::ChatAction(chat.id.clone(), "WAKE", None)));
+                }
+                for &minutes in &s.chat_organization.preferences.snooze_presets {
+                    out.push(item("Current chat", &format!("Snooze chat for {}", crate::chat_organization::duration_label(minutes)), &icons::CALENDAR_CLOCK, "hide later", Go::ChatAction(chat.id.clone(), "SNOOZE", Some(minutes))));
+                }
+            }
+        }
+    }
     for b in &s.businesses {
         if bid.as_deref() == Some(b.id.as_str()) {
             continue;
@@ -141,6 +168,12 @@ pub fn run(s: &mut App, go: Go, _tx: &mut rune::Tx) {
         Go::View(v) => s.show_view(v),
         Go::Page(p) => s.show_page(p),
         Go::Settings => s.open_settings(SettingsPage::General),
+        Go::ChatSettings => s.open_settings(SettingsPage::Chats),
+        Go::ChatList(status, business) => s.choose_chat_list(status, business),
+        Go::ChatAction(id, kind, minutes) => s.chat_list_action(kind, &id, minutes),
+        Go::Chat(id) => {
+            if let Some(chat) = s.chats.iter().find(|chat| chat.id == id).cloned() { s.open_chat(&chat); }
+        }
         Go::Business(id) => {
             s.select_business(&id);
             s.show_view(View::Agent);
@@ -288,4 +321,31 @@ pub fn layers(s: &App, t: &Theme, layer: &mut Vec<El>) {
             .on_press(|s: &mut App| s.find = None)
             .child(panel.on_press(|_s: &mut App| {})),
     );
+}
+
+#[cfg(test)]
+mod chat_tests {
+    use super::*;
+
+    #[test]
+    fn palette_search_finds_private_views_and_current_chat_actions() {
+        let mut app = App::with_net(crate::net::Net::new(None));
+        let chat: crate::api::ChatSummary = serde_json::from_value(serde_json::json!({
+            "id":"TEST-chat", "businessId":null, "businessName":"General chat", "title":"Quarterly planning",
+            "organization":{"revision":0,"conversationRevision":2,"unread":true,"snoozedUntil":null}
+        })).unwrap();
+        app.chat_id = Some(chat.id.clone());
+        app.chats = vec![chat];
+        app.chat_organization.loaded = true;
+        app.chat_organization.preferences.views.push(crate::chat_organization::SavedView {
+            id:"TEST-view".into(), name:"Follow up tomorrow".into(), status:crate::chat_organization::ListStatus::Unread, business_id:None
+        });
+        app.find = Some(crate::state::Find { query:rune::TextEdit::new("snooze"), index:0 });
+        assert!(results(&app).iter().any(|item| matches!(item.go, Go::ChatAction(_, "SNOOZE", Some(60)))));
+        app.find.as_mut().unwrap().query.replace_text("follow tomorrow");
+        assert!(results(&app).iter().any(|item| matches!(item.go, Go::ChatList(crate::chat_organization::ListStatus::Unread, None))));
+        app.find.as_mut().unwrap().query.replace_text("quarterly planning");
+        assert!(results(&app).iter().any(|item| matches!(item.go, Go::Chat(_))));
+        assert!(app.chat_organization.mutation.is_none(), "searching must never submit an action");
+    }
 }

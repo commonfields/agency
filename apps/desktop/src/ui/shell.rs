@@ -419,7 +419,7 @@ fn chat_history(s: &App, t: &Theme) -> El {
     }
     let now = format::now();
     let archived = s.show_archived;
-    let source: Vec<&ChatSummary> = if archived { s.archived.ready().map(|l| l.iter().collect()).unwrap_or_default() } else { s.chats.iter().collect() };
+    let source: Vec<&ChatSummary> = if !archived && s.chat_organization.changing_view {vec![]} else if archived { s.archived.ready().map(|l| l.iter().collect()).unwrap_or_default() } else { s.chats.iter().collect() };
     // With a business filter on, other businesses' chats drop out of the list and its count.
     let filtered: Vec<&ChatSummary> = source.into_iter().filter(|c| s.chat_filter.as_ref().is_none_or(|f| c.business_id.as_ref() == Some(f))).collect();
     let all = s.ordered_chats(filtered.iter().copied());
@@ -446,7 +446,7 @@ fn chat_history(s: &App, t: &Theme) -> El {
         );
     }
     // As the web draws it: "Chats" on the left, the count on the right.
-    header = header.child(label(if archived { "Archived" } else { "Chats" }, type_::XS_MEDIUM, t.muted_foreground));
+    header = header.child(label(if archived { "Archived" } else if s.chat_organization.status==crate::chat_organization::ListStatus::Active {"Chats"}else{s.chat_organization.status.title()}, type_::XS_MEDIUM, t.muted_foreground));
     if !all.is_empty() {
         header = header.child(label(all.len().to_string(), type_::XS.features("'tnum' 1"), t.muted_foreground.alpha(0.7)));
     }
@@ -482,10 +482,16 @@ fn chat_history(s: &App, t: &Theme) -> El {
         .child(new_chat);
 
     let mut list = col().w_full().gap(2.0);
-    if archived && matches!(s.archived, crate::state::Load::Loading) && shown.is_empty() {
+    if !archived {
+        if let Some(error)=&s.chat_organization.error {list=list.child(label(error.clone(),type_::XS,t.wrong).wrap());}
+        if s.chat_organization.has_more {list=list.child(label("Showing the first 500 chats. Filter by business to narrow this list. Reordering is disabled until the whole list is loaded.",type_::XS,t.muted_foreground).wrap());}
+    }
+    if !archived && s.chat_organization.changing_view && s.chat_organization.request.is_some() {
+        list=list.child(label("Loading chats…",type_::SM_13,t.muted_foreground).px(8.0).py(4.0));
+    } else if archived && matches!(s.archived, crate::state::Load::Loading) && shown.is_empty() {
         list = list.child(label("Loading archived chats…", type_::SM_13, t.muted_foreground).px(8.0).py(4.0));
     } else if shown.is_empty() {
-        let empty = if archived { "No archived chats. Archive a chat you are done with to keep this list short." } else { "No chats yet. Start one from Home." };
+        let empty = if archived { "No archived chats. Archive a chat you are done with to keep this list short." } else { match s.chat_organization.status {crate::chat_organization::ListStatus::Unread=>"No unread chats.",crate::chat_organization::ListStatus::Snoozed=>"No snoozed chats.",_=>"No chats in this view. Choose another filter or start a chat from Home."} };
         list = list.child(label(empty, type_::SM_13, t.muted_foreground).px(8.0).py(4.0).wrap());
     }
     if grouped {
@@ -723,8 +729,12 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
     let working = c.working || (active && matches!(s.turn, crate::state::Turn::Working { .. }));
     // What was typed here and not sent yet, as a mail app shows a draft.
     let draft = chat_draft(s, c.business_id.as_deref(), Some(&c.id));
+    let unread=c.organization.as_ref().is_some_and(|o|o.unread);
+    let snoozed=c.organization.as_ref().and_then(|o|o.snoozed_until.as_deref()).filter(|until|format::parse_iso(until).is_some_and(|stamp|stamp>now));
     let sub = if working {
         row().gap(6.0).center_y().child(el().size(6.0, 6.0).radius(3.0).fill(t.working)).child(label("Working", type_::XS2.lh(16.0), t.working))
+    } else if let Some(until)=snoozed {
+        label(format!("Until {}",format::date_time(until)),type_::XS2,t.muted_foreground).truncate()
     } else if let Some(d) = &draft {
         draft_line(t, d)
     } else if grouped {
@@ -765,6 +775,8 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
         .on_press(move |s: &mut App| s.archive_chat(&id, !archived))
         // No frame of its own on hover: the icon brightens instead.
         .child(ico(if archived { &icons::ARCHIVE_RESTORE } else { &icons::ARCHIVE }, 14.0, t.muted_foreground).group_color(t.foreground));
+    let options_id=c.id.clone();
+    let options=row().key(format!("chat-options-{}",c.id)).pin(None,Some(0.0),Some(32.0),Some(0.0)).w(24.0).radius(6.0).center().role("button").label("Chat organization actions").help("Chat actions").cursor(Cursor::Pointer).group_opacity(0.0,1.0).hover_group().disabled(archived||!s.chat_organization.loaded||s.chat_organization.mutation.is_some()).on_press(move|s:&mut App|{s.chat_organization.actions=Some(options_id.clone());s.menu=Some(Menu::ChatActions);}).child(label("···",type_::SM,t.muted_foreground));
     // The web's row: on hover its background eases to the sidebar accent at 70% over
     // 200 milliseconds and its right padding opens for the archive button, so the
     // title stops short of it; the open chat keeps the accent with the control shadow.
@@ -776,13 +788,13 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
         .key(format!("chat-{}", c.id))
         .w_full()
         .pl(inset)
-        .pr(if hovered { 36.0 } else { 8.0 })
+        .pr(if hovered { 64.0 } else { 8.0 })
         .py(6.0)
         .gap(10.0)
         .radius(8.0)
         .center_y()
         .role("link")
-        .label(format!("{title}, {}", c.business_name))
+        .label(format!("{}{title}, {}",if unread {"Unread: "}else{""},c.business_name))
         .checked(active)
         .focusable(true)
         .hover_group()
@@ -806,7 +818,9 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
         })
         .on_press(move |s: &mut App| s.open_chat(&chat))
         .child(col().grow(1.0).min_w(0.0).child(label(title, if active { type_::SM_13.lh(20.0) } else { type_::SM_13 }, t.foreground).truncate()).child(sub))
+        .children(unread.then(||ico(&icons::CIRCLE_DOT,8.0,t.primary_ink)))
         .child(logos)
+        .child(options)
         .child(archive);
     let fill = if active {
         t.sidebar_accent
@@ -820,12 +834,82 @@ fn chat_row(s: &App, t: &Theme, c: &ChatSummary, archived: bool, now: i64, group
     r
 }
 
+fn chat_actions_menu(s: &App, t: &Theme) -> Option<El> {
+    let id = s.chat_organization.actions.as_deref()?;
+    let chat = s.chats.iter().find(|c| c.id == id)?;
+    let org = chat.organization.as_ref()?;
+    let mut items = menu(t, "chat-actions-menu", 260.0).child(
+        label("Organize chat", type_::XS, t.muted_foreground)
+            .px(8.0)
+            .py(6.0),
+    );
+    let action = if org.unread { "READ" } else { "UNREAD" };
+    let read_id = id.to_owned();
+    items = items.child(
+        menu_row(
+            t,
+            "chat-read-toggle".into(),
+            None,
+            if org.unread {
+                "Mark as read"
+            } else {
+                "Mark as unread"
+            },
+            false,
+        )
+        .on_press(move |s: &mut App| s.chat_list_action(action, &read_id, None)),
+    );
+    if org
+        .snoozed_until
+        .as_deref()
+        .and_then(format::parse_iso)
+        .is_some_and(|stamp| stamp > format::now())
+    {
+        let wake_id = id.to_owned();
+        items = items.child(
+            menu_row(t, "chat-wake".into(), None, "Show now", false)
+                .on_press(move |s: &mut App| s.chat_list_action("WAKE", &wake_id, None)),
+        );
+    }
+    for minutes in &s.chat_organization.preferences.snooze_presets {
+        let minutes = *minutes;
+        let snooze_id = id.to_owned();
+        items = items.child(
+            menu_row(
+                t,
+                format!("chat-snooze-{minutes}"),
+                Some(ico(&icons::CALENDAR_CLOCK, 14.0, t.muted_foreground)),
+                &format!(
+                    "Snooze for {}",
+                    crate::chat_organization::duration_label(minutes)
+                ),
+                false,
+            )
+            .on_press(move |s: &mut App| s.chat_list_action("SNOOZE", &snooze_id, Some(minutes))),
+        );
+    }
+    items = items.child(
+        label(
+            "Snooze hides this chat until its deadline. Agent work continues.",
+            type_::XS,
+            t.muted_foreground,
+        )
+        .px(8.0)
+        .py(6.0)
+        .wrap(),
+    );
+    Some(
+        items
+            .anchored(format!("chat-options-{id}"), Side::Right, Align::Start, 8.0)
+            .modal(true, |s: &mut App| s.menu = None),
+    )
+}
+
 /// The business filter for the chat history.
 fn chat_filter_menu(s: &App, t: &Theme) -> El {
     let mut m = menu(t, "chat-filter-menu", 240.0).child(label("Filter chats", type_::XS, t.muted_foreground).px(8.0).py(6.0));
     m = m.child(menu_row(t, "filter-all".into(), Some(ico(&icons::MESSAGES_SQUARE, 16.0, t.muted_foreground)), "All businesses", s.chat_filter.is_none()).on_press(|s: &mut App| {
-        s.chat_filter = None;
-        s.menu = None;
+        s.choose_chat_list(s.chat_organization.status,None);
     }));
     for b in &s.businesses {
         let id = b.id.clone();
@@ -837,11 +921,19 @@ fn chat_filter_menu(s: &App, t: &Theme) -> El {
             &b.name,
             s.chat_filter.as_deref() == Some(b.id.as_str()),
         ).on_press(move |s: &mut App| {
-            s.chat_filter = Some(id.clone());
-            s.menu = None;
+            s.choose_chat_list(s.chat_organization.status,Some(id.clone()));
         }));
     }
-    m.role("menu").anchored("chat-filter", Side::Right, Align::Start, 8.0).modal(true, |s: &mut App| s.menu = None)
+    m=m.child(el().w_full().h(1.0).my(4.0).fill(t.border));
+    for status in crate::chat_organization::ListStatus::ALL {
+        m=m.child(menu_row(t,format!("chat-list-{}",status.key()),None,status.title(),s.chat_organization.status==status).on_press(move|s:&mut App|s.choose_chat_list(status,s.chat_filter.clone())));
+    }
+    for view in &s.chat_organization.preferences.views {
+        let view=view.clone();let status=view.status;let business=view.business_id.clone();
+        m=m.child(menu_row(t,format!("chat-saved-{}",view.id),Some(ico(&icons::BOOKMARK_PLUS,14.0,t.muted_foreground)),&view.name,status==s.chat_organization.status&&business==s.chat_filter).on_press(move|s:&mut App|s.choose_chat_list(status,business.clone())));
+    }
+    m=m.child(menu_row(t,"chat-manage-views".into(),None,"Manage views and snooze durations",false).on_press(|s:&mut App|s.open_settings(crate::state::SettingsPage::Chats)));
+    m.max_h(560.0).scroll(ScrollSpec { stick_bottom:false }).role("menu").anchored("chat-filter", Side::Right, Align::Start, 8.0).modal(true, |s: &mut App| s.menu = None)
 }
 
 /// The header across the top of the content panel.
@@ -1271,6 +1363,7 @@ pub fn menus(s: &App, t: &Theme) -> Option<El> {
         Menu::HelperModel | Menu::WeeklyBrief => None,
         Menu::Reasoning => Some(crate::ui::agent::reasoning_menu(s, t)),
         Menu::ChatFilter => Some(chat_filter_menu(s, t)),
+        Menu::ChatActions => chat_actions_menu(s,t),
         Menu::IssueModel | Menu::IssueFact | Menu::IssueSort => crate::ui::issues::menu(s, t, s.menu?),
         // The campaign brief editor that opened this menu is not on the page.
     }
