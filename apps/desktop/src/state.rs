@@ -715,6 +715,7 @@ pub struct App {
     pub chat_filter: Option<String>,
     /// Settings, when open, and what it shows.
     pub settings: Option<SettingsPage>,
+    pub settings_query: TextEdit,
     pub prefs: crate::prefs::Prefs,
     pub identity: Load<crate::settings::Identity>,
     pub memory: Load<Vec<crate::settings::Note>>,
@@ -983,6 +984,7 @@ impl App {
             archived: Load::Idle,
             chat_filter: None,
             settings: None,
+            settings_query: TextEdit::new(""),
             prefs: crate::prefs::Prefs::load(),
             identity: Load::Idle,
             memory: Load::Idle,
@@ -2461,6 +2463,7 @@ impl App {
     // ---- Settings ---------------------------------------------------------
 
     pub fn open_settings(&mut self, page: SettingsPage) {
+        self.settings_query = TextEdit::new("");
         self.device_invitation=None;
         if page==SettingsPage::Account { self.net.remote_devices(); }
         self.menu = None;
@@ -2471,6 +2474,7 @@ impl App {
 
     pub fn close_settings(&mut self) { self.settings=None; self.device_invitation=None; self.close_channel(); self.shortcut_recording=None; }
     pub fn show_settings(&mut self, page: SettingsPage) {
+        self.settings_query = TextEdit::new("");
         if self.settings!=Some(page) { self.close_channel(); self.shortcut_recording=None; }
         self.device_invitation=None;
         if page==SettingsPage::Account { self.net.remote_devices(); }

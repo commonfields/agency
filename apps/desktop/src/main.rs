@@ -236,6 +236,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-archived", fixtures::agent_archived),
     ("overview-agent", fixtures::overview_agent),
     ("settings-general", fixtures::settings_general),
+    ("settings-search", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("Jira");}),
+    ("settings-search-empty", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("unknown control");}),
     ("settings-agent", fixtures::settings_agent),
     ("settings-account", fixtures::settings_account),
     ("settings-connections", fixtures::settings_connections),

@@ -354,3 +354,105 @@ mod research_limit_tests {
         assert_eq!(dollars(12_500_000), "$12.50");
     }
 }
+
+/// Search only navigation metadata; credentials and business notes are never indexed.
+pub fn matching_pages(query: &str) -> Vec<crate::state::SettingsPage> {
+    use crate::state::SettingsPage;
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let entries = [
+        (
+            SettingsPage::General,
+            "theme appearance dark light system chat width motion animation home background wallpaper language startup landing",
+        ),
+        (
+            SettingsPage::Agent,
+            "model provider connection computer pairing helper response style composer return voice microphone dictation notification memory weekly brief research spending budget limit",
+        ),
+        (
+            SettingsPage::Integrations,
+            "Linear Jira MCP outside tool server token connection reviewed actions",
+        ),
+        (
+            SettingsPage::Tasks,
+            "recurring schedule daily weekly workflow step review buying signal competitor watch",
+        ),
+        (
+            SettingsPage::Shortcuts,
+            "keyboard keybinding rebind shortcut reset navigation",
+        ),
+        (
+            SettingsPage::Account,
+            "sign in session identity email remote devices invitation revoke",
+        ),
+        (
+            SettingsPage::Privacy,
+            "privacy data credential retention processing delete",
+        ),
+        (SettingsPage::About, "version build OpenRecord information"),
+    ];
+    entries
+        .into_iter()
+        .filter_map(|(page, keywords)| {
+            let text =
+                format!("{} {} {}", page.title(), page.description(), keywords).to_lowercase();
+            terms.iter().all(|term| text.contains(term)).then_some(page)
+        })
+        .collect()
+}
+
+pub fn matching_workspace_pages(query: &str) -> Vec<(crate::state::Page, &'static str)> {
+    use crate::state::Page;
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    [
+        (
+            Page::Usage,
+            "Usage",
+            "tokens cost spending cache hit rate model usage",
+        ),
+        (
+            Page::Businesses,
+            "Businesses",
+            "business workspace company",
+        ),
+        (
+            Page::Clients,
+            "Clients and products",
+            "business client product workspace",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(page, title, keywords)| {
+        let text = format!("{title} {keywords}").to_lowercase();
+        terms
+            .iter()
+            .all(|term| text.contains(term))
+            .then_some((page, title))
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{matching_pages, matching_workspace_pages};
+    use crate::state::SettingsPage;
+    #[test]
+    fn finds_settings_by_terms_and_requires_each_word() {
+        assert_eq!(
+            matching_pages("  jIrA   MCP "),
+            vec![SettingsPage::Integrations]
+        );
+        assert_eq!(matching_pages("cache dragons"), Vec::<SettingsPage>::new());
+        assert_eq!(matching_pages("  "), Vec::<SettingsPage>::new());
+        assert_eq!(matching_workspace_pages("cache hit")[0].1, "Usage");
+        assert!(matching_workspace_pages(" ").is_empty());
+        assert!(matching_pages("model").contains(&SettingsPage::Agent));
+        assert!(matching_pages("dark").contains(&SettingsPage::General));
+        assert!(matching_pages("keybinding").contains(&SettingsPage::Shortcuts));
+    }
+}
