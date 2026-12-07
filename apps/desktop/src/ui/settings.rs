@@ -250,7 +250,7 @@ fn chat_settings(s: &App, t: &Theme) -> El {
                 .map(|error| label(error, type_::SM_13, t.wrong).wrap()),
         )
         .child(
-            row().child(
+            row().w_full().child(
                 button(
                     t,
                     "refresh-chat-views",
@@ -286,12 +286,13 @@ fn chat_settings(s: &App, t: &Theme) -> El {
                 .key("saved-view-name")
                 .w_full()
                 .h(36.0)
+                .px(12.0).radius(8.0).fill(t.control).border(1.0,t.border).color(t.foreground)
                 .label("Saved view name")
                 .placeholder("Name this view", t.muted_foreground)
                 .on_edit(|s: &mut App| &mut s.chat_organization.view_name),
         )
         .child(
-            row().child(
+            row().w_full().child(
                 button(t, "chat-save-view", "Save current view", Variant::Outline)
                     .disabled(busy)
                     .on_press(|s: &mut App| s.save_chat_view()),
@@ -309,10 +310,10 @@ fn chat_settings(s: &App, t: &Theme) -> El {
     col().w_full().gap(20.0)
         .child(views)
         .child(label("Snooze durations in minutes (one to four, separated by commas). Snoozing hides a chat without stopping its agent work.",type_::SM_13,t.muted_foreground).wrap())
-        .child(text_input(&org.presets,type_::SM_13).key("snooze-presets").w_full().h(36.0).label("Snooze durations in minutes").on_edit(|s:&mut App|&mut s.chat_organization.presets))
-        .child(row().child(button(t,"save-snooze-presets","Save snooze durations",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.save_snooze_presets())))
+        .child(text_input(&org.presets,type_::SM_13).key("snooze-presets").w_full().h(36.0).px(12.0).radius(8.0).fill(t.control).border(1.0,t.border).color(t.foreground).label("Snooze durations in minutes").on_edit(|s:&mut App|&mut s.chat_organization.presets))
+        .child(row().w_full().child(button(t,"save-snooze-presets","Save snooze durations",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.save_snooze_presets())))
         .child(label("Drag chats within their business folder to change the order. Order and views are saved privately for your sign-in across devices.",type_::SM_13,t.muted_foreground).wrap())
-        .child(row().child(button(t,"reset-chat-order","Sort by recent activity",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"RESET_ORDER","expectedRevision":s.chat_organization.preferences.revision}),false))))
+        .child(row().w_full().child(button(t,"reset-chat-order","Sort by recent activity",Variant::Outline).disabled(busy).on_press(|s:&mut App|s.send_chat_organization(serde_json::json!({"kind":"RESET_ORDER","expectedRevision":s.chat_organization.preferences.revision}),false))))
 }
 
 fn diagnostics(s: &App, t: &Theme) -> El {
