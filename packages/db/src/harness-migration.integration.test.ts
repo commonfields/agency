@@ -18,7 +18,8 @@ suite("harness migration rehearsal (new disposable databases only)", () => {
       let created = false
       let client: pg.Client | undefined
       const ADDED = ["last_request_digest", "archived_at", "parent_conversation_id", "depth", "task_title", "task_role", "user_revision", "user_archived_at", "queue_held_at", "permission_mode", "initial_request"].map(c => `'${c}'`).join("-")
-      const fingerprint = async () => {
+      const ORGANIZATION_ADDED = ["snoozed_until", "read_through_revision", "manually_unread", "organization_revision"].map(c => `'${c}'`).join("-")
+      const fingerprint = async (phase: "upgrade" | "replay" = "replay") => {
         if (!client) throw new Error("TEST database missing")
         const tables = await client.query<{ tablename: string }>(
           "SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename"
@@ -26,9 +27,11 @@ suite("harness migration rehearsal (new disposable databases only)", () => {
         const result: Record<string, string> = {}
         for (const { tablename } of tables.rows) {
           const identifier = tablename.replaceAll('"', '""')
+          // Upgrade compares original data; replay also protects the new organization state.
+          const excluded = phase === "upgrade" && tablename === "agent_conversations" ? `${ADDED}-${ORGANIZATION_ADDED}` : ADDED
           const digest = await client.query<{ digest: string }>(
             // Columns later migrations add with defaults are not existing data.
-            `SELECT md5(coalesce(string_agg((to_jsonb(item)-${ADDED})::text,'|' ORDER BY (to_jsonb(item)-${ADDED})::text),'')) AS digest FROM "${identifier}" item`
+            `SELECT md5(coalesce(string_agg((to_jsonb(item)-${excluded})::text,'|' ORDER BY (to_jsonb(item)-${excluded})::text),'')) AS digest FROM "${identifier}" item`
           )
           result[tablename] = digest.rows[0]?.digest ?? ""
         }
@@ -73,15 +76,22 @@ suite("harness migration rehearsal (new disposable databases only)", () => {
               ])
             ]
           )
-          const before = await fingerprint()
+          const before = await fingerprint("upgrade")
           await migrate(url.toString())
-          const after = await fingerprint()
+          const after = await fingerprint("upgrade")
           for (const [table, digest] of Object.entries(before)) expect(after[table], table).toBe(digest)
         } else await migrate(url.toString())
         const tables = await client.query(
           "SELECT count(*)::int AS count FROM pg_tables WHERE schemaname='public' AND tablename IN ('agent_bridges','agent_harness_instances','agent_harness_jobs')"
         )
         expect(tables.rows[0]?.count).toBe(3)
+        if (mode === "populated upgrade") {
+          const organization = await client.query("SELECT snoozed_until,read_through_revision,manually_unread,organization_revision FROM agent_conversations")
+          expect(organization.rows).toEqual([{snoozed_until:null,read_through_revision:1,manually_unread:false,organization_revision:0}])
+          const beforeMetadataChange = await fingerprint()
+          await client.query("UPDATE agent_conversations SET snoozed_until=now()+interval '1 hour',read_through_revision=0,manually_unread=true,organization_revision=3")
+          expect((await fingerprint())["agent_conversations"]).not.toBe(beforeMetadataChange["agent_conversations"])
+        }
         const beforeReplay = await fingerprint()
         await migrate(url.toString())
         expect(await fingerprint()).toEqual(beforeReplay)
