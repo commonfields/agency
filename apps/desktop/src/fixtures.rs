@@ -402,6 +402,50 @@ pub fn agent_commands(s: &mut App) {
     s.command_index = 5;
 }
 
+/// The "@" reference menu open over the composer, with one attached reference chip.
+pub fn agent_references(s: &mut App) {
+    use crate::composer_references::{ReferenceCatalog, ReferenceItem, ReferenceKind};
+    agent(s);
+    s.composer_references = vec![ReferenceItem {
+        kind: ReferenceKind::Campaign,
+        id: "11111111-1111-1111-1111-111111111111".into(),
+        title: "Q4 Enterprise Push".into(),
+        subtitle: "Active campaign · Grow qualified demos".into(),
+    }];
+    s.reference_catalog = Load::Ready(ReferenceCatalog {
+        chats: vec![ReferenceItem {
+            kind: ReferenceKind::Chat,
+            id: "22222222-2222-2222-2222-222222222222".into(),
+            title: "Pricing funnel audit".into(),
+            subtitle: "Northstar Analytics · 8 messages".into(),
+        }],
+        campaigns: vec![ReferenceItem {
+            kind: ReferenceKind::Campaign,
+            id: "33333333-3333-3333-3333-333333333333".into(),
+            title: "Spring Product Launch".into(),
+            subtitle: "Draft campaign · Launch self-serve tier".into(),
+        }],
+        pages: vec![
+            ReferenceItem {
+                kind: ReferenceKind::Page,
+                id: "44444444-4444-4444-4444-444444444444".into(),
+                title: "Enterprise Landing Page".into(),
+                subtitle: "Landing page · v2".into(),
+            },
+            ReferenceItem {
+                kind: ReferenceKind::Page,
+                id: "55555555-5555-5555-5555-555555555555".into(),
+                title: "Northstar Pricing".into(),
+                subtitle: "Website page · HTTP 200 · northstar.test/pricing".into(),
+            },
+        ],
+    });
+    s.reference_catalog_scope = Some(s.reference_scope_key());
+    s.composer.replace_text("Compare conversion with @");
+    s.adopt_draft();
+    s.reference_index = 1;
+}
+
 /// The "+" menu open over the composer.
 pub fn agent_actions(s: &mut App) {
     agent(s);

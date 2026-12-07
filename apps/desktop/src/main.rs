@@ -29,6 +29,7 @@ mod channel_status;
 mod channel_setup;
 mod chat;
 mod chat_organization;
+mod composer_references;
 mod campaign_edit;
 mod decisions;
 mod dictation;
@@ -217,6 +218,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-models", fixtures::agent_models),
     ("agent-models-many", fixtures::agent_models_many),
     ("agent-commands", fixtures::agent_commands),
+    ("agent-references", fixtures::agent_references),
     ("agent-actions", fixtures::agent_actions),
     ("agent-save-playbook", fixtures::agent_save_playbook),
     ("agent-share", fixtures::agent_share),

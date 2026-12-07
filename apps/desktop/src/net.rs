@@ -20,6 +20,7 @@ pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
 pub enum Reply {
     ChatWorkspace(String,ApiResult<crate::chat_organization::Workspace>),
     ChatOrganizationChanged(String,bool,ApiResult<()>),
+    ComposerReferences(String,ApiResult<crate::composer_references::ReferenceCatalog>),
     AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
     BrowserImportReadFailed(String,String,String),
     BrowserRecordingSaved(ApiResult<()>),
@@ -320,6 +321,9 @@ impl Net {
     }
     pub fn organize_chat(&self,id:String,command:serde_json::Value,quiet:bool) {
         self.spawn(move|c,send|send(Reply::ChatOrganizationChanged(id,quiet,c.organize_chat(command))));
+    }
+    pub fn composer_references(&self,scope_key:String,business:Option<String>,exclude_chat:Option<String>) {
+        self.spawn(move|c,send|send(Reply::ComposerReferences(scope_key,c.composer_references(business.as_deref(),exclude_chat.as_deref()))));
     }
     pub fn chats(&self) {
         self.spawn(|c, send| send(Reply::Chats(c.chats())));
@@ -818,9 +822,9 @@ impl Net {
         });
     }
 
-    pub fn queue_add(&self, conversation: String, text: String, selection: Option<serde_json::Value>, style: Option<String>, helpers: Option<serde_json::Value>, first: bool) {
+    pub fn queue_add(&self, conversation: String, text: String, selection: Option<serde_json::Value>, style: Option<String>, helpers: Option<serde_json::Value>, references: Vec<crate::composer_references::ReferenceItem>, first: bool) {
         self.spawn(move |c, send| {
-            let r = c.queue_add(&conversation, &text, selection, style, helpers, first);
+            let r = c.queue_add(&conversation, &text, selection, style, helpers, &references, first);
             send(queue_change(conversation, r));
         });
     }

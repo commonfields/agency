@@ -2215,6 +2215,13 @@ fn message(s: &App, t: &Theme, k: &Kit, i: usize, m: &Message, statuses: &std::c
         c = c.child(row().gap(4.0).center_y().child(ico(&icons::CORNER_DOWN_RIGHT, 12.0, t.muted_foreground)).child(label(o.text(), type_::XS11, t.muted_foreground)));
     }
     if user {
+        if !m.references.is_empty() {
+            let mut refs = row().gap(6.0).flex_wrap().label("Referenced context");
+            for (j, r) in m.references.iter().enumerate() {
+                refs = refs.child(reference_chip(t, &format!("ref-sent-{i}-{j}"), r, None));
+            }
+            c = c.child(refs);
+        }
         if !m.attachments.is_empty() {
             let mut files = row().gap(6.0).flex_wrap();
             for (j, a) in m.attachments.iter().enumerate() {
@@ -3332,9 +3339,9 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
     } else if side {
         "Ask for a change to this page"
     } else if !s.transcript().is_empty() {
-        "Reply to the agent, or type / for commands"
+        "Reply to the agent, type @ to reference or / for commands"
     } else {
-        "Describe a task or ask a question"
+        "Describe a task, ask a question, or type @ to reference"
     };
     let mut input = crate::ui::widgets::field_input(text_state, type_::BASE, t)
         .key(slot.key("composer-input"))
@@ -3344,10 +3351,20 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
         .py(4.0)
         .max_h(192.0)
         .on_edit(move |s: &mut App| {
-            // The "/" menu follows the box being typed in.
+            // The "/" and "@" menus follow the box being typed in.
             if s.composer_slot != slot {
                 s.composer_slot = slot;
                 s.command_index = 0;
+                s.reference_index = 0;
+            }
+            let current = if side { &s.side.composer } else { &s.composer };
+            if let Some(trigger) = crate::composer_references::active_trigger(&current.text, current.focus) {
+                if s.reference_dismissed != Some(trigger.start) {
+                    s.reference_dismissed = None;
+                }
+                s.ensure_reference_catalog();
+            } else {
+                s.reference_dismissed = None;
             }
             if side { &mut s.side.composer } else { &mut s.composer }
         })
@@ -3580,6 +3597,13 @@ pub fn composer(s: &App, t: &Theme, business: &str, slot: ComposerSlot, float_on
 
     // The web's `space-y-0.5`: queued messages, attached files, the box, then its options.
     let mut stack = col().w_full().min_w(0.0).max_w(s.prefs.chat_width.max()).gap(2.0);
+    if !s.composer_references.is_empty() {
+        let mut refs = row().gap(6.0).flex_wrap().mb(4.0).label("Referenced context");
+        for (j, r) in s.composer_references.iter().enumerate() {
+            refs = refs.child(reference_chip(t, &format!("pending-ref-{j}"), r, Some(j)));
+        }
+        stack = stack.child(refs);
+    }
     if !s.attachments.is_empty() {
         let mut files = row().gap(6.0).flex_wrap().mb(4.0).label("Attached files");
         for (j, a) in s.attachments.iter().enumerate() {
@@ -3756,6 +3780,43 @@ fn chat_helpers(s: &App) -> Vec<chat::TaskRef> {
     }
     out.sort_by_key(|t| t.status != "RUNNING");
     out
+}
+
+/// A chat, campaign or page attached via `@`: removable before sending.
+fn reference_chip(t: &Theme, key: &str, item: &crate::composer_references::ReferenceItem, remove: Option<usize>) -> El {
+    let label_text = if item.title.trim().is_empty() { item.kind.label().to_string() } else { item.title.clone() };
+    let detail = if item.subtitle.trim().is_empty() { item.kind.label().to_string() } else { item.subtitle.clone() };
+    let mut c = row()
+        .key(key.to_string())
+        .h(30.0)
+        .max_w(280.0)
+        .pl(10.0)
+        .pr(if remove.is_some() { 4.0 } else { 10.0 })
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .fill(t.card)
+        .border(1.0, t.border)
+        .help(format!("{} · {detail}", label_text))
+        .child(ico(item.kind.icon(), 13.0, t.muted_foreground))
+        .child(label(format!("@{label_text}"), type_::XS_MEDIUM.lh(16.0), t.foreground).truncate().min_w(0.0))
+        .child(label(item.kind.label(), type_::XS, t.muted_foreground));
+    if let Some(j) = remove {
+        c = c.child(
+            row()
+                .key(format!("{key}-remove"))
+                .size(22.0, 22.0)
+                .radius(5.0)
+                .center()
+                .role("button")
+                .label(format!("Remove reference {label_text}"))
+                .cursor(Cursor::Pointer)
+                .hover(t.accent)
+                .on_press(move |s: &mut App| s.remove_reference(j))
+                .child(ico(&icons::X, 13.0, t.muted_foreground)),
+        );
+    }
+    shadows(c, &t.card_shadow)
 }
 
 /// A file attached to a message: its name and length, removable before sending.
@@ -4237,6 +4298,83 @@ pub fn model_menu(s: &App, t: &Theme) -> El {
         .modal(true, |s: &mut App| s.menu = None)
 }
 
+/// The composer's "@" menu: chats, campaigns and pages in the active scope.
+fn reference_menu(s: &App, t: &Theme) -> Option<El> {
+    let trigger = s.reference_trigger()?;
+    let entries = s.reference_entries();
+    let measured = s.composer_widths[(s.composer_slot == ComposerSlot::Side) as usize];
+    let width = if measured > 1.0 { measured } else { s.prefs.chat_width.max().min(680.0) };
+    let mut items = col().key("reference-menu-list").w_full().min_h(0.0);
+    if entries.is_empty() {
+        let empty = if matches!(s.reference_catalog, Load::Loading) {
+            "Loading chats, campaigns and pages…".to_string()
+        } else if trigger.query.is_empty() {
+            "No chats, campaigns or pages available to reference here.".to_string()
+        } else {
+            format!("No matching chats, campaigns or pages for “@{}”.", trigger.query)
+        };
+        items = items.child(label(empty, type_::XS, t.muted_foreground).px(10.0).py(10.0).wrap());
+    } else {
+        let active = s.reference_index.min(entries.len() - 1);
+        let mut last_kind = None;
+        for (i, item) in entries.iter().enumerate() {
+            if last_kind != Some(item.kind) {
+                last_kind = Some(item.kind);
+                items = items.child(label(item.kind.group_title(), type_::XS11, t.muted_foreground).px(10.0).pt(6.0).pb(2.0));
+            }
+            let on = i == active;
+            let chosen = item.clone();
+            let row_el = crate::ui::widgets::highlight(
+                t,
+                row()
+                    .key(format!("reference-{}", item.key()))
+                    .w_full()
+                    .h(38.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .radius(6.0)
+                    .center_y()
+                    .role("option")
+                    .label(format!("{}: {}", item.kind.label(), item.title))
+                    .checked(on)
+                    .focusable(true)
+                    .cursor(Cursor::Pointer)
+                    .on_hover_change(move |s: &mut App, inside, _tx| {
+                        if inside {
+                            s.reference_index = i;
+                        }
+                    })
+                    .on_press_tx(move |s: &mut App, tx| s.choose_reference(chosen.clone(), tx))
+                    .child(ico(item.kind.icon(), 14.0, t.muted_foreground))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(label(item.title.clone(), type_::XS_MEDIUM, t.foreground).truncate())
+                            .child(label(item.subtitle.clone(), type_::XS11, t.muted_foreground).truncate()),
+                    ),
+                on,
+                false,
+            );
+            items = items.child(row_el);
+        }
+    }
+    let menu = col()
+        .key("reference-menu")
+        .w(width)
+        .min_h(0.0)
+        .padding(4.0)
+        .radius(10.0)
+        .fill(t.popover)
+        .border(1.0, t.border)
+        .role("listbox")
+        .label("References")
+        .focus_group()
+        .child(items.max_h(332.0).min_h(0.0).shrink().scroll(ScrollSpec { stick_bottom: false }))
+        .anchored_fit(s.composer_slot.key("composer"), Side::Top, Align::Start, 12.0);
+    Some(shadows(menu, &t.control_shadow))
+}
+
 /// The composer's "/" menu (`role="listbox" aria-label="Commands"` in
 /// `agent-chat.tsx`): commands, then playbooks, by name only, 28-point rows in
 /// small medium-weight text; the highlighted row (arrows or pointer) takes the
@@ -4247,7 +4385,8 @@ fn command_menu(s: &App, t: &Theme) -> Option<El> {
         return None;
     }
     let active = s.command_index.min(entries.len() - 1);
-    let width = s.composer_widths[(s.composer_slot == ComposerSlot::Side) as usize].max(1.0);
+    let measured = s.composer_widths[(s.composer_slot == ComposerSlot::Side) as usize];
+    let width = if measured > 1.0 { measured } else { s.prefs.chat_width.max().min(680.0) };
     let mut items = col().key("command-menu-list").w_full().min_h(0.0);
     for (i, e) in entries.iter().enumerate() {
         let on = i == active;
@@ -4420,7 +4559,7 @@ pub fn new_chat_dialog(s: &App, t: &Theme, k: &Kit, n: &crate::state::NewChat, l
 /// Whether the composer's "/" menu is showing: it floats over the chat
 /// without blurring it, since the composer it belongs to stays in use.
 pub fn command_menu_open(s: &App) -> bool {
-    s.view == View::Agent && !s.chat_actions && !s.menu_entries().is_empty()
+    s.view == View::Agent && !s.chat_actions && (!s.menu_entries().is_empty() || s.reference_trigger().is_some())
 }
 
 pub fn layers(s: &App, t: &Theme, k: &Kit, layer: &mut Vec<El>) {
@@ -4431,7 +4570,7 @@ pub fn layers(s: &App, t: &Theme, k: &Kit, layer: &mut Vec<El>) {
     }
 
     if s.view == View::Agent && !s.chat_actions {
-        if let Some(menu) = command_menu(s, t) { layer.push(menu); }
+        if let Some(menu) = reference_menu(s, t).or_else(|| command_menu(s, t)) { layer.push(menu); }
     }
     diagram_viewer(s, t, k, layer);
     if s.chat_actions {
@@ -4505,6 +4644,9 @@ fn chat_actions_menu(s: &App, t: &Theme) -> El {
         .radius(10.0).fill(t.popover).border(1.0, t.border).role("menu").label("Chat actions").focus_group()
         .child(item("chat-action-attach", "Attach", &icons::PAPERCLIP)
             .on_press_tx(|s: &mut App, tx| s.attach(tx)))
+        .child(item("chat-action-reference", "Reference chat, campaign or page (@)", &icons::LINK)
+            .disabled(s.composer_references.len() >= crate::composer_references::MAX_REFERENCES)
+            .on_press_tx(|s: &mut App, tx| s.start_composer_reference(tx)))
         .child(item("chat-action-connect", "Connect", &icons::NAV_CHANNELS)
             .on_press(|s: &mut App| s.open_channel_connections()))
         .child(item("chat-action-plan", "Plan", &icons::TARGET)

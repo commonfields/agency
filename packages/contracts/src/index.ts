@@ -354,6 +354,19 @@ export const AgentAttachment = Schema.Struct({
   text: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(40000)),
 })
 export type AgentAttachment = typeof AgentAttachment.Type
+export const AgentReferenceKind = Schema.Literal("chat", "campaign", "page")
+export type AgentReferenceKind = typeof AgentReferenceKind.Type
+/**
+ * A workspace record attached to a message from the composer's `@` picker.
+ * The client sends only kind and ID; the server verifies ownership and scope
+ * and reads the record's text itself.
+ */
+export const AgentReference = Schema.Struct({
+  kind: AgentReferenceKind,
+  id: Schema.UUID,
+})
+export type AgentReference = typeof AgentReference.Type
+export const MAX_AGENT_REFERENCES = 6
 export const MAX_ATTACHMENT_CHARS = 80000
 export const AgentMessageRequest = Schema.Struct({
   message: Schema.String.pipe(Schema.minLength(1), Schema.maxLength(4000)),
@@ -370,6 +383,9 @@ export const AgentMessageRequest = Schema.Struct({
   /** At most ten files; inline text and images 80,000 characters together, uploads by reference. */
   attachments: Schema.optional(Schema.Array(AgentAttachment).pipe(Schema.maxItems(10),
     Schema.filter(files => files.reduce((n, f) => n + f.text.length + (f.image?.data.length ?? 0), 0) <= MAX_ATTACHMENT_CHARS))),
+  /** Workspace chats, campaigns or pages referenced with `@` in the composer. */
+  references: Schema.optional(Schema.Array(AgentReference).pipe(Schema.maxItems(MAX_AGENT_REFERENCES),
+    Schema.filter(refs => new Set(refs.map(r => `${r.kind}:${r.id.toLowerCase()}`)).size === refs.length))),
   /** What the client can draw beyond Markdown and charts: "ui" renders ```ui
    * blocks (generated views from the app's component catalog). The agent is told about
    * them only when the client says it draws them. */
