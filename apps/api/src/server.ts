@@ -1,3 +1,4 @@
+import { browserContinuationWorker } from "./browser-continuations.js"
 import { scheduledTaskWorker } from "./agent-schedules.js"
 import { workflowWorker } from "./agent-workflows.js"
 import { prospectScheduler } from "./prospecting-worker.js"
@@ -56,7 +57,7 @@ const main = Effect.flatMap(ApiConfig, (config) =>
     const Workflows = Layer.scopedDiscard(Effect.forkScoped(workflowWorker))
     const Prospecting = Layer.scopedDiscard(Effect.forkScoped(prospectScheduler.pipe(Effect.delay("30 seconds"))))
     const CreatorWatches = Layer.scopedDiscard(Effect.forkScoped(creatorWatchScheduler.pipe(Effect.delay("40 seconds"))))
-    const ServerLive = Layer.mergeAll(HttpServer.serve(makeRouter()), Workflows, ScheduledTasks, Prospecting, CreatorWatches, LocalBridges, Briefs, Followups, Tracking, AnswerTracking, Setup, ConnectionChecks, AgentRequests).pipe(
+    const ServerLive = Layer.mergeAll(HttpServer.serve(makeRouter()), browserContinuationWorker, Workflows, ScheduledTasks, Prospecting, CreatorWatches, LocalBridges, Briefs, Followups, Tracking, AnswerTracking, Setup, ConnectionChecks, AgentRequests).pipe(
       Layer.provide(ReposProvided),
       Layer.provide(NodeHttpServer.layer(() => createServer(), { port: config.port })),
     )

@@ -133,10 +133,10 @@ suite("browser owner approvals (real PostgreSQL)", () => {
     ).rejects.toThrow("CONFLICT")
     expect(
       await run(decideBrowserAction(scope, action.id, action.hash, true)),
-    ).toEqual({ status: "QUEUED" })
+    ).toEqual({ status: "QUEUED", continuationRequested: false })
     expect(
       await run(decideBrowserAction(scope, action.id, action.hash, true)),
-    ).toEqual({ status: "QUEUED" })
+    ).toEqual({ status: "QUEUED", continuationRequested: false })
     expect(
       (
         await pool.query(

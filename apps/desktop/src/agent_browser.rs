@@ -43,6 +43,32 @@ pub fn fixture_human(s: &mut App) {
     }
 }
 
+pub fn fixture_continue(s: &mut App) {
+    fixture(s);
+    if let Some(action) = s
+        .agent_browser
+        .state
+        .as_mut()
+        .and_then(|state| state.actions.first_mut())
+    {
+        action.can_continue = true;
+        action.source_conversation_id = Some("00000000-0000-4000-8000-000000000004".into());
+        action.continuation_title = Some("Check the signup page".into());
+    }
+}
+pub fn fixture_waiting_continuation(s: &mut App) {
+    fixture_continue(s);
+    if let Some(action) = s
+        .agent_browser
+        .state
+        .as_mut()
+        .and_then(|state| state.actions.first_mut())
+    {
+        action.status = "QUEUED".into();
+        action.continuation_status = Some("WAITING".into());
+    }
+}
+
 pub fn fixture_import(s:&mut App) {
     fixture_human(s);
     if let Some(tab)=s.agent_browser.state.as_mut().and_then(|state|state.tabs.first_mut()){tab.dialog=None;}
@@ -79,6 +105,12 @@ pub struct Action {
     pub hash: String,
     pub status: String,
     pub available: bool,
+    #[serde(default)]
+    pub can_continue: bool,
+    pub source_conversation_id: Option<String>,
+    pub continuation_title: Option<String>,
+    pub continuation_status: Option<String>,
+    pub continuation_reason: Option<String>,
     pub name: Option<String>,
     pub input: Option<Value>,
     pub url: Option<String>,

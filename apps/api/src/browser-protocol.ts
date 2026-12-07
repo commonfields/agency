@@ -1,4 +1,5 @@
 // Pure browser wire contracts shared by the API broker and standalone host.
+import { HarnessSelection } from "@openrecord/contracts"
 import { JSONSchema, Schema } from "effect"
 import { ImportedCookies } from "./browser-cookies.js"
 import { BrowserPayload } from "./browser-queue.js"
@@ -95,7 +96,18 @@ export const BROWSER_READS: ReadonlySet<string> = new Set([
   "browser_record_stop",
 ])
 
+export const BrowserContinuation = Schema.Struct({
+  conversationId: Schema.UUID,
+  requestId: Schema.UUID,
+  title: Schema.optional(Schema.String.pipe(Schema.maxLength(120))),
+  selection: Schema.optional(HarnessSelection),
+  style: Schema.optional(Schema.Literal("friendly", "concise", "detailed")),
+  surfaces: Schema.optional(
+    Schema.Array(Schema.Literal("ui")).pipe(Schema.maxItems(4)),
+  ),
+})
 export const BrowserPrepared = Schema.Struct({
+  continuation: Schema.optional(BrowserContinuation),
   name: Schema.Literal("browser_act", "browser_evaluate", "browser_dialog"),
   input: BrowserPayload,
   binding: Schema.Struct({
@@ -129,7 +141,17 @@ const HostTab = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{8}$/))
 const Hash = Schema.String.pipe(Schema.pattern(/^[0-9a-f]{64}$/))
 const Binding = { sessionId: Schema.UUID, tabId: HostTab }
 export const PublicCommand = Schema.Union(
-  Schema.Struct({kind:Schema.Literal("IMPORT_COOKIES"),...Binding,generation:Schema.NonNegativeInt,origin:Schema.String.pipe(Schema.maxLength(2000)),cookies:ImportedCookies}),
+  Schema.Struct({
+    kind: Schema.Literal("CANCEL_CONTINUATION"),
+    actionId: Schema.UUID,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("IMPORT_COOKIES"),
+    ...Binding,
+    generation: Schema.NonNegativeInt,
+    origin: Schema.String.pipe(Schema.maxLength(2000)),
+    cookies: ImportedCookies,
+  }),
   Schema.Struct({
     kind: Schema.Literal("REMOVE_RECORDING"),
     recordingId: Schema.UUID,
@@ -158,6 +180,7 @@ export const PublicCommand = Schema.Union(
   }),
   Schema.Struct({
     kind: Schema.Literal("APPROVE"),
+    continueChat: Schema.optional(Schema.Boolean),
     actionId: Schema.UUID,
     hash: Hash,
   }),
@@ -173,6 +196,7 @@ export const HostCommand = Schema.Union(
   Schema.Struct({ kind: Schema.Literal("FRAME"), ...Binding }),
   Schema.Struct({
     kind: Schema.Literal("TOOL"),
+    continuation: Schema.optional(BrowserContinuation),
     name: BrowserName,
     input: BrowserPayload,
   }),
@@ -196,7 +220,7 @@ const DESCRIPTIONS: Record<BrowserToolName, string> = {
   browser_dialog:
     "Accept or dismiss an alert, confirm or prompt a page opened.",
   browser_status:
-    "List the browser's tabs: address, title, who controls each, and any open dialog.",
+    "List the browser's tabs: address, title, who controls each, and any open dialog. Also returns saved approval statuses for this chat's requested continuations; DONE means the attempt returned, so inspect a fresh snapshot to verify the outcome.",
   browser_close:
     "Close an agent-controlled browser tab. A tab in human control is kept.",
   browser_record_start: "Start recording a tab, to show the person a flow.",

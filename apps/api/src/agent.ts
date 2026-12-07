@@ -688,7 +688,7 @@ export const handleAgentMessage = (accountId: string, userId: string, businessId
     const origin: AgentOrigin = { provider: model.provider, model: model.requestedModel }
     const dispatch = (name: string, args: unknown) => businessId === null || !declared.has(name) || !permitted(name) ? Effect.fail(new AgentUnknownTool({ tool: name }))
       : extra && extraNames.has(name) ? guard.pipe(Effect.provide(context), Effect.andThen(extra.dispatch(name, args)))
-      : guard.pipe(Effect.andThen(dispatchAgentTool(accountId,userId,businessId,name,args,origin)),Effect.provide(context))
+      : guard.pipe(Effect.andThen(dispatchAgentTool(accountId,userId,businessId,name,args,origin,pausing?.conversationId)),Effect.provide(context))
     const modelContext = yield* Effect.context<import("@effect/sql").SqlClient.SqlClient>()
     const watchCancellation = Effect.forever(guard.pipe(Effect.andThen(Effect.sleep("500 millis"))))
     // The hosted model is metered: each step first checks the account's spend limits.
@@ -746,5 +746,5 @@ export const agentWorkflow = (businessId: string | null, message: string) => bus
 
 /** Dispatches a registered tool. Errors are returned unclassified so callers
  * and tests see the domain failure; the run loop classifies them for the model. */
-export const dispatchAgentTool = (accountId: string, userId: string, businessId: string, name: string, args: unknown, origin?: AgentOrigin) =>
-  dispatchToolSpec({ accountId, userId, businessId, origin }, name, args)
+export const dispatchAgentTool = (accountId: string, userId: string, businessId: string, name: string, args: unknown, origin?: AgentOrigin, conversationId?: string) =>
+  dispatchToolSpec({ accountId, userId, businessId, origin, conversationId }, name, args)

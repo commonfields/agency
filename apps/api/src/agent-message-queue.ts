@@ -9,8 +9,7 @@ import { HarnessSelection } from "@openrecord/contracts"
 import { Effect, Schema } from "effect"
 import { AgentRequestRefused, cancelAgentRequest, startQueuedMessages } from "./agent-request-queue.js"
 
-/** Messages one chat may hold in its queue. */
-export const MAX_QUEUED = 20
+import { MAX_QUEUED } from "./agent-queue-limits.js"
 
 const refuse = (reason: AgentRequestRefused["reason"]) => Effect.fail(new AgentRequestRefused({ reason }))
 const Text = Schema.String.pipe(Schema.minLength(1), Schema.maxLength(4000))

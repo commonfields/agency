@@ -184,6 +184,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-browser", agent_browser::fixture),
     ("agent-browser-human", agent_browser::fixture_human),
     ("agent-browser-import", agent_browser::fixture_import),
+    ("agent-browser-continue", agent_browser::fixture_continue),
+    ("agent-browser-continuation-waiting", agent_browser::fixture_waiting_continuation),
     ("side-launcher", fixtures::side_launcher),
     ("side-many", fixtures::side_many),
     ("side-tabs", fixtures::side_tabs),

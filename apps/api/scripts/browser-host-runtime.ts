@@ -2,6 +2,7 @@ import { cookiesForPage } from "../src/browser-cookies.js"
 import {
   BrowserInputs,
   BrowserPrepared,
+  BrowserContinuation,
   BrowserPersonInput,
   HostCommand,
   type BrowserToolName,
@@ -610,6 +611,7 @@ export const runBrowserLocal = (
   name: BrowserToolName,
   raw: unknown,
   permit?: typeof APPROVED,
+  continuation?:typeof BrowserContinuation.Type,
 ) =>
   Effect.gen(function* () {
     yield* scope(ctx)
@@ -760,7 +762,7 @@ export const runBrowserLocal = (
       ["browser_act", "browser_evaluate", "browser_dialog"].includes(name) &&
       permit !== APPROVED
     )
-      return yield* prepareBrowserAction(ctx, tab, name, input)
+      return yield* prepareBrowserAction(ctx, tab, name, input, continuation)
 
     if (name === "browser_navigate") {
       const r = yield* attempt(async () => {
@@ -1043,6 +1045,7 @@ const prepareBrowserAction = (
   tab: BrowserTab,
   name: BrowserToolName,
   input: BrowserPayload,
+  continuation?:typeof BrowserContinuation.Type,
 ) =>
   Effect.gen(function* () {
     const actionName = yield* Schema.decodeUnknown(
@@ -1061,6 +1064,7 @@ const prepareBrowserAction = (
         : tab.page.ariaSnapshot({ mode: "ai", timeout: 10000 }),
     )
     const payload = {
+      ...(continuation?{continuation}:{}),
       name: actionName,
       input,
       binding: {
@@ -1387,7 +1391,7 @@ export const executeBrowserCommand: BrowserExecutor = (
             },
           }
         return {
-          tool: yield* runBrowserLocal(scope, command.name, command.input),
+          tool: yield* runBrowserLocal(scope, command.name, command.input, undefined, command.continuation),
         }
       }
       case "APPROVE":
@@ -1398,6 +1402,7 @@ export const executeBrowserCommand: BrowserExecutor = (
           commandId,
         )
       case "REMOVE_RECORDING":
+      case "CANCEL_CONTINUATION":
       case "DISMISS":
         return yield* Effect.fail(new BrowserQueueError("INVALID_REQUEST"))
     }
