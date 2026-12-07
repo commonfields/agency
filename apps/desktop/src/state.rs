@@ -718,6 +718,11 @@ pub struct App {
     pub blank_answers: std::collections::HashMap<String, String>,
     pub attachments: Vec<crate::chat::Attachment>,
     pub attach_error: Option<String>,
+    pub composer_references: Vec<crate::composer_references::ReferenceItem>,
+    pub reference_catalog: Load<crate::composer_references::ReferenceCatalog>,
+    pub reference_catalog_scope: Option<String>,
+    pub reference_index: usize,
+    pub reference_dismissed: Option<usize>,
     /// The chat history: archived chats instead of live ones, and one business only.
     pub show_archived: bool,
     pub archived: Load<Vec<ChatSummary>>,
@@ -992,6 +997,11 @@ impl App {
             composer_seen: (String::new(), std::time::Instant::now()),
             attachments: Vec::new(),
             attach_error: None,
+            composer_references: Vec::new(),
+            reference_catalog: Load::Idle,
+            reference_catalog_scope: None,
+            reference_index: 0,
+            reference_dismissed: None,
             show_archived: false,
             archived: Load::Idle,
             chat_filter: None,
@@ -1337,6 +1347,10 @@ impl App {
             return;
         }
         self.campaign_editor = None;
+        self.composer_references.clear();
+        self.reference_catalog = Load::Idle;
+        self.reference_catalog_scope = None;
+        self.reference_dismissed = None;
         self.active = Some(id.to_string());
         self.overview = Load::Idle;
         self.issues = Load::Idle;
@@ -1987,6 +2001,10 @@ impl App {
     /// Starts an empty chat about a business, or a general one (`None`).
     pub fn start_chat(&mut self, business: Option<String>) {
         self.new_chat = None;
+        self.composer_references.clear();
+        self.reference_catalog = Load::Idle;
+        self.reference_catalog_scope = None;
+        self.reference_dismissed = None;
         match business {
             Some(b) => {
                 if self.active.as_deref() != Some(b.as_str()) {
@@ -2341,6 +2359,9 @@ impl App {
         // An opened chat reads from its end, as it was left.
         self.pin_latest_turn = false;
         self.chat_id = Some(chat.id.clone());
+        self.composer_references.clear();
+        self.reference_catalog_scope = None;
+        self.reference_dismissed = None;
         self.clear_artifact_diff_stats();
         // What was open beside the last chat stays with it; this chat's comes back.
         self.switch_side();
@@ -2836,7 +2857,7 @@ impl App {
     /// stopped, queues it for after instead.
     pub fn steer_or_queue(&mut self, text: String) {
         let request = match &self.turn {
-            Turn::Working { request: Some(r), stopping: false, .. } if !text.starts_with('/') => r.clone(),
+            Turn::Working { request: Some(r), stopping: false, .. } if !text.starts_with('/') && self.composer_references.is_empty() => r.clone(),
             _ => {
                 self.queue_next(text, false);
                 return;
@@ -2979,7 +3000,8 @@ impl App {
             if first { q.items.insert(0, item) } else { q.items.push(item) }
         }
         let style = Some(self.prefs.response_style.key().to_string());
-        self.net.queue_add(conversation, text, self.turn_selection(), style, self.helper_selection(), first);
+        let references = std::mem::take(&mut self.composer_references);
+        self.net.queue_add(conversation, text, self.turn_selection(), style, self.helper_selection(), references, first);
     }
 
     /// Sends a queued message now: the turn under way stops, and this one goes next.
@@ -3092,6 +3114,90 @@ impl App {
         }
     }
 
+    /// Scope key for the composer's `@` reference catalog.
+    pub fn reference_scope_key(&self) -> String {
+        let business = if self.general { "" } else { self.active.as_deref().unwrap_or("") };
+        let chat = self.chat_id.as_deref().unwrap_or("");
+        format!("{business}:{chat}")
+    }
+
+    /// Loads referenceable chats, campaigns and pages for the active scope when needed.
+    pub fn ensure_reference_catalog(&mut self) {
+        if self.screen != Screen::Workspace {
+            return;
+        }
+        let key = self.reference_scope_key();
+        if self.reference_catalog_scope.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.reference_catalog_scope = Some(key.clone());
+        self.reference_catalog = Load::Loading;
+        let business = if self.general { None } else { self.active.clone() };
+        self.net.composer_references(key, business, self.chat_id.clone());
+    }
+
+    /// Active `@query` token at the caret, unless Escape dismissed it at this offset.
+    pub fn reference_trigger(&self) -> Option<crate::composer_references::ReferenceTrigger> {
+        let edit = self.slot_composer();
+        let trigger = crate::composer_references::active_trigger(&edit.text, edit.focus)?;
+        if self.reference_dismissed == Some(trigger.start) {
+            return None;
+        }
+        Some(trigger)
+    }
+
+    /// Matching chats, campaigns and pages for the active `@` token.
+    pub fn reference_entries(&self) -> Vec<crate::composer_references::ReferenceItem> {
+        let Some(trigger) = self.reference_trigger() else {
+            return Vec::new();
+        };
+        let business = if self.general { None } else { self.active.as_deref() };
+        let fallback_campaigns = self.campaigns.ready().map(Vec::as_slice).unwrap_or(&[]);
+        crate::composer_references::filter_items(
+            self.reference_catalog.ready(),
+            &self.chats,
+            fallback_campaigns,
+            self.chat_id.as_deref(),
+            business,
+            &self.composer_references,
+            &trigger.query,
+        )
+    }
+
+    /// Attaches one `@` reference and removes the `@query` token from the composer.
+    pub fn choose_reference(&mut self, item: crate::composer_references::ReferenceItem, tx: &mut Tx) {
+        if self.composer_references.len() >= crate::composer_references::MAX_REFERENCES {
+            self.attach_error = Some(format!("You can reference up to {} items per message.", crate::composer_references::MAX_REFERENCES));
+            return;
+        }
+        if let Some(trigger) = self.reference_trigger() {
+            crate::composer_references::strip_trigger(self.slot_composer_mut(), &trigger);
+        }
+        if !self.composer_references.iter().any(|existing| existing.key() == item.key()) {
+            self.composer_references.push(item);
+        }
+        self.reference_index = 0;
+        self.reference_dismissed = None;
+        self.attach_error = None;
+        tx.focus(&self.composer_slot.key("composer-input"), false);
+    }
+
+    pub fn remove_reference(&mut self, index: usize) {
+        if index < self.composer_references.len() {
+            self.composer_references.remove(index);
+        }
+    }
+
+    /// Opens the `@` reference picker from the "+" Chat actions menu.
+    pub fn start_composer_reference(&mut self, tx: &mut Tx) {
+        self.chat_actions = false;
+        self.reference_dismissed = None;
+        self.reference_index = 0;
+        crate::composer_references::insert_trigger(self.slot_composer_mut());
+        self.ensure_reference_catalog();
+        tx.focus(&self.composer_slot.key("composer-input"), false);
+    }
+
     /// Runs a command, or types a playbook's prompt in for the person to read and send.
     pub fn choose_entry(&mut self, id: &str, tx: &mut Tx) {
         let Some(e) = self.menu_entries().into_iter().find(|e| e.id() == id) else { return };
@@ -3117,6 +3223,43 @@ impl App {
     pub fn composer_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         // ↑ in an empty composer brings back the last message you sent; ↑ and ↓
         // then step through the earlier ones, as a terminal does.
+        if let Some(trigger) = self.reference_trigger() {
+            if !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt {
+                let entries = self.reference_entries();
+                match ev.key {
+                    rune::Key::Down if !entries.is_empty() => {
+                        let n = entries.len();
+                        let at = self.reference_index.min(n - 1);
+                        self.reference_index = (at + 1) % n;
+                        tx.scroll_into_view(format!("reference-{}", entries[self.reference_index].key()));
+                        return true;
+                    }
+                    rune::Key::Up if !entries.is_empty() => {
+                        let n = entries.len();
+                        let at = self.reference_index.min(n - 1);
+                        self.reference_index = (at + n - 1) % n;
+                        tx.scroll_into_view(format!("reference-{}", entries[self.reference_index].key()));
+                        return true;
+                    }
+                    rune::Key::Tab if !entries.is_empty() => {
+                        let at = self.reference_index.min(entries.len() - 1);
+                        self.choose_reference(entries[at].clone(), tx);
+                        return true;
+                    }
+                    rune::Key::Enter if !ev.mods.shift && !entries.is_empty() => {
+                        let at = self.reference_index.min(entries.len() - 1);
+                        self.choose_reference(entries[at].clone(), tx);
+                        return true;
+                    }
+                    rune::Key::Escape => {
+                        self.reference_dismissed = Some(trigger.start);
+                        self.reference_index = 0;
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
         if self.composer_slot == ComposerSlot::Main && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && matches!(ev.key, rune::Key::Up | rune::Key::Down) && !self.composer.text.starts_with('/') {
             let sent: Vec<String> = self.transcript().into_iter().filter(|m| m.role == "user" && !m.text.trim().is_empty()).map(|m| m.text).collect();
             let browsing = self.history_at.is_some_and(|i| sent.iter().rev().nth(i).is_some_and(|t| *t == self.composer.text));
@@ -3506,7 +3649,7 @@ impl App {
         self.home = false;
         self.pin_latest_turn = true;
         self.turn = Turn::Working { message: text.clone(), request: None, progress: self.sent_progress(), started: std::time::Instant::now(), stopping: false };
-        let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), style: Some(self.prefs.response_style.key().to_string()), helpers: self.helper_selection(), viewing: self.viewing_artifacts() };
+        let out = crate::chat::Outgoing { message: text, selection: self.turn_selection(), attachments: std::mem::take(&mut self.attachments), references: std::mem::take(&mut self.composer_references), style: Some(self.prefs.response_style.key().to_string()), helpers: self.helper_selection(), viewing: self.viewing_artifacts() };
         self.attach_error = None;
         self.net.send(business, conversation, out);
         // The sent message and the bottom of the chat land at once, with no glide up.
@@ -3886,6 +4029,11 @@ impl App {
             }
             Reply::ChatWorkspace(id,result)=>self.apply_chat_workspace(id,result,tx),
             Reply::ChatOrganizationChanged(id,quiet,result)=>self.apply_chat_organization(id,quiet,result),
+            Reply::ComposerReferences(scope_key, result) => {
+                if self.reference_catalog_scope.as_deref() == Some(scope_key.as_str()) {
+                    self.reference_catalog = to_load(self.failed(result));
+                }
+            }
             Reply::Chats(r) => match self.failed(r) {
                 Ok(list) => {
                     if !self.chat_organization.loaded {self.chats=list;}

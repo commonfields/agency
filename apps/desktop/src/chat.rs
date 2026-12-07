@@ -259,6 +259,8 @@ pub struct Outgoing {
     pub message: String,
     pub selection: Option<Value>,
     pub attachments: Vec<Attachment>,
+    /// Chats, campaigns and pages attached from the composer's `@` picker.
+    pub references: Vec<crate::composer_references::ReferenceItem>,
     /// How the person wants answers written (friendly when absent).
     pub style: Option<String>,
     /// The model helpers run on, from Settings (`AgentMessageRequest.helpers`); None lets the agent choose.
@@ -1150,7 +1152,7 @@ impl Client {
     }
 
     /// Queues a message behind the turn (first: before the others); an idle chat sends it at once.
-    pub fn queue_add(&self, conversation: &str, text: &str, selection: Option<Value>, style: Option<String>, helpers: Option<Value>, first: bool) -> ApiResult<QueueChange> {
+    pub fn queue_add(&self, conversation: &str, text: &str, selection: Option<Value>, style: Option<String>, helpers: Option<Value>, references: &[crate::composer_references::ReferenceItem], first: bool) -> ApiResult<QueueChange> {
         // Sent as a turn would be: this app draws generated views.
         let mut body = json!({ "text": text, "surfaces": ["ui"] });
         if let Some(h) = helpers {
@@ -1161,6 +1163,9 @@ impl Client {
         }
         if let Some(s) = style {
             body["style"] = json!(s);
+        }
+        if !references.is_empty() {
+            body["references"] = json!(references.iter().map(|r| json!({ "kind": r.kind.as_str(), "id": r.id })).collect::<Vec<_>>());
         }
         if first {
             body["first"] = json!(true);

@@ -115,6 +115,8 @@ pub struct Message {
     pub origin: Option<crate::chat::Origin>,
     #[serde(default)]
     pub attachments: Vec<crate::chat::Attachment>,
+    #[serde(default)]
+    pub references: Vec<crate::composer_references::ReferenceItem>,
     /// What the person sent while this turn worked, that the run read.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -147,6 +149,7 @@ impl Message {
             inference: None,
             origin: None,
             attachments: Vec::new(),
+            references: Vec::new(),
             notes: Vec::new(),
             blanks: Vec::new(),
             plan: None,
@@ -1059,7 +1062,26 @@ impl Client {
         if !out.attachments.is_empty() {
             body["attachments"] = json!(out.attachments.iter().map(|a| {let mut value=json!({ "name": a.name, "type": a.kind, "text": if a.text.trim().is_empty() { a.name.clone() } else { a.text.clone() } });if let Some(image)=&a.image {value["image"]=json!(image);}if let Some(id)=&a.upload {value["upload"]=json!(id);}value}).collect::<Vec<_>>());
         }
+        if !out.references.is_empty() {
+            body["references"] = json!(out.references.iter().map(|r| json!({ "kind": r.kind.as_str(), "id": r.id })).collect::<Vec<_>>());
+        }
         self.post::<Value>(&path, body).map(|_| ())
+    }
+
+    pub fn composer_references(&self, business: Option<&str>, exclude_chat: Option<&str>) -> ApiResult<crate::composer_references::ReferenceCatalog> {
+        let mut params = Vec::new();
+        if let Some(b) = business {
+            params.push(format!("businessId={}", enc(b)));
+        }
+        if let Some(c) = exclude_chat {
+            params.push(format!("excludeConversationId={}", enc(c)));
+        }
+        let path = if params.is_empty() {
+            "/api/agent/references".to_string()
+        } else {
+            format!("/api/agent/references?{}", params.join("&"))
+        };
+        self.get(&path)
     }
 
     /// Uploads one prepared image or PDF; returns its ID and a line saying what it is.

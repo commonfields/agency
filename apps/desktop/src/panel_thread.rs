@@ -70,6 +70,7 @@ impl App {
             message: text.clone(),
             selection: self.turn_selection(),
             attachments: std::mem::take(&mut self.attachments),
+            references: std::mem::take(&mut self.composer_references),
             style: Some(self.prefs.response_style.key().to_string()),
             helpers: self.helper_selection(),
             viewing,

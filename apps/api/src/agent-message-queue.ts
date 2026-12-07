@@ -5,9 +5,10 @@
 // failing, holds the queue until the person resumes it; "send now" moves a
 // message to the front and stops the turn without holding.
 import { SqlClient } from "@effect/sql"
-import { HarnessSelection } from "@openrecord/contracts"
+import { AgentReference, HarnessSelection, MAX_AGENT_REFERENCES } from "@openrecord/contracts"
 import { Effect, Schema } from "effect"
 import { AgentRequestRefused, cancelAgentRequest, startQueuedMessages } from "./agent-request-queue.js"
+import { resolveComposerReferences } from "./composer-references.js"
 
 import { MAX_QUEUED } from "./agent-queue-limits.js"
 
@@ -18,6 +19,8 @@ const trimText = (raw: unknown) => typeof raw === "object" && raw !== null && ty
 const QueueInput = Schema.Struct({ text: Text, selection: Schema.optional(HarnessSelection), style: Schema.optional(Schema.Literal("friendly", "concise", "detailed")),
   surfaces: Schema.optional(Schema.Array(Schema.Literal("ui")).pipe(Schema.maxItems(4))),
   helpers: Schema.optional(Schema.Union(Schema.Literal("chat", "hosted"), HarnessSelection)),
+  references: Schema.optional(Schema.Array(AgentReference).pipe(Schema.maxItems(MAX_AGENT_REFERENCES),
+    Schema.filter(refs => new Set(refs.map(r => `${r.kind}:${r.id.toLowerCase()}`)).size === refs.length))),
   /** Goes before the others: a note the run never read is the person's next message. */
   first: Schema.optional(Schema.Boolean) })
 const EditInput = Schema.Struct({ text: Text })
@@ -30,7 +33,7 @@ export interface MessageQueue { readonly conversationId: string; readonly held: 
 /** Locks the member's own live chat, or refuses. */
 const lockConversation = (member: Member, conversationId: string) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const row = (yield* sql`SELECT id,queue_held_at FROM agent_conversations WHERE id=${conversationId} AND account_id=${member.accountId}
+  const row = (yield* sql`SELECT id,business_id,queue_held_at FROM agent_conversations WHERE id=${conversationId} AND account_id=${member.accountId}
     AND user_id=${member.userId} AND expires_at>now() FOR UPDATE`)[0]
   if (!row) return yield* refuse("NOT_FOUND")
   return row
@@ -61,10 +64,14 @@ export const queueMessage = (member: Member, conversationId: string, raw: unknow
   const input = yield* Schema.decodeUnknown(QueueInput, { onExcessProperty: "error" })(trimText(raw))
   const sql = yield* SqlClient.SqlClient
   const id = yield* sql.withTransaction(Effect.gen(function*() {
-    yield* lockConversation(member, conversationId)
+    const conv = yield* lockConversation(member, conversationId)
+    if (input.references?.length) {
+      const checked = yield* resolveComposerReferences({ accountId: member.accountId, userId: member.userId, businessId: conv["business_id"] === null ? null : String(conv["business_id"]) }, input.references)
+      if (!checked) return yield* refuse("NOT_FOUND")
+    }
     const stats = (yield* sql`SELECT count(*)::int AS n, coalesce(max(sort),0) AS last, coalesce(min(sort),1) AS head FROM agent_queued_messages WHERE conversation_id=${conversationId}`)[0]
     if (Number(stats?.["n"] ?? 0) >= MAX_QUEUED) return yield* refuse("QUEUE_FULL")
-    const payload = { message: input.text, ...(input.selection ? { selection: input.selection } : {}), ...(input.style ? { style: input.style } : {}), ...(input.surfaces ? { surfaces: input.surfaces } : {}), ...(input.helpers ? { helpers: input.helpers } : {}) }
+    const payload = { message: input.text, ...(input.selection ? { selection: input.selection } : {}), ...(input.style ? { style: input.style } : {}), ...(input.surfaces ? { surfaces: input.surfaces } : {}), ...(input.helpers ? { helpers: input.helpers } : {}), ...(input.references?.length ? { references: input.references } : {}) }
     const row = (yield* sql`INSERT INTO agent_queued_messages(account_id,user_id,conversation_id,sort,payload)
       VALUES (${member.accountId},${member.userId},${conversationId},${input.first ? Number(stats?.["head"] ?? 1) - 1 : Number(stats?.["last"] ?? 0) + 1},${JSON.stringify(payload)}::jsonb) RETURNING id`)[0]
     return String(row!["id"])

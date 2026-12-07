@@ -4,11 +4,12 @@ import { Cause, Data, Effect, Schema } from "effect"
 import { agentWorkflow, DEFAULT_RUN_BUDGET, handleAgentMessage, type AgentHistory, type RunBudget } from "./agent.js"
 import { finishRun, settleRuns, startRun, type RunJournal, type RunOutcome } from "./agent-run.js"
 import type { HarnessSelection } from "@openrecord/contracts"
-import { HarnessReasoningEffort, AgentImage, type AgentAttachment, type AgentMessageRequest, type AgentResponseStyle } from "@openrecord/contracts"
+import { HarnessReasoningEffort, AgentImage, type AgentAttachment, type AgentMessageRequest, type AgentReference, type AgentResponseStyle } from "@openrecord/contracts"
 import { AgentModelError } from "./agent-model.js"
 import { ArtifactRefSchema } from "./artifacts.js"
 import { markResumed, savePause } from "./agent-pause.js"
 import { resolveUploads } from "./agent-uploads.js"
+import { compactReferences, resolveComposerReferences, StoredReference, withReferences } from "./composer-references.js"
 
 export class AgentConversationRefused extends Data.TaggedError("AgentConversationRefused")<{
   readonly reason: "NOT_FOUND" | "BUSY" | "STALE"
@@ -34,7 +35,7 @@ const Activity = Schema.Union(
   Schema.Struct({ kind: Schema.Literal("tool"), tool: Schema.String, text: Schema.String.pipe(Schema.maxLength(500)), failed: Schema.optional(Schema.Boolean) }))
 const Attachment = Schema.Struct({ image: Schema.optional(AgentImage), name: Schema.String, type: Schema.String, text: Schema.String })
 const ContextUse = Schema.Struct({ historyChars: Schema.Number, budgetChars: Schema.Number, verbatim: Schema.Number, compacted: Schema.Number, omitted: Schema.Number })
-const Message = Schema.Struct({ context: Schema.optional(ContextUse), attachments: Schema.optional(Schema.Array(Attachment).pipe(Schema.maxItems(3))), activity: Schema.optional(Schema.Array(Activity).pipe(Schema.maxItems(24))), durationMs: Schema.optional(Schema.Number), role: Schema.Literal("user", "agent"), text: Schema.String, citations: Schema.optional(Schema.Array(Citation)), toolCalls: Schema.optional(Schema.Array(Schema.Struct({ tool: Schema.String, summary: Schema.String }))), run: Schema.optional(RunRef),
+const Message = Schema.Struct({ context: Schema.optional(ContextUse), attachments: Schema.optional(Schema.Array(Attachment).pipe(Schema.maxItems(10))), references: Schema.optional(Schema.Array(StoredReference).pipe(Schema.maxItems(6))), activity: Schema.optional(Schema.Array(Activity).pipe(Schema.maxItems(24))), durationMs: Schema.optional(Schema.Number), role: Schema.Literal("user", "agent"), text: Schema.String, citations: Schema.optional(Schema.Array(Citation)), toolCalls: Schema.optional(Schema.Array(Schema.Struct({ tool: Schema.String, summary: Schema.String }))), run: Schema.optional(RunRef),
   decisions: Schema.optional(Schema.Array(DecisionRef).pipe(Schema.maxItems(10))), tasks: Schema.optional(Schema.Array(TaskRef).pipe(Schema.maxItems(10))), artifacts: Schema.optional(Schema.Array(ArtifactRefSchema).pipe(Schema.maxItems(10))), origin: Schema.optional(MessageOrigin), notes: Schema.optional(Schema.Array(Schema.String).pipe(Schema.maxItems(10))), blanks: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, question: Schema.String, options: Schema.Array(Schema.String), assumed: Schema.String })).pipe(Schema.maxItems(3))), waiting: Schema.optional(Schema.Struct({ itemIds: Schema.Array(Schema.UUID) })), plan: Schema.optional(Schema.Struct({ steps: Schema.Array(Schema.Struct({ step: Schema.String, status: Schema.Literal("pending", "in_progress", "completed") })).pipe(Schema.maxItems(8)), note: Schema.optional(Schema.String) })), inference: Schema.optional(Schema.Struct({ provider: Schema.String, requestedModel: Schema.String, instanceId: Schema.optional(Schema.UUID), reasoningEffort: Schema.optional(HarnessReasoningEffort), usage: Schema.Array(Usage) })) })
 const Session = Schema.Struct({ parentSessionId: Schema.NullOr(Schema.UUID), title: Schema.NullOr(Schema.String), role: Schema.NullOr(Schema.String), depth: Schema.Number })
 const Conversation = Schema.Struct({ initialRequest: Schema.optional(Schema.NullOr(Schema.String)), id: Schema.UUID, messages: Schema.Array(Message), revision: Schema.Number, session: Schema.optional(Session),
@@ -294,6 +295,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
   readonly helpers?: AgentMessageRequest["helpers"]
   readonly surfaces?: ReadonlyArray<"ui"> | undefined
   readonly attachments?: ReadonlyArray<AgentAttachment> | undefined
+  readonly references?: ReadonlyArray<AgentReference> | undefined
   readonly viewing?: { readonly artifacts: ReadonlyArray<string> } | undefined
   /** Set when another session, not the operator, started this turn. */
   readonly origin?: MessageOrigin | undefined
@@ -302,7 +304,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
 }, respond: Responder<R> = plainResponder as unknown as Responder<R>, commitGuard: Effect.Effect<void, AgentModelError, SqlClient.SqlClient> = Effect.void, runBudget: RunBudget = DEFAULT_RUN_BUDGET) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
   const lease = randomUUID()
-  const digest = createHash("sha256").update(JSON.stringify({ message:body.message, selection:body.selection ?? null, ...(body.attachments?.length ? { attachments: body.attachments } : {}) })).digest("hex")
+  const digest = createHash("sha256").update(JSON.stringify({ message:body.message, selection:body.selection ?? null, ...(body.attachments?.length ? { attachments: body.attachments } : {}), ...(body.references?.length ? { references: body.references } : {}) })).digest("hex")
   const conversation = yield* sql.withTransaction(Effect.gen(function*() {
     yield* sql`DELETE FROM agent_conversations WHERE account_id = ${scope.accountId} AND user_id = ${scope.userId} AND expires_at <= now()`
     // All identity comes from the session and trusted route, never model input.
@@ -341,8 +343,16 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
   const { current } = conversation
   // Attached files reach the model in full on the turn they came with; later
   // turns see the start of each, so one large file never crowds out the chat.
-  const history = current.messages.map(m => m.attachments?.length
-    ? { ...m, text: withAttachments(m.text, m.attachments.map(f => f.image ? { ...f,text: "An image was attached on this earlier turn. Its bytes are not included in this history. Ask the user to attach it again if visual confirmation is needed." } : f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f)) } : m)
+  const history = current.messages.map(m => {
+    let text = m.text
+    if (m.attachments?.length) {
+      text = withAttachments(text, m.attachments.map(f => f.image ? { ...f,text: "An image was attached on this earlier turn. Its bytes are not included in this history. Ask the user to attach it again if visual confirmation is needed." } : f.text.length > HISTORY_FILE_CHARS ? { ...f, text: `${f.text.slice(0, HISTORY_FILE_CHARS)}\n[… the rest of this file was read on the turn it was attached]` } : f))
+    }
+    if (m.references?.length) {
+      text = withReferences(text, compactReferences(m.references))
+    }
+    return text === m.text ? m : { ...m, text }
+  })
     // What the person added while a turn worked belongs to that turn's request.
     .map(m => m.notes?.length ? { ...m, text: `${m.text}\n\nAdded while you were working:\n${m.notes.map(n => `«${n}»`).join("\n")}` } : m)
   if (current.initialRequest && history[0]?.text !== current.initialRequest) history.unshift({ role: "user",text: current.initialRequest })
@@ -362,12 +372,16 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
       : yield* resolveUploads({ accountId: scope.accountId, userId: scope.userId, businessId: scope.businessId }, body.attachments ?? [])
     // A file that is missing, expired or someone else's refuses the turn rather than being skipped.
     if (!files) return yield* Effect.fail(new AgentModelError({ reason: "UNAVAILABLE" }))
+    const resolvedReferences = yield* resolveComposerReferences(scope, body.references)
+    // A referenced chat, campaign or page that is missing or out of scope refuses the turn.
+    if (!resolvedReferences) return yield* Effect.fail(new AgentModelError({ reason: "UNAVAILABLE" }))
     const attachments = body.attachments?.length ? files.attachments : body.attachments
+    const references = resolvedReferences.length ? resolvedReferences : undefined
     const assertActive = Effect.gen(function*() {
       const active = yield* sql`SELECT id FROM agent_conversations WHERE id=${current.id} AND lease_id=${lease} AND lease_until>now()`
       if (!active.length) return yield* Effect.fail(new AgentModelError({ reason:"CANCELLED" }))
     }).pipe(Effect.mapError(e => e instanceof AgentModelError ? e : new AgentModelError({ reason:"UNAVAILABLE" })))
-    const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withViewing(withAttachments(body.message, attachments), body.viewing), history, body.selection, assertActive, journal,
+    const reply = yield* respond(scope.accountId, scope.userId, scope.businessId, withReferences(withViewing(withAttachments(body.message, attachments), body.viewing), references), history, body.selection, assertActive, journal,
       { images: attachments?.flatMap(f=>f.image ? [f.image] : []), media: files.media, conversationId: current.id, runId, depth: conversation.depth, origin: body.origin, selection: body.selection, deadline: Date.now() + TURN_LIMIT_MS,
         // The operator's first turn in a top-level chat also asks for a topic title.
         generateTitle: !current.title && conversation.depth === 0 && body.origin === undefined, style: body.style, surfaces: body.surfaces, helpers: body.helpers,
@@ -376,7 +390,7 @@ export const sendConversation = <R = Effect.Effect.Context<ReturnType<typeof han
     const run = { id: runId, status: "COMPLETED" as const, outcome: reply.outcome ?? "ANSWERED", gaps: reply.gaps ?? [] }
     // A paused turn's conversation is kept beside the reply, never in it.
     const { pause, ...shown } = reply
-    const messages = [...current.messages, { role: "user", text: body.message, ...(attachments?.length ? { attachments } : {}), ...(body.origin ? { origin: body.origin } : {}), ...(reply.notes?.length ? { notes: reply.notes.slice(0, 10) } : {}) }, { role: "agent", text: reply.reply, ...(pause ? { waiting: { itemIds: pause.itemIds } } : {}), citations: reply.citations, toolCalls: reply.toolCalls, ...(reply.decisions?.length ? { decisions: reply.decisions } : {}), ...(reply.tasks?.length ? { tasks: reply.tasks } : {}), ...(reply.artifacts?.length ? { artifacts: reply.artifacts } : {}), ...(reply.blanks?.length ? { blanks: reply.blanks } : {}), ...(reply.plan?.steps.length ? { plan: reply.plan } : {}), ...(reply.activity?.length ? { activity: reply.activity } : {}), ...(reply.durationMs !== undefined ? { durationMs: reply.durationMs } : {}), ...(reply.context ? { context: reply.context } : {}), run, inference: { provider: reply.provider, requestedModel: reply.requestedModel, usage: reply.usage, ...(body.selection ? { instanceId:body.selection.instanceId, ...(body.selection.reasoningEffort ? { reasoningEffort:body.selection.reasoningEffort } : {}) } : {}) } }].slice(-200)
+    const messages = [...current.messages, { role: "user", text: body.message, ...(attachments?.length ? { attachments } : {}), ...(references?.length ? { references } : {}), ...(body.origin ? { origin: body.origin } : {}), ...(reply.notes?.length ? { notes: reply.notes.slice(0, 10) } : {}) }, { role: "agent", text: reply.reply, ...(pause ? { waiting: { itemIds: pause.itemIds } } : {}), citations: reply.citations, toolCalls: reply.toolCalls, ...(reply.decisions?.length ? { decisions: reply.decisions } : {}), ...(reply.tasks?.length ? { tasks: reply.tasks } : {}), ...(reply.artifacts?.length ? { artifacts: reply.artifacts } : {}), ...(reply.blanks?.length ? { blanks: reply.blanks } : {}), ...(reply.plan?.steps.length ? { plan: reply.plan } : {}), ...(reply.activity?.length ? { activity: reply.activity } : {}), ...(reply.durationMs !== undefined ? { durationMs: reply.durationMs } : {}), ...(reply.context ? { context: reply.context } : {}), run, inference: { provider: reply.provider, requestedModel: reply.requestedModel, usage: reply.usage, ...(body.selection ? { instanceId:body.selection.instanceId, ...(body.selection.reasoningEffort ? { reasoningEffort:body.selection.reasoningEffort } : {}) } : {}) } }].slice(-200)
     const response = { ...shown, ...(pause ? { waiting: { itemIds: pause.itemIds } } : {}), title: current.title ?? reply.title ?? null, outcome: run.outcome, gaps: run.gaps, runId, conversationId: current.id, revision: current.revision + 1 }
     const updated = yield* sql.withTransaction(Effect.gen(function*() {
       // Background grants may be revoked while the model is answering. The
