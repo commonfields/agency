@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Google,
+    GitHub,
     GoogleAds,
     GoogleBusiness,
     Meta,
@@ -34,6 +35,7 @@ impl Kind {
     pub fn from_key(key: &str) -> Option<Self> {
         Some(match key {
             "google" => Self::Google,
+            "github" => Self::GitHub,
             "google_ads" => Self::GoogleAds,
             "google_business" => Self::GoogleBusiness,
             "meta" => Self::Meta,
@@ -74,6 +76,7 @@ impl Kind {
     pub fn key(self) -> &'static str {
         match self {
             Self::Google => "google",
+            Self::GitHub => "github",
             Self::GoogleAds => "google_ads",
             Self::GoogleBusiness => "google_business",
             Self::Meta => "meta",
@@ -99,6 +102,7 @@ impl Kind {
     pub fn path(self, business: &str) -> String {
         let b = enc(business);
         match self {
+            Self::GitHub => format!("/api/businesses/{b}/connections"),
             Self::Google => format!("/api/growth/clients/{b}/search-console"),
             Self::Stripe => format!("/api/revenue/clients/{b}"),
             Self::WordPress => format!("/api/businesses/{b}/wordpress"),
@@ -204,6 +208,26 @@ impl Client {
             return Ok(Detail { configured: true, connected: false, warning: Some(if kind == Kind::ResearchDataset { "Import aggregate numbers or human reference labels, without raw customer or contact data. They remain operator-reported evidence." } else { "Exports are written to Downloads as new CSV files; existing files are preserved. The API enforces business ownership and neutralizes spreadsheet formulas." }.into()), choices: vec![] });
         }
         let status: Value = self.get(&path)?;
+        if kind == Kind::GitHub {
+            let connector = items(&status, "connectors").iter().find(|c| c["id"] == "github");
+            let installed: Value = self.get("/api/github/installations")?;
+            let mut choices: Vec<Choice> = Vec::new();
+            for repository in items(&installed, "repositories") {
+                let installation = text(repository, "installationId");
+                let name = text(repository, "fullName");
+                if let Some(choice) = choices.iter_mut().find(|c| c.connection == installation) {
+                    choice.title.push_str(&format!(", {name}"));
+                } else {
+                    choices.push(Choice { connection: installation.clone(), id: installation, title: name, bound: true });
+                }
+            }
+            return Ok(Detail {
+                configured: connector.is_some_and(|c| c["state"] != "UNAVAILABLE" && c["method"] == "SIGN_IN"),
+                connected: connector.is_some_and(|c| c["state"] == "READY"),
+                choices,
+                warning: connector.map(|c| text(c, "detail")),
+            });
+        }
         if kind == Kind::Workflows {
             let choices = [items(&status,"workflows").iter().map(|v| Choice { id:text(v,"id"),connection:json!({"kind":"definition","value":v}).to_string(),title:text(v,"title"),bound:v["enabled"]==true }).collect::<Vec<_>>(),
                 items(&status,"runs").iter().map(|v| Choice { id:text(v,"id"),connection:json!({"kind":"run","value":v}).to_string(),title:text(v,"title"),bound:false }).collect()].concat();
@@ -463,6 +487,9 @@ impl Client {
             Action::Unbind(c) if kind == Kind::NativeActions => {let path=if c.connection.starts_with("mcp:") {format!("/api/businesses/{}/mcp-actions/{}",enc(business),enc(&c.id))}else{format!("{base}/{}",enc(&c.id))};self.call("DELETE",&path,None)?},
             Action::Unbind(c) if kind == Kind::NativeTools => self.call("DELETE", &format!("{base}/{}", enc(&c.id)), None)?,
             Action::Authorize => {
+                if kind == Kind::GitHub {
+                    return self.desktop_authorization(&format!("/api/businesses/{}/github/connect", enc(business)), json!({})).map(Outcome::Authorize);
+                }
                 let (path, body) = if kind == Kind::Google {
                     (
                         "/api/growth/ga4/connect",
@@ -533,6 +560,7 @@ impl Client {
                     json!({ "connectionId": c.connection, "externalId": c.id })
                 },
             )?,
+            Action::Unbind(c) if kind == Kind::GitHub => self.post(&format!("/api/github/installations/{}/disconnect", enc(&c.connection)), json!({}))?,
             Action::Unbind(c) => self.post(
                 &if kind == Kind::Google {
                     format!("{base}/binding/end")

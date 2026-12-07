@@ -7,3 +7,6 @@ import { Context } from "effect"
 import type { Session } from "@openrecord/db"
 
 export class SessionOverride extends Context.Tag("SessionOverride")<SessionOverride, Session>() {}
+
+/** Original live session row, supplied only for the verified desktop OAuth callback. */
+export class OAuthSessionId extends Context.Tag("OAuthSessionId")<OAuthSessionId, string>() {}

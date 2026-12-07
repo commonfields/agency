@@ -9,7 +9,7 @@ import { Ga4Provider, type TokenCipher } from "@openrecord/ga4"
 import { AdsProvider } from "@openrecord/ads"
 import { sessionTokenDigest } from "@openrecord/db"
 import { json } from "./record-routes.js"
-import { SessionOverride } from "./session-override.js"
+import { SessionOverride, OAuthSessionId } from "./session-override.js"
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex")
 const COOKIE = "or_desktop_oauth"
@@ -75,7 +75,7 @@ export const desktopOAuthCallback = <E, R>(callback: Effect.Effect<HttpServerRes
   const rows = yield* sql`UPDATE desktop_oauth_handoffs h SET consumed_at = now() FROM sessions s
     WHERE h.token_sha256 = ${digest(token)} AND h.state_sha256 = ${digest(state)} AND h.callback_path = ${url.pathname}
       AND h.session_id = s.id AND s.expires_at > now() AND h.expires_at > now() AND h.started_at IS NOT NULL AND h.consumed_at IS NULL
-    RETURNING s.user_id, s.account_id`
+    RETURNING s.id, s.user_id, s.account_id`
   if (!rows.length) return finish(false)
   // Use the ticket's original live session only for this callback invocation.
   // Existing account/state/PKCE checks still run inside the original callback.
@@ -86,10 +86,11 @@ export const desktopOAuthCallback = <E, R>(callback: Effect.Effect<HttpServerRes
   const result = yield* callback.pipe(
     Effect.provideService(HttpServerRequest.HttpServerRequest, scopedRequest),
     Effect.provideService(SessionOverride, session),
+    Effect.provideService(OAuthSessionId, String(rows[0]!["id"])),
     Effect.either,
   )
   if (result._tag === "Left") return finish(false)
   const location = result.right.headers["location"] ?? ""
   const status = new URL(location, "http://localhost").searchParams
-  return finish(["connected", "reconnected"].includes(status.get("google") ?? status.get("ga4") ?? status.get("ads") ?? ""))
+  return finish(["connected", "reconnected"].includes(status.get("github") ?? status.get("google") ?? status.get("ga4") ?? status.get("ads") ?? ""))
 })
