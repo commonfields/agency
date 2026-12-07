@@ -105,6 +105,10 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   tools: new Set(["list_connected_tools", "call_connected_tool", "prepare_connected_action", "read_connected_action"]),
   about: /\b(connected (tools?|servers?|apps?|actions?)|mcp|tool servers?|linear|jira|atlassian|confluence)\b/i,
   guidance: "",
+}, {
+  tools: new Set(["create_downloadable_file"]),
+  about: /\b(download\w*|export\w*|csv|json|tsv|yaml|xml|svg|spreadsheet|file|attachment|save as)\b/i,
+  guidance: "",
 }]
 /** The general turn's tools and instructions, with the contextual groups this conversation is about. */
 const generalPlan = (message: string, history: AgentHistory = []) => {
