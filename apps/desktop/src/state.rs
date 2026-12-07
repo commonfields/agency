@@ -3198,6 +3198,24 @@ impl App {
         tx.focus(&self.composer_slot.key("composer-input"), false);
     }
 
+    /// Saves an agent-generated file via the native macOS Save dialog.
+    pub fn save_generated_file(&mut self, file: crate::chat::GeneratedFileRef, tx: &mut Tx) {
+        let name = if file.name.trim().is_empty() { format!("export.{}", file.extension()) } else { file.name.clone() };
+        let ext = file.extension();
+        let options = rune::FileDialogOptions {
+            title: format!("Save {name}"),
+            file_name: Some(name.clone()),
+            ..Default::default()
+        }
+        .filter(file.kind_label(), &[ext]);
+        let id = file.id;
+        tx.save_file(options, move |s: &mut App, result, _tx| match result {
+            Ok(Some(path)) => s.net.save_generated_file(id, name, path),
+            Ok(None) => {}
+            Err(_) => s.notice = Some("The save dialog could not open.".into()),
+        });
+    }
+
     /// Runs a command, or types a playbook's prompt in for the person to read and send.
     pub fn choose_entry(&mut self, id: &str, tx: &mut Tx) {
         let Some(e) = self.menu_entries().into_iter().find(|e| e.id() == id) else { return };
@@ -4034,6 +4052,14 @@ impl App {
                     self.reference_catalog = to_load(self.failed(result));
                 }
             }
+            Reply::GeneratedFileSaved(name, result) => match self.failed(result) {
+                Ok(path) => {
+                    let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+                    self.notice = Some(format!("Saved {shown}."));
+                }
+                Err(e) if !e.is_empty() => self.notice = Some(e),
+                Err(_) => {}
+            },
             Reply::Chats(r) => match self.failed(r) {
                 Ok(list) => {
                     if !self.chat_organization.loaded {self.chats=list;}

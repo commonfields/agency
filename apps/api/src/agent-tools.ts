@@ -65,6 +65,8 @@ export interface AgentToolResult {
   readonly tasks?: ReadonlyArray<import("./agent-registry.js").TaskRef> | undefined
   /** Artifacts this call saved or changed; the chat draws each as a card that opens the viewer. */
   readonly artifacts?: ReadonlyArray<import("./artifacts.js").ArtifactRef> | undefined
+  /** Downloadable files this call saved; the chat draws each as a downloadable file card. */
+  readonly files?: ReadonlyArray<import("./agent-files.js").GeneratedFileRef> | undefined
   /** Private uploads produced by a tool for the model's next step. */
   readonly media?: ReadonlyArray<import("@openrecord/contracts").AgentMediaRef> | undefined
 }

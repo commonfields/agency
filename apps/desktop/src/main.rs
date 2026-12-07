@@ -219,6 +219,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-models-many", fixtures::agent_models_many),
     ("agent-commands", fixtures::agent_commands),
     ("agent-references", fixtures::agent_references),
+    ("agent-files", fixtures::agent_files),
     ("agent-actions", fixtures::agent_actions),
     ("agent-save-playbook", fixtures::agent_save_playbook),
     ("agent-share", fixtures::agent_share),

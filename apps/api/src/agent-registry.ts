@@ -46,6 +46,7 @@ import { campaignRevisionDeclarations, reviseCampaign } from "./campaign-revisio
 import { accountActionDeclarations, dispatchAccountAction } from "./account-actions.js"
 import { calendarDeclarations, dispatchCalendar } from "./content-calendar.js"
 import { artifactDeclarations, dispatchArtifact } from "./artifacts.js"
+import { dispatchGeneratedFile, generatedFileDeclarations } from "./agent-files.js"
 
 /** "record" saves unverified internal memory; "delegate" starts a helper turn. */
 export type ToolEffect = "read" | "propose" | "delegate" | "record"
@@ -102,6 +103,10 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     return { declaration, effect: reads ? "read" : "record", replay: reads ? "safe" : "deduplicated", scope: "general",
       run: (ctx, args) => dispatchArtifact(ctx, declaration.name, args) }
   }),
+  ...generatedFileDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "record", replay: "deduplicated", scope: "general",
+    run: (ctx, args) => dispatchGeneratedFile(ctx, args),
+  })),
   ...campaignRevisionDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
     run: (ctx, args) => reviseCampaign(ctx, args) })),
   ...campaignRunDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name.startsWith("read_") ? "read" : "record",

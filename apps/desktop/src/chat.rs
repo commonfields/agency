@@ -99,6 +99,69 @@ impl ArtifactRef {
     }
 }
 
+/// A downloadable file the agent generated during a turn (CSV, JSON, Markdown, etc.).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedFileRef {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub size_bytes: usize,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl GeneratedFileRef {
+    pub fn kind_label(&self) -> &'static str {
+        match self.mime_type.as_str() {
+            "text/csv" => "CSV",
+            "application/json" => "JSON",
+            "text/markdown" => "Markdown",
+            "text/html" => "HTML",
+            "application/xml" => "XML",
+            "text/yaml" => "YAML",
+            "text/tab-separated-values" => "TSV",
+            "image/svg+xml" => "SVG",
+            _ => "Text",
+        }
+    }
+
+    pub fn extension(&self) -> &'static str {
+        match self.mime_type.as_str() {
+            "text/csv" => "csv",
+            "application/json" => "json",
+            "text/markdown" => "md",
+            "text/html" => "html",
+            "application/xml" => "xml",
+            "text/yaml" => "yaml",
+            "text/tab-separated-values" => "tsv",
+            "image/svg+xml" => "svg",
+            _ => "txt",
+        }
+    }
+
+    pub fn size_label(&self) -> String {
+        if self.size_bytes >= 1_048_576 {
+            format!("{:.1} MB", self.size_bytes as f64 / 1_048_576.0)
+        } else if self.size_bytes >= 1024 {
+            format!("{:.1} KB", self.size_bytes as f64 / 1024.0)
+        } else {
+            format!("{} B", self.size_bytes)
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        let base = format!("{} · {}", self.kind_label(), self.size_label());
+        match self.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            Some(desc) => format!("{base} · {desc}"),
+            None => base,
+        }
+    }
+}
+
 /// A helper session a reply started or reports on.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct TaskRef {
