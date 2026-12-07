@@ -18,6 +18,8 @@ pub enum PublicationResult { Test(String), Inquiries(String), Withdrawn, Reporte
 pub enum UploadSource { Path(std::path::PathBuf), Image(String, Vec<u8>) }
 
 pub enum Reply {
+    ChatWorkspace(String,ApiResult<crate::chat_organization::Workspace>),
+    ChatOrganizationChanged(String,bool,ApiResult<()>),
     AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
     BrowserImportReadFailed(String,String,String),
     BrowserRecordingSaved(ApiResult<()>),
@@ -313,6 +315,12 @@ impl Net {
         });
     }
 
+    pub fn chat_workspace(&self,id:String,status:crate::chat_organization::ListStatus,business:Option<String>) {
+        self.spawn(move|c,send|send(Reply::ChatWorkspace(id,c.chat_workspace(status,business.as_deref()))));
+    }
+    pub fn organize_chat(&self,id:String,command:serde_json::Value,quiet:bool) {
+        self.spawn(move|c,send|send(Reply::ChatOrganizationChanged(id,quiet,c.organize_chat(command))));
+    }
     pub fn chats(&self) {
         self.spawn(|c, send| send(Reply::Chats(c.chats())));
     }

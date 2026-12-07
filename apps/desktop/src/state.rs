@@ -187,6 +187,7 @@ pub enum Menu {
     HelperModel,
     Reasoning,
     ChatFilter,
+    ChatActions,
     /// The AI answers toolbar's model, fact and sort pickers.
     IssueModel,
     IssueFact,
@@ -224,6 +225,7 @@ pub enum SettingsPage {
     Privacy,
     About,
     Diagnostics,
+    Chats,
 }
 
 impl SettingsPage {
@@ -238,6 +240,7 @@ impl SettingsPage {
             Self::Privacy => "Privacy and data",
             Self::About => "About",
             Self::Diagnostics => "Diagnostics",
+            Self::Chats => "Chats and views",
         }
     }
     pub fn description(self) -> &'static str {
@@ -251,6 +254,7 @@ impl SettingsPage {
             Self::Privacy => "What leaves this app, and what is kept.",
             Self::About => "Version and build information.",
             Self::Diagnostics => "Service status and queued work for your sign-in.",
+            Self::Chats => "Saved chat views, snooze durations and sidebar ordering.",
         }
     }
     pub fn key(self) -> &'static str {
@@ -264,6 +268,7 @@ impl SettingsPage {
             Self::Privacy => "privacy",
             Self::About => "about",
             Self::Diagnostics => "diagnostics",
+            Self::Chats => "chats",
         }
     }
 }
@@ -717,6 +722,7 @@ pub struct App {
     pub show_archived: bool,
     pub archived: Load<Vec<ChatSummary>>,
     pub chat_filter: Option<String>,
+    pub chat_organization: crate::chat_organization::Organization,
     /// Settings, when open, and what it shows.
     pub settings: Option<SettingsPage>,
     pub settings_query: TextEdit,
@@ -989,6 +995,7 @@ impl App {
             show_archived: false,
             archived: Load::Idle,
             chat_filter: None,
+            chat_organization: Default::default(),
             settings: None,
             settings_query: TextEdit::new(""),
             system_status: Load::Idle,
@@ -2321,6 +2328,7 @@ impl App {
     }
 
     pub fn open_chat(&mut self, chat: &ChatSummary) {
+        self.chat_organization.read_on_open=chat.organization.as_ref().map(|o|(chat.id.clone(),o.revision));
         if let Some(b) = chat.business_id.clone() {
             if self.active.as_deref() != Some(b.as_str()) {
                 self.select_business(&b);
@@ -2502,6 +2510,7 @@ impl App {
     fn load_settings(&mut self, page: SettingsPage) {
         match page {
             SettingsPage::Diagnostics => self.refresh_system_status(),
+            SettingsPage::Chats => self.refresh_chat_workspace(),
             SettingsPage::Account => {
                 self.identity = keep_or_load(&self.identity);
                 self.net.identity();
@@ -2624,16 +2633,35 @@ impl App {
         self.prefs.save();
     }
 
-    /// Sidebar order: saved `chat_order`, then any new chats by recency.
-    pub fn ordered_chats<'a>(&self, source: impl IntoIterator<Item = &'a crate::api::ChatSummary>) -> Vec<&'a crate::api::ChatSummary> {
-        let source: Vec<_> = source.into_iter().collect();
+    /// Server order, or the legacy local order until saved; remaining chats use recency.
+    pub fn ordered_chats<'a>(
+        &self,
+        source: impl IntoIterator<Item = &'a crate::api::ChatSummary>,
+    ) -> Vec<&'a crate::api::ChatSummary> {
+        let mut source: Vec<_> = source.into_iter().collect();
+        if self.chat_organization.status == crate::chat_organization::ListStatus::Snoozed {
+            source.sort_by_key(|c| {
+                c.organization
+                    .as_ref()
+                    .and_then(|o| o.snoozed_until.as_deref())
+            });
+            return source;
+        }
         let mut out = Vec::with_capacity(source.len());
-        for id in &self.prefs.chat_order {
+        let order = if !self.chat_organization.preferences.order_initialized {
+            &self.prefs.chat_order
+        } else {
+            &self.chat_organization.preferences.ordered_ids
+        };
+        for id in order {
             if let Some(c) = source.iter().find(|c| c.id == *id) {
                 out.push(*c);
             }
         }
-        let mut rest: Vec<_> = source.into_iter().filter(|c| !self.prefs.chat_order.contains(&c.id)).collect();
+        let mut rest: Vec<_> = source
+            .into_iter()
+            .filter(|c| !order.contains(&c.id))
+            .collect();
         rest.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         out.extend(rest);
         out
@@ -2645,15 +2673,33 @@ impl App {
 
     /// Moves a chat within its business folder after a drag (positive `dy` moves up).
     pub fn reorder_chat(&mut self, id: &str, dy: f32) {
+        if self.chat_organization.mutation.is_some()
+            || self.chat_organization.has_more
+            || self.chat_organization.status == crate::chat_organization::ListStatus::Snoozed
+        {
+            return;
+        }
         const THRESHOLD: f32 = 14.0;
         if dy.abs() < THRESHOLD {
             return;
         }
-        let Some(chat) = self.chats.iter().find(|c| c.id == id) else { return };
+        let Some(chat) = self.chats.iter().find(|c| c.id == id) else {
+            return;
+        };
         let biz = Self::chat_business_key(chat);
-        let group: Vec<_> = self.chats.iter().filter(|c| Self::chat_business_key(c) == biz).collect();
-        let mut order: Vec<String> = self.ordered_chats(group.iter().copied()).into_iter().map(|c| c.id.clone()).collect();
-        let Some(pos) = order.iter().position(|x| x == id) else { return };
+        let group: Vec<_> = self
+            .chats
+            .iter()
+            .filter(|c| Self::chat_business_key(c) == biz)
+            .collect();
+        let mut order: Vec<String> = self
+            .ordered_chats(group.iter().copied())
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let Some(pos) = order.iter().position(|x| x == id) else {
+            return;
+        };
         let to = if dy > 0.0 {
             pos.saturating_sub(1)
         } else {
@@ -2664,18 +2710,20 @@ impl App {
         }
         let moved = order.remove(pos);
         order.insert(to, moved);
-        let anchor = self
-            .prefs
-            .chat_order
+        let mut next: Vec<String> = self
+            .ordered_chats(self.chats.iter())
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let slots: Vec<usize> = next
             .iter()
-            .position(|id| order.iter().any(|x| x == id))
-            .unwrap_or(self.prefs.chat_order.len());
-        let mut next: Vec<String> = self.prefs.chat_order.iter().filter(|id| !order.iter().any(|x| *id == x)).cloned().collect();
-        for (i, id) in order.iter().enumerate() {
-            next.insert(anchor + i, id.clone());
+            .enumerate()
+            .filter_map(|(i, id)| order.contains(id).then_some(i))
+            .collect();
+        for (slot, id) in slots.into_iter().zip(order) {
+            next[slot] = id;
         }
-        self.prefs.chat_order = next;
-        self.prefs.save();
+        self.send_chat_organization(serde_json::json!({"kind":"ORDER","expectedRevision":self.chat_organization.preferences.revision,"ids":next}),false);
     }
 
     pub fn toggle_chat_group(&mut self, key: &str) {
@@ -3471,6 +3519,7 @@ impl App {
     /// Applies the replies that have landed; true when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         self.poll_agent_browser(tx);
+        self.poll_chat_organization(tx);
         if let Some((key, channel)) = self.connect_signin.clone() {
             match crate::native_preview::authorization_result() {
                 0 => tx.wake_after(std::time::Duration::from_millis(500)),
@@ -3835,8 +3884,13 @@ impl App {
                     self.archived_businesses = list;
                 }
             }
+            Reply::ChatWorkspace(id,result)=>self.apply_chat_workspace(id,result,tx),
+            Reply::ChatOrganizationChanged(id,quiet,result)=>self.apply_chat_organization(id,quiet,result),
             Reply::Chats(r) => match self.failed(r) {
-                Ok(list) => self.chats = list,
+                Ok(list) => {
+                    if !self.chat_organization.loaded {self.chats=list;}
+                    self.refresh_chat_workspace();
+                },
                 Err(e) if !e.is_empty() => self.notice = Some(e),
                 Err(_) => {}
             },
@@ -4137,6 +4191,9 @@ impl App {
             Reply::Conversation(b, r) if self.chat_scope().as_deref() == Some(b.as_str()) => {
                 if let Ok(Some(c)) = &r {
                     self.refresh_open_artifacts(c);
+                    if self.chat_id.as_ref()==Some(&c.id)&&self.chat_organization.read_on_open.as_ref().is_some_and(|(id,_)|id==&c.id) {
+                        if let Some((id,revision))=self.chat_organization.read_on_open.take(){self.send_chat_organization(serde_json::json!({"kind":"READ","id":id,"expectedRevision":revision,"throughRevision":c.revision}),true);}
+                    }
                 }
                 self.syncing = false;
                 self.synced_at = std::time::Instant::now();

@@ -30,6 +30,7 @@ fn ago(minutes: i64) -> Option<String> {
 
 fn chat(id: &str, b: &Business, title: &str, minutes: i64, working: bool) -> ChatSummary {
     ChatSummary {
+        organization: None,
         id: id.into(),
         business_id: Some(b.id.clone()),
         business_name: b.name.clone(),
@@ -1765,3 +1766,42 @@ pub fn recurring_tasks(s: &mut App) {
     s.settings = Some(crate::state::SettingsPage::Tasks);
 }
 pub fn settings_shortcuts(s: &mut App) { settings(s,crate::state::SettingsPage::Shortcuts); }
+
+/// Durable organization controls with local-only sample data.
+pub fn chat_organization(s: &mut App) {
+    agent(s);
+    s.chat_organization.loaded = true;
+    if let Some(chat) = s.chats.first_mut() {
+        chat.organization = Some(crate::chat_organization::ChatOrganization {
+            revision: 0,
+            conversation_revision: 2,
+            unread: true,
+            snoozed_until: None,
+        });
+    }
+    s.chat_organization.preferences.views = vec![crate::chat_organization::SavedView {
+        id: "TEST-unread".into(),
+        name: "Unread client work".into(),
+        status: crate::chat_organization::ListStatus::Unread,
+        business_id: None,
+    }];
+}
+pub fn chat_organization_menu(s: &mut App) {
+    chat_organization(s);
+    s.chat_organization.actions = s.chats.first().map(|c| c.id.clone());
+    s.menu = Some(crate::state::Menu::ChatActions);
+}
+pub fn chat_organization_settings(s: &mut App) {
+    chat_organization(s);
+    s.settings = Some(crate::state::SettingsPage::Chats);
+}
+pub fn chat_organization_snoozed(s: &mut App) {
+    chat_organization(s);
+    s.chat_organization.status = crate::chat_organization::ListStatus::Snoozed;
+    s.chats.truncate(1);
+    if let Some(chat) = s.chats.first_mut() {
+        if let Some(org) = chat.organization.as_mut() {
+            org.snoozed_until = ago(-60);
+        }
+    }
+}

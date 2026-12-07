@@ -419,6 +419,7 @@ pub fn matching_pages(query: &str) -> Vec<crate::state::SettingsPage> {
             "privacy data credential retention processing delete",
         ),
         (SettingsPage::About, "version build OpenRecord information"),
+        (SettingsPage::Chats,"chat snooze unread saved view sort order triage preset duration"),
         (SettingsPage::Diagnostics, "health status worker browser database heartbeat queue interrupted troubleshooting"),
     ];
     entries

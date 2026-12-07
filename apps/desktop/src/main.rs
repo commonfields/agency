@@ -28,6 +28,7 @@ mod channel_marks;
 mod channel_status;
 mod channel_setup;
 mod chat;
+mod chat_organization;
 mod campaign_edit;
 mod decisions;
 mod dictation;
@@ -236,6 +237,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("agent-compose", fixtures::agent_compose),
     ("agent-archived", fixtures::agent_archived),
     ("overview-agent", fixtures::overview_agent),
+    ("chat-organization",fixtures::chat_organization_menu),
+    ("chat-snoozed",fixtures::chat_organization_snoozed),
+    ("settings-chat-views",fixtures::chat_organization_settings),
     ("settings-general", fixtures::settings_general),
     ("settings-search", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("Jira");}),
     ("settings-search-empty", |s| {fixtures::settings_general(s);s.settings_query=rune::TextEdit::new("unknown control");}),

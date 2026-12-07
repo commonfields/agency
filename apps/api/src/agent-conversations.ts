@@ -133,10 +133,11 @@ export type ConversationSummary = {
   readonly providers: ReadonlyArray<string>
   /** When the person archived it, or null while it is in the history. */
   readonly archivedAt: string | null
+  readonly organization: {readonly revision:number;readonly unread:boolean;readonly snoozedUntil:string|null;readonly conversationRevision:number}
 }
-export const listConversations = (scope: { readonly accountId: string; readonly userId: string }, archived = false) => Effect.gen(function*() {
+export const listConversations = (scope: { readonly accountId: string; readonly userId: string }, archived = false, options: {readonly status?:import("./chat-organization.js").ChatListStatus;readonly businessId?:string|null;readonly limit?:number;readonly rootOnly?:boolean} = {}) => Effect.gen(function*() {
   const sql = yield* SqlClient.SqlClient
-  const rows = yield* sql`SELECT c.id, c.business_id, b.name, (rp.business_id IS NOT NULL) AS is_client, c.updated_at, c.last_reply->>'title' AS generated_title, c.last_reply ? 'title' AS has_title_metadata,
+  const rows = yield* sql`SELECT c.id, c.business_id, c.revision,c.organization_revision,c.snoozed_until,(c.manually_unread OR c.read_through_revision<c.revision) AS unread, b.name, (rp.business_id IS NOT NULL) AS is_client, c.updated_at, c.last_reply->>'title' AS generated_title, c.last_reply ? 'title' AS has_title_metadata,
       c.parent_conversation_id, c.task_title, c.task_role, (c.lease_until > now() OR EXISTS (SELECT 1 FROM agent_request_jobs j WHERE j.conversation_id = c.id
         AND j.status IN ('QUEUED','RUNNING') AND (j.expires_at IS NULL OR j.expires_at > now()))) AS working, c.user_archived_at,
       jsonb_array_length(c.messages) AS message_count,
@@ -151,6 +152,7 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
     LEFT JOIN businesses b ON b.id = c.business_id AND b.account_id = c.account_id
     JOIN account_users au ON au.account_id = c.account_id AND au.user_id = c.user_id
     LEFT JOIN record_profiles rp ON rp.business_id = c.business_id
+    LEFT JOIN chat_list_preferences lp ON lp.account_id=c.account_id AND lp.user_id=c.user_id
     WHERE c.account_id = ${scope.accountId} AND c.user_id = ${scope.userId}
       AND c.expires_at > now()
       -- A chat shows from its first message: stored, or still being answered.
@@ -159,7 +161,14 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
       -- Setup's own drafting run (its instructions and a JSON brief) is not a chat the person had.
       AND NOT EXISTS (SELECT 1 FROM business_setups s WHERE s.draft_conversation_id = c.id)
       AND (c.user_archived_at IS NOT NULL) = ${archived}
-    ORDER BY c.updated_at DESC LIMIT ${archived ? 100 : 30}`
+      AND (${options.rootOnly??false}=false OR c.depth=0)
+      AND (${options.businessId??null}::uuid IS NULL OR c.business_id=${options.businessId??null}::uuid)
+      AND (${options.status??"ALL"}='ALL'
+        OR (${options.status??"ALL"}='ACTIVE' AND (c.snoozed_until IS NULL OR c.snoozed_until<=now()))
+        OR (${options.status??"ALL"}='SNOOZED' AND c.snoozed_until>now())
+        OR (${options.status??"ALL"}='UNREAD' AND (c.manually_unread OR c.read_through_revision<c.revision) AND (c.snoozed_until IS NULL OR c.snoozed_until<=now())))
+    ORDER BY CASE WHEN ${options.status??"ALL"}='SNOOZED' THEN c.snoozed_until END ASC NULLS LAST,
+      array_position(lp.ordered_ids,c.id) ASC NULLS LAST,c.updated_at DESC,c.id LIMIT ${options.limit??(archived?100:30)}`
   return rows.map((r): ConversationSummary => ({
     id: String(r["id"]),
     businessId: r["business_id"] === null ? null : String(r["business_id"]), businessName: r["business_id"] === null ? "General chat" : String(r["name"]), isClient: r["is_client"] === true,
@@ -170,6 +179,7 @@ export const listConversations = (scope: { readonly accountId: string; readonly 
     role: r["task_role"] === null ? null : String(r["task_role"]), working: r["working"] === true,
     provider: r["last_provider"] === null || r["last_provider"] === undefined ? null : String(r["last_provider"]),
     providers: Array.isArray(r["providers"]) ? (r["providers"] as unknown[]).map(String).slice(0, 8) : [],
+    organization:{revision:Number(r["organization_revision"]),unread:r["unread"]===true,conversationRevision:Number(r["revision"]),snoozedUntil:r["snoozed_until"]===null?null:new Date(String(r["snoozed_until"])).toISOString()},
     archivedAt: r["user_archived_at"] === null || r["user_archived_at"] === undefined ? null : new Date(r["user_archived_at"] as string | Date).toISOString(),
   }))
 })

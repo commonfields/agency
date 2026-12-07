@@ -71,6 +71,8 @@ pub struct Business {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSummary {
+    #[serde(default)]
+    pub organization: Option<crate::chat_organization::ChatOrganization>,
     pub id: String,
     pub business_id: Option<String>,
     pub business_name: String,
