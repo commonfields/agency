@@ -38,6 +38,7 @@ const META: Readonly<Record<string, Meta>> = {
   check_prospect_websites: { ns:"work",title:"Check prospects' own websites for what they need",not:"Not proof a feature is missing elsewhere; published emails are not permission to contact.",evidence:["observation"] },
   prepare_outreach_email: { ns:"work",title:"Prepare an exact email for approval",not:"Not permission to send. Requires operator-recorded opt-in and approval.",evidence:["proposal"] },
   create_artifact: { ns: "work", title: "Write and save a finished piece of work", not: "Not for changing an existing artifact (edit_artifact), a campaign plan (record_campaign_draft) or publishing (prepare_wordpress_change, prepare_page_change).", evidence: ["draft"] },
+  create_downloadable_file: { ns: "work", title: "Save a downloadable file attachment", not: "Not for rendered marketing pages (create_artifact) or publishing external changes.", evidence: ["draft"] },
   edit_artifact: { ns: "work", title: "Change a saved artifact as a new version", not: "Not for a new piece (create_artifact) or for publishing it.", evidence: ["draft"] },
   read_artifact: { ns: "work", title: "Read a saved artifact's content", not: "Not for the list of artifacts (list_artifacts) or as evidence about the business.", evidence: ["none"] },
   list_artifacts: { ns: "work", title: "List saved artifacts", not: "Not for proposals waiting for approval (read_proposals) or campaigns (read_marketing_campaigns).", evidence: ["none"] },

@@ -106,6 +106,8 @@ pub struct Message {
     #[serde(default)]
     pub artifacts: Vec<crate::chat::ArtifactRef>,
     #[serde(default)]
+    pub files: Vec<crate::chat::GeneratedFileRef>,
+    #[serde(default)]
     pub run: Option<crate::chat::RunRef>,
     #[serde(default, rename = "durationMs")]
     pub duration_ms: Option<i64>,
@@ -144,6 +146,7 @@ impl Message {
             decisions: Vec::new(),
             tasks: Vec::new(),
             artifacts: Vec::new(),
+            files: Vec::new(),
             run: None,
             duration_ms: None,
             inference: None,
@@ -1884,5 +1887,33 @@ impl Client {
         if response.content_type()!="video/webm"{return Err(ApiError::Decode("Invalid recording format".into()))}
         let mut bytes=Vec::new();response.into_reader().take(33_554_433).read_to_end(&mut bytes).map_err(|_|ApiError::Decode("Recording download failed".into()))?;
         if bytes.len()>33_554_432 || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]){return Err(ApiError::Decode("Invalid or oversized recording".into()))}Ok(bytes)
+    }
+
+    pub(crate) fn generated_file_bytes(&self, id: &str) -> ApiResult<Vec<u8>> {
+        use std::io::Read;
+        let path = format!("/api/agent/files/{}/download", enc(id));
+        let mut request = self.agent.get(&format!("{}{}", self.base, path));
+        if let Some(session) = self.session() {
+            request = request.set("Cookie", &format!("{SESSION_COOKIE}={session}"));
+        }
+        let response = match request.call() {
+            Ok(value) => value,
+            Err(ureq::Error::Status(401, _)) => {
+                self.forget_session();
+                return Err(ApiError::Unauthorized);
+            }
+            Err(ureq::Error::Status(code, _)) => return Err(ApiError::Status(code, "File unavailable".into())),
+            Err(_) => return Err(ApiError::Offline("File download failed".into())),
+        };
+        let mut bytes = Vec::new();
+        response
+            .into_reader()
+            .take(5_242_881)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ApiError::Decode("File download failed".into()))?;
+        if bytes.is_empty() || bytes.len() > 5_242_880 {
+            return Err(ApiError::Decode("Invalid or oversized file".into()));
+        }
+        Ok(bytes)
     }
 }

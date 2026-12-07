@@ -446,6 +446,31 @@ pub fn agent_references(s: &mut App) {
     s.reference_index = 1;
 }
 
+/// An agent reply carrying downloadable generated files (CSV + JSON).
+pub fn agent_files(s: &mut App) {
+    agent(s);
+    if let Load::Ready(conv) = &mut s.conversation {
+        if let Some(last) = conv.messages.iter_mut().rev().find(|m| m.role == "agent") {
+            last.files = vec![
+                crate::chat::GeneratedFileRef {
+                    id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into(),
+                    name: "pricing-queries-q4.csv".into(),
+                    mime_type: "text/csv".into(),
+                    size_bytes: 18_420,
+                    description: Some("Top 250 non-brand search queries".into()),
+                },
+                crate::chat::GeneratedFileRef {
+                    id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb".into(),
+                    name: "competitor-comparison.json".into(),
+                    mime_type: "application/json".into(),
+                    size_bytes: 4_128,
+                    description: Some("Structured pricing matrix".into()),
+                },
+            ];
+        }
+    }
+}
+
 /// The "+" menu open over the composer.
 pub fn agent_actions(s: &mut App) {
     agent(s);

@@ -21,6 +21,7 @@ pub enum Reply {
     ChatWorkspace(String,ApiResult<crate::chat_organization::Workspace>),
     ChatOrganizationChanged(String,bool,ApiResult<()>),
     ComposerReferences(String,ApiResult<crate::composer_references::ReferenceCatalog>),
+    GeneratedFileSaved(String,ApiResult<std::path::PathBuf>),
     AgentBrowser(String,String,ApiResult<crate::agent_browser::Snapshot>),
     BrowserImportReadFailed(String,String,String),
     BrowserRecordingSaved(ApiResult<()>),
@@ -324,6 +325,14 @@ impl Net {
     }
     pub fn composer_references(&self,scope_key:String,business:Option<String>,exclude_chat:Option<String>) {
         self.spawn(move|c,send|send(Reply::ComposerReferences(scope_key,c.composer_references(business.as_deref(),exclude_chat.as_deref()))));
+    }
+    pub fn save_generated_file(&self, id: String, name: String, path: std::path::PathBuf) {
+        self.spawn(move |c, send| {
+            let result = c.generated_file_bytes(&id).and_then(|bytes| {
+                crate::agent_browser::write_recording(&path, &bytes).map(|()| path)
+            });
+            send(Reply::GeneratedFileSaved(name, result));
+        });
     }
     pub fn chats(&self) {
         self.spawn(|c, send| send(Reply::Chats(c.chats())));

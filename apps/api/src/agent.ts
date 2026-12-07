@@ -33,6 +33,7 @@ import { declareTools, detailNames, hasCard, hasLazySchema, TOOL_DETAILS, toolDe
 import { connectionGaps, decideTurn, type Prefetch, type TurnDecision } from "./agent-decision.js"
 import { capabilityNote, CapabilitySearch, capabilityStats, FIND_CAPABILITIES, matchCapabilities, rankCapabilities, type CapabilityStats } from "./capabilities/discovery.js"
 import { mergeArtifacts, type ArtifactRef } from "./artifacts.js"
+import { mergeGeneratedFiles, type GeneratedFileRef } from "./agent-files.js"
 import { recordMissingCapability } from "./capability-signals.js"
 import { inlineMedia, inputMedia, mediaBytes } from "./agent-media.js"
 
@@ -289,6 +290,7 @@ export const runConversation = (input: {
   const decisions: DecisionRef[] = []
   const tasks: TaskRef[] = []
   const artifacts: ArtifactRef[] = []
+  const files: GeneratedFileRef[] = []
   const activity: AgentActivity[] = []
   // Notes the person sent mid-turn that this run read, in order.
   const notesRead: string[] = []
@@ -477,7 +479,7 @@ export const runConversation = (input: {
       if (!reply) return yield* Effect.fail(new AgentModelError({ reason: "MALFORMED" }))
       const outcome: RunOutcome = gaps.length ? "ANSWERED_WITH_GAPS" : "ANSWERED"
       yield* journal.record("VERIFICATION", { passed: gaps.length === 0, missing, gaps, outcome })
-      return { reply, toolCalls, citations: [...citations.values()], usage, outcome, gaps, decisions: mergeDecisions(decisions), tasks: mergeTasks(tasks), artifacts: mergeArtifacts(artifacts),
+      return { reply, toolCalls, citations: [...citations.values()], usage, outcome, gaps, decisions: mergeDecisions(decisions), tasks: mergeTasks(tasks), artifacts: mergeArtifacts(artifacts), files: mergeGeneratedFiles(files),
         activity: activity.slice(-MAX_ACTIVITY), durationMs: Date.now() - startedAt, ...(notesRead.length ? { notes: notesRead } : {}), ...(blanks.length ? { blanks } : {}), ...(plan ? { plan } : {}),
         context: { historyChars: built.historyChars, budgetChars: built.budgetChars, verbatim: built.verbatimMessages, compacted: built.compactedMessages, omitted: built.omittedMessages } }
     }
@@ -606,6 +608,7 @@ export const runConversation = (input: {
       decisions.push(...(result.right.decisions ?? []))
       tasks.push(...(result.right.tasks ?? []))
       artifacts.push(...(result.right.artifacts ?? []))
+      files.push(...(result.right.files ?? []))
       const blank = call.name === LEAVE_BLANK && blanks.length < MAX_BLANKS_PER_REPLY ? blankOf(result.right) : undefined
       if (blank) blanks.push(blank)
       const shown = call.name === UPDATE_PLAN ? planOf(result.right) : undefined
@@ -614,6 +617,7 @@ export const runConversation = (input: {
         citations: result.right.citations.slice(0, 20).map(c => ({ kind: c.kind, id: c.id, text: c.text.slice(0, 140) })),
         ...(effect === "propose" || effect === "record" ? { receipt: proposalReceipt(result.right) } : {}),
         ...(result.right.artifacts?.length ? { artifacts: result.right.artifacts } : {}),
+        ...(result.right.files?.length ? { files: result.right.files } : {}),
         ...(effect === "delegate" ? { receipt: proposalReceipt(result.right), ...(result.right.decisions?.length ? { decisions: result.right.decisions } : {}),
           // The helpers it started, so the chat can show them while the turn still runs.
           ...(result.right.tasks?.length ? { tasks: result.right.tasks } : {}) } : {}) })
@@ -631,7 +635,7 @@ export const runConversation = (input: {
       const reply = said || `I've saved ${pauseFor.length === 1 ? "this" : "these"} for your decision and will carry on from here once you decide.`
       const pause: Pause = { itemIds: pauseFor, checkpoint: { contents: [...contents], results } }
       yield* journal.record("VERIFICATION", { passed: gaps.length === 0, gaps, outcome: gaps.length ? "ANSWERED_WITH_GAPS" : "ANSWERED", paused: true })
-      return { reply, toolCalls, citations: [...citations.values()], usage, outcome: (gaps.length ? "ANSWERED_WITH_GAPS" : "ANSWERED") as RunOutcome, gaps, decisions: mergeDecisions(decisions), tasks: mergeTasks(tasks), artifacts: mergeArtifacts(artifacts),
+      return { reply, toolCalls, citations: [...citations.values()], usage, outcome: (gaps.length ? "ANSWERED_WITH_GAPS" : "ANSWERED") as RunOutcome, gaps, decisions: mergeDecisions(decisions), tasks: mergeTasks(tasks), artifacts: mergeArtifacts(artifacts), files: mergeGeneratedFiles(files),
         activity: activity.slice(-MAX_ACTIVITY), durationMs: Date.now() - startedAt, ...(notesRead.length ? { notes: notesRead } : {}), ...(blanks.length ? { blanks } : {}), ...(plan ? { plan } : {}),
         context: { historyChars: built.historyChars, budgetChars: built.budgetChars, verbatim: built.verbatimMessages, compacted: built.compactedMessages, omitted: built.omittedMessages }, pause }
     }
