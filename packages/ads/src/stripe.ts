@@ -58,8 +58,12 @@ const list = async (c: StripeConfig, key: string, path: string, params: Record<s
   return { rows, truncated: more }
 }
 
-export const stripeRevenue = async (c: StripeConfig, key: string, window: SearchWindow): Promise<RevenueTotals> => {
-  const { rows, truncated } = await list(c, key, "/charges", range(window), 30)
+const summarizeCharges = (
+  rows: ReadonlyArray<Record<string, unknown>>,
+  window: SearchWindow,
+  newCustomers: number | null,
+  truncated: boolean,
+): RevenueTotals => {
   const per = new Map<string, { gross: number; refunded: number; orders: number }>()
   const days = new Map<string, Map<string, { net: number; orders: number }>>()
   const payers = new Set<string>()
@@ -82,7 +86,6 @@ export const stripeRevenue = async (c: StripeConfig, key: string, window: Search
     const who = text(ch["customer"], 80) || text((ch["billing_details"] as { email?: unknown } | undefined)?.email, 200).toLowerCase()
     if (who) payers.add(who)
   }
-  const newCustomers = await list(c, key, "/customers", range(window), 10).then(r => r.rows.length).catch(() => null)
   // Every day of the window in the main currency, with no-sale days as zero.
   const main = [...per].sort((a, b) => b[1].orders - a[1].orders)[0]?.[0]
   const daily: Array<{ day: string; currency: string; net: number; orders: number }> = []
@@ -100,5 +103,39 @@ export const stripeRevenue = async (c: StripeConfig, key: string, window: Search
       return { currency: currency.toUpperCase(), net, gross: major(t.gross, currency), refunded: major(t.refunded, currency), orders: t.orders, averageOrder: t.orders ? net / t.orders : null }
     }).sort((a, b) => b.orders - a.orders),
     payingCustomers: payers.size, newCustomers, truncated,
+  }
+}
+
+/** True when a Stripe charge's metadata explicitly carries the exact OpenRecord campaign tag (e.g. metadata[utm_campaign]=or-...). */
+export const chargeMatchesCampaignTag = (ch: Record<string, unknown>, campaignTag: string): boolean => {
+  const needle = campaignTag.trim().toLowerCase()
+  if (!needle) return false
+  const meta = ch["metadata"]
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false
+  for (const v of Object.values(meta as Record<string, unknown>)) {
+    if (typeof v === "string" && v.trim().toLowerCase() === needle) return true
+  }
+  return false
+}
+
+export const stripeRevenue = async (c: StripeConfig, key: string, window: SearchWindow): Promise<RevenueTotals> => {
+  const { rows, truncated } = await list(c, key, "/charges", range(window), 30)
+  const newCustomers = await list(c, key, "/customers", range(window), 10).then(r => r.rows.length).catch(() => null)
+  return summarizeCharges(rows, window, newCustomers, truncated)
+}
+
+/** Reads window revenue once and partitions out charges whose metadata carries `campaignTag` (e.g. utm_campaign=or-...). */
+export const stripeCampaignRevenue = async (
+  c: StripeConfig,
+  key: string,
+  window: SearchWindow,
+  campaignTag: string,
+): Promise<{ readonly totals: RevenueTotals; readonly attributed: RevenueTotals }> => {
+  const { rows, truncated } = await list(c, key, "/charges", range(window), 30)
+  const newCustomers = await list(c, key, "/customers", range(window), 10).then(r => r.rows.length).catch(() => null)
+  const matched = rows.filter(ch => chargeMatchesCampaignTag(ch, campaignTag))
+  return {
+    totals: summarizeCharges(rows, window, newCustomers, truncated),
+    attributed: summarizeCharges(matched, window, null, truncated),
   }
 }

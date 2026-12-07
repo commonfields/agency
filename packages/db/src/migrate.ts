@@ -17,13 +17,12 @@ const dir = join(here, "../migrations")
 // Key = first 60 bits of sha256("openrecord-db-migrations").
 const MIGRATION_ADVISORY_LOCK = "769653221042929474"
 
-export async function migrate(databaseUrl: string): Promise<void> {
+export async function migrate(databaseUrl: string, options?: { readonly replay?: boolean }): Promise<void> {
   const client = new pg.Client({ connectionString: databaseUrl })
   await client.connect()
   // Blocks until any concurrent migrate() finishes its batch.
   await client.query(`SELECT pg_advisory_lock($1)`, [MIGRATION_ADVISORY_LOCK])
   try {
-    // Diagnostic bookkeeping only: keep replay order, locking and SQL execution unchanged.
     await client.query(`CREATE TABLE IF NOT EXISTS public.schema_migrations (filename TEXT PRIMARY KEY)`)
     // CITEXT is optional (may be missing in minimal images); tolerate it.
     try {
@@ -36,8 +35,16 @@ export async function migrate(databaseUrl: string): Promise<void> {
     } catch {
       // ignore
     }
+    const applied = options?.replay
+      ? new Set<string>()
+      : new Set<string>(
+          ((await client.query(`SELECT filename FROM public.schema_migrations`)).rows as Array<{ filename: string }>).map(
+            (r) => r.filename,
+          ),
+        )
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()
     for (const f of files) {
+      if (applied.has(f)) continue
       let sql = readFileSync(join(dir, f), "utf8")
       // Graceful CITEXT fallback: plain TEXT UNIQUE keeps V1 working.
       sql = sql.replace("email CITEXT UNIQUE", "email TEXT UNIQUE")

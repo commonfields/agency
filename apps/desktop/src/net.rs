@@ -62,6 +62,7 @@ pub enum Reply {
     Facts(String, ApiResult<Vec<crate::api::Fact>>),
     Channels(String, ApiResult<Vec<Channel>>),
     Campaigns(String, ApiResult<Vec<Campaign>>),
+    ExperimentLedger(String, ApiResult<crate::api::ExperimentLedger>),
     /// A business's content calendar for the week starting at the given local Monday.
     Calendar(String, i64, ApiResult<crate::api::Calendar>),
     /// "Approve the week": how many were approved and skipped.
@@ -749,6 +750,13 @@ impl Net {
         self.spawn(move |c, send| {
             let r = c.campaigns(&business);
             send(Reply::Campaigns(business, r));
+        });
+    }
+
+    pub fn experiment_ledger(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.experiment_ledger(&business);
+            send(Reply::ExperimentLedger(business, r));
         });
     }
 

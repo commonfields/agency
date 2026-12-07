@@ -1325,6 +1325,11 @@ impl Client {
         Ok(list.iter().map(campaign).collect())
     }
 
+    pub fn experiment_ledger(&self, business: &str) -> ApiResult<ExperimentLedger> {
+        let v: Value = self.get(&format!("/api/businesses/{}/experiment-ledger", enc(business)))?;
+        Ok(read_experiment_ledger(&v))
+    }
+
     /// The content calendar for the local week starting at `start` (a Monday midnight).
     pub fn calendar(&self, business: &str, start: i64) -> ApiResult<Calendar> {
         let end = crate::format::week_start(start + 3 * 86_400, 1);
@@ -1915,5 +1920,91 @@ impl Client {
             return Err(ApiError::Decode("Invalid or oversized file".into()));
         }
         Ok(bytes)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentEvidence {
+    pub views: i64,
+    pub inquiries: i64,
+    pub ga4_sessions: Option<i64>,
+    pub ga4_key_events: Option<i64>,
+    pub stripe_current_orders: Option<i64>,
+    pub stripe_previous_orders: Option<i64>,
+    pub stripe_paying_customers: Option<i64>,
+    pub stripe_attributed_orders: Option<i64>,
+    pub stripe_attributed_revenue: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentLedgerEntry {
+    pub review_id: String,
+    pub campaign_id: String,
+    pub title: String,
+    pub channel: String,
+    pub verdict: String,
+    pub summary: String,
+    pub next_change: String,
+    pub decided_at: String,
+    pub evidence: ExperimentEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentLedger {
+    pub total_decided: i64,
+    pub kept: i64,
+    pub changed: i64,
+    pub stopped: i64,
+    pub inconclusive: i64,
+    pub win_rate: Option<f64>,
+    pub experiments: Vec<ExperimentLedgerEntry>,
+}
+
+fn read_experiment_ledger(v: &Value) -> ExperimentLedger {
+    let s = v.get("summary").unwrap_or(&Value::Null);
+    let i64_of = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_i64).unwrap_or(0);
+    let opt_i64 = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_i64);
+    let str_of = |obj: &Value, k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let experiments = v
+        .get("experiments")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .map(|e| {
+                    let ev = e.get("evidence").unwrap_or(&Value::Null);
+                    let next = e.get("nextExperiment").unwrap_or(&Value::Null);
+                    ExperimentLedgerEntry {
+                        review_id: str_of(e, "reviewId"),
+                        campaign_id: str_of(e, "campaignId"),
+                        title: str_of(e, "title"),
+                        channel: str_of(e, "channel"),
+                        verdict: str_of(e, "verdict"),
+                        summary: str_of(e, "summary"),
+                        next_change: str_of(next, "change"),
+                        decided_at: str_of(e, "decidedAt"),
+                        evidence: ExperimentEvidence {
+                            views: i64_of(ev, "views"),
+                            inquiries: i64_of(ev, "inquiries"),
+                            ga4_sessions: opt_i64(ev, "ga4Sessions"),
+                            ga4_key_events: opt_i64(ev, "ga4KeyEvents"),
+                            stripe_current_orders: opt_i64(ev, "stripeCurrentOrders"),
+                            stripe_previous_orders: opt_i64(ev, "stripePreviousOrders"),
+                            stripe_paying_customers: opt_i64(ev, "stripePayingCustomers"),
+                            stripe_attributed_orders: opt_i64(ev, "stripeAttributedOrders"),
+                            stripe_attributed_revenue: ev.get("stripeAttributedRevenue").and_then(Value::as_str).map(String::from),
+                        },
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ExperimentLedger {
+        total_decided: i64_of(s, "totalDecided"),
+        kept: i64_of(s, "kept"),
+        changed: i64_of(s, "changed"),
+        stopped: i64_of(s, "stopped"),
+        inconclusive: i64_of(s, "inconclusive"),
+        win_rate: s.get("winRate").and_then(Value::as_f64),
+        experiments,
     }
 }
