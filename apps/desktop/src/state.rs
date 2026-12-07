@@ -223,6 +223,7 @@ pub enum SettingsPage {
     Account,
     Privacy,
     About,
+    Diagnostics,
 }
 
 impl SettingsPage {
@@ -236,6 +237,7 @@ impl SettingsPage {
             Self::Account => "Account",
             Self::Privacy => "Privacy and data",
             Self::About => "About",
+            Self::Diagnostics => "Diagnostics",
         }
     }
     pub fn description(self) -> &'static str {
@@ -248,6 +250,7 @@ impl SettingsPage {
             Self::Account => "Your sign-in details and current session.",
             Self::Privacy => "What leaves this app, and what is kept.",
             Self::About => "Version and build information.",
+            Self::Diagnostics => "Service status and queued work for your sign-in.",
         }
     }
     pub fn key(self) -> &'static str {
@@ -260,6 +263,7 @@ impl SettingsPage {
             Self::Account => "account",
             Self::Privacy => "privacy",
             Self::About => "about",
+            Self::Diagnostics => "diagnostics",
         }
     }
 }
@@ -716,6 +720,8 @@ pub struct App {
     /// Settings, when open, and what it shows.
     pub settings: Option<SettingsPage>,
     pub settings_query: TextEdit,
+    pub system_status: Load<crate::settings::SystemStatus>,
+    pub system_status_request: Option<String>,
     pub prefs: crate::prefs::Prefs,
     pub identity: Load<crate::settings::Identity>,
     pub memory: Load<Vec<crate::settings::Note>>,
@@ -985,6 +991,8 @@ impl App {
             chat_filter: None,
             settings: None,
             settings_query: TextEdit::new(""),
+            system_status: Load::Idle,
+            system_status_request: None,
             prefs: crate::prefs::Prefs::load(),
             identity: Load::Idle,
             memory: Load::Idle,
@@ -2484,8 +2492,16 @@ impl App {
         self.load_settings(page);
     }
 
+    pub fn refresh_system_status(&mut self) {
+        let id=crate::api::uuid();
+        self.system_status_request=Some(id.clone());
+        self.system_status=Load::Loading;
+        self.net.system_status(id);
+    }
+
     fn load_settings(&mut self, page: SettingsPage) {
         match page {
+            SettingsPage::Diagnostics => self.refresh_system_status(),
             SettingsPage::Account => {
                 self.identity = keep_or_load(&self.identity);
                 self.net.identity();
@@ -4259,6 +4275,12 @@ impl App {
             }
             Reply::Catalog(r) => self.catalog = to_load(self.failed(r)),
             Reply::ArchivedChats(r) => self.archived = to_load(self.failed(r)),
+            Reply::SystemStatus(id,r) => {
+                if self.system_status_request.as_ref()==Some(&id) {
+                    self.system_status_request=None;
+                    self.system_status=to_load(self.failed(r));
+                }
+            }
             Reply::Identity(r) => self.identity = to_load(self.failed(r)),
             Reply::Memory(b, r) if here(self, &b) => self.memory = to_load(self.failed(r)),
             Reply::Memory(..) => {}

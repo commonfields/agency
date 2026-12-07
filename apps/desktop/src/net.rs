@@ -77,6 +77,7 @@ pub enum Reply {
     Catalog(ApiResult<Vec<crate::chat::ModelOption>>),
     ArchivedChats(ApiResult<Vec<ChatSummary>>),
     Identity(ApiResult<crate::settings::Identity>),
+    SystemStatus(String, ApiResult<crate::settings::SystemStatus>),
     Memory(String, ApiResult<Vec<crate::settings::Note>>),
     ResearchSpend(String, ApiResult<crate::settings::ResearchSpend>),
     /// A saved limit: the business, and the result.
@@ -855,6 +856,9 @@ impl Net {
         self.spawn(move |c, send| send(Reply::NoteSent { local, result: c.note(&request, &text) }));
     }
 
+    pub fn system_status(&self,id:String) {
+        self.spawn(move |c,send| send(Reply::SystemStatus(id,c.system_status())));
+    }
     pub fn identity(&self) {
         self.spawn(|c, send| send(Reply::Identity(c.identity())));
     }

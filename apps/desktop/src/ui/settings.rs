@@ -19,7 +19,7 @@ use crate::ui::widgets::{CONTROL, Variant, account_tile, button, ico, label};
 pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     let settings_groups: [(&str, &[SettingsPage]); 2] = [
         ("Preferences", &[SettingsPage::General, SettingsPage::Agent, SettingsPage::Integrations, SettingsPage::Tasks, SettingsPage::Shortcuts]),
-        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::About]),
+        ("Account", &[SettingsPage::Account, SettingsPage::Privacy, SettingsPage::Diagnostics, SettingsPage::About]),
     ];
     let workspace: [(&str, Page, &'static rune::Icon); 3] = [
         ("Usage", Page::Usage, &icons::GAUGE),
@@ -152,6 +152,7 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
         SettingsPage::Account => account(s, t),
         SettingsPage::Privacy => privacy(t),
         SettingsPage::About => about(t),
+        SettingsPage::Diagnostics => diagnostics(s,t),
     }};
     let close = row()
         .key("settings-close")
@@ -236,6 +237,56 @@ pub fn view(s: &App, t: &Theme, k: &Kit, page: SettingsPage) -> Vec<El> {
     ]
 }
 
+fn diagnostics(s: &App, t: &Theme) -> El {
+    let busy = matches!(s.system_status, Load::Loading);
+    let mut content = col().w_full().gap(16.0).child(
+        row().child(
+            button(
+                t,
+                "diagnostics-refresh",
+                if busy {
+                    "Checking…"
+                } else {
+                    "Refresh status"
+                },
+                Variant::Outline,
+            )
+            .disabled(busy)
+            .on_press(|s: &mut App| s.refresh_system_status()),
+        ),
+    );
+    match &s.system_status {
+        Load::Ready(status)=> {
+            let heartbeat=|online|if online {"Recent heartbeat"}else{"No recent heartbeat"};
+            content=content.child(group(t,"diagnostics-services","Services",Some("Heartbeats show that a service was recently reachable. They do not verify a model connection or prove a browser action succeeded."),vec![
+                setting(t,"Database",Some(if status.database=="CONNECTED" {"Connected".into()}else{"Unknown".into()}),None),
+                setting(t,"Agent worker",Some(heartbeat(status.agent_worker_online).into()),None),
+                setting(t,"Agent browser host",Some(heartbeat(status.browser_host_online).into()),None),
+                setting(t,"Server version",Some(status.version.clone().unwrap_or_else(||"Unknown".into())),None),
+            ]))
+            .child(group(t,"diagnostics-work","Your work",Some("Recorded queue states for your sign-in. Counts do not include other members. Refresh to check for changes."),vec![
+                setting(t,"Agent requests",Some(format!("{} queued · {} marked running",status.requests.queued,status.requests.running)),None),
+                setting(t,"Interrupted requests",Some(format!("{} in the last 24 hours. Review the chat before continuing; uncertain work is not automatically repeated.",status.requests.interrupted_last_day)),None),
+                setting(t,"Browser commands",Some(format!("{} queued · {} marked running",status.browser_commands.queued,status.browser_commands.running)),None),
+            ]))
+            .child(label(format!("Checked at {}",status.checked_at),type_::XS,t.muted_foreground).wrap());
+        }
+        Load::Failed(_)=>content=content.child(label("Could not read service status. Check the server connection and try again. No work was restarted.",type_::SM_13,t.wrong).wrap()),
+        _=>content=content.child(label("Checking service status…",type_::SM_13,t.muted_foreground)),
+    }
+    content.child(
+        row().child(
+            button(
+                t,
+                "diagnostics-connections",
+                "Check model connections",
+                Variant::Ghost,
+            )
+            .on_press(|s: &mut App| s.show_settings(SettingsPage::Agent)),
+        ),
+    )
+}
+
 fn search_results(s: &App, t: &Theme) -> El {
     let pages = crate::settings::matching_pages(&s.settings_query.text);
     let workspace = crate::settings::matching_workspace_pages(&s.settings_query.text);
@@ -308,6 +359,7 @@ fn page_icon(p: SettingsPage) -> &'static rune::Icon {
         SettingsPage::Account => &icons::USER_ROUND,
         SettingsPage::Privacy => &icons::SHIELD,
         SettingsPage::About => &icons::INFO,
+        SettingsPage::Diagnostics => &icons::WRENCH,
     }
 }
 

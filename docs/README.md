@@ -36,3 +36,4 @@ that loads them.
 
 - [Browser session import](architecture/browser-session-import.md)
 - [Browser chat continuations](architecture/browser-chat-continuations.md)
+- [Service status](architecture/service-status.md)

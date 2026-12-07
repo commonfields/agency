@@ -355,6 +355,33 @@ mod research_limit_tests {
     }
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStatus {
+    pub checked_at: String,
+    pub version: Option<String>,
+    pub database: String,
+    pub agent_worker_online: bool,
+    pub browser_host_online: bool,
+    pub requests: RequestStatus,
+    pub browser_commands: QueueStatus,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestStatus {
+    pub queued: u64,
+    pub running: u64,
+    pub interrupted_last_day: u64,
+}
+#[derive(Clone, Deserialize)]
+pub struct QueueStatus {
+    pub queued: u64,
+    pub running: u64,
+}
+impl Client {
+    pub fn system_status(&self) -> ApiResult<SystemStatus> { self.get("/api/system/status") }
+}
+
 /// Search only navigation metadata; credentials and business notes are never indexed.
 pub fn matching_pages(query: &str) -> Vec<crate::state::SettingsPage> {
     use crate::state::SettingsPage;
@@ -392,6 +419,7 @@ pub fn matching_pages(query: &str) -> Vec<crate::state::SettingsPage> {
             "privacy data credential retention processing delete",
         ),
         (SettingsPage::About, "version build OpenRecord information"),
+        (SettingsPage::Diagnostics, "health status worker browser database heartbeat queue interrupted troubleshooting"),
     ];
     entries
         .into_iter()
