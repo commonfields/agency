@@ -54,28 +54,53 @@ export function AgentPage() {
 
 export function ResultsPage() {
   const { id = "", section } = useParams()
+  const [params, setParams] = useSearchParams()
   const active = overviewSection(section)
+  const days = Number(params.get("days")) || 30
+  const setDays = (next: number) => {
+    const p = new URLSearchParams(params)
+    p.set("days", String(next))
+    setParams(p, { replace: true })
+  }
   return (
     <div className="flex w-full flex-col gap-4">
-      <div role="tablist" aria-label="Analytics section" className="flex flex-wrap items-center gap-1 pb-1">
-        {OVERVIEW_SECTIONS.map((sec) => {
-          const on = active.key === sec.key
-          const to = sec.key === "summary" ? `/businesses/${id}/results` : `/businesses/${id}/results/${sec.key}`
-          return (
-            <Link
-              key={sec.key}
-              to={to}
-              role="tab"
-              aria-selected={on}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div role="tablist" aria-label="Analytics section" className="flex flex-wrap items-center gap-1">
+          {OVERVIEW_SECTIONS.map((sec) => {
+            const on = active.key === sec.key
+            const baseTo = sec.key === "summary" ? `/businesses/${id}/results` : `/businesses/${id}/results/${sec.key}`
+            const to = `${baseTo}?days=${days}`
+            return (
+              <Link
+                key={sec.key}
+                to={to}
+                role="tab"
+                aria-selected={on}
+                className={cn(
+                  "inline-flex h-6 items-center rounded-[6px] px-2 text-xs transition-colors",
+                  on ? "bg-foreground/[0.06] font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
+                )}
+              >
+                {sec.label}
+              </Link>
+            )
+          })}
+        </div>
+        <div role="group" aria-label="Time period" className="inline-flex items-center rounded-[7px] border border-border bg-muted/40 p-0.5 text-xs">
+          {([7, 30, 90] as const).map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDays(d)}
               className={cn(
-                "inline-flex h-6 items-center rounded-[6px] px-2 text-xs transition-colors",
-                on ? "bg-foreground/[0.06] font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
+                "rounded-[5px] px-2 py-0.5 transition-colors",
+                days === d ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {sec.label}
-            </Link>
-          )
-        })}
+              {d} days
+            </button>
+          ))}
+        </div>
       </div>
       <Today />
     </div>

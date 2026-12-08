@@ -524,9 +524,54 @@ export function CampaignProgress({ businessId, campaign }: { businessId: string;
   const ask = (message: string) => askAgentPath(businessId, `Read marketing campaign ${campaign.id} and its current run. ${message} Do not invent delivery, measurements or attribution.`)
   const d = b.distribution
   const decision = b.decision === "UNDECIDED" ? "" : b.decision.charAt(0) + b.decision.slice(1).toLowerCase()
+  const doneTasks = b.tasks.filter((t) => t.status === "DONE").length
+  const totalTasks = b.tasks.length
+  const taskPct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0
   return (
     <div className="space-y-5">
       <StepFlow steps={CAMPAIGN_STAGES.map((s, i) => ({ key: s.status, label: s.label, hint: s.hint, state: i < at || b.status === "CLOSED" ? "done" as const : i === at ? "current" as const : "todo" as const }))} />
+
+      {/* Desktop Brief Summary Grid + Timeline Bar */}
+      <Panel className="space-y-4 p-4">
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="text-[11px] font-medium text-muted-foreground">Status</div>
+            <div className="mt-1 flex items-center gap-2">
+              <span className="text-sm font-medium capitalize text-foreground">{b.status.toLowerCase()}</span>
+              {attention.tone === "blocked" ? <Badge variant="wrong">Blocked</Badge> : null}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="text-[11px] font-medium text-muted-foreground">Channel</div>
+            <div className="mt-1 truncate text-sm font-medium text-foreground">{d?.primaryChannel || "Not set"}</div>
+          </div>
+          <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="text-[11px] font-medium text-muted-foreground">Deliverables</div>
+            <div className="mt-1 text-sm font-medium tabular-nums text-foreground">
+              {totalTasks > 0 ? `${doneTasks} of ${totalTasks} done` : "None planned"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+            <div className="text-[11px] font-medium text-muted-foreground">Timeline</div>
+            <div className="mt-1 truncate text-sm font-medium tabular-nums text-foreground">
+              {b.launchDate || b.reviewDate ? `${b.launchDate || "TBD"} → ${b.reviewDate || "TBD"}` : "Dates not set"}
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Campaign progress</span>
+            <span className="tabular-nums font-medium text-foreground">{taskPct}%</span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
+            <div
+              className="h-full rounded-full bg-(--chart-primary) transition-all"
+              style={{ width: `${taskPct}%` }}
+            />
+          </div>
+        </div>
+      </Panel>
 
       <Panel className="flex flex-wrap items-center gap-3 p-4">
         <div className="min-w-0 flex-1">

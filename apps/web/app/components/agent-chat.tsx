@@ -2,7 +2,7 @@ import { linkedPrompt } from "@/lib/prompt-links"
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TransitionEvent } from "react"
 import { modelBrand, ProviderLogo } from "@/components/provider-logo"
 import { toast } from "sonner"
-import { AtSignIcon, BookmarkPlusIcon, CheckIcon, CornerDownLeftIcon, DownloadIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
+import { AtSignIcon, BookmarkPlusIcon, CheckIcon, CircleDashedIcon, CornerDownLeftIcon, DownloadIcon, ListChecksIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, PaperclipIcon, PlusIcon, SquareIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react"
 import type { HarnessReasoningEffort } from "@openrecord/contracts"
 import { Button } from "@/components/ui/button"
 import { BusinessLogo } from "@/components/business-logo"
@@ -18,7 +18,7 @@ import { Link, useNavigate, useSearchParams } from "react-router"
 import { ChatMarkdown } from "@/components/chat-markdown"
 import { ACCEPT, MAX_FILE_CHARS, MAX_FILES, MAX_TOTAL_CHARS, addAttachments, readAttachment } from "@/lib/attachments"
 import { LiveTrace, RunTrace, initialProgress, progressOf, type Progress } from "@/components/agent-trace"
-import { Agent, ApiError, Providers, Questions, api, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
+import { Agent, ApiError, Providers, Questions, api, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentPlan, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
 import type { GrowthOpportunity } from "@openrecord/contracts"
 import { InitiativeDecision } from "@/components/setup-flow"
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/composer-editor"
@@ -26,6 +26,7 @@ import { SetupInChat } from "@/components/setup-card"
 import { Growth } from "@/lib/growth"
 import { agentEvidencePath, webSourceUrl } from "@/lib/agent-evidence"
 import { chatPath, helperSearch, notifyAgentChats, useChatActivity } from "@/lib/agent-chats"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select"
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
@@ -54,6 +55,9 @@ type Message = { id: string; role: "user" | "agent"; text: string; attachments?:
   // Finished pieces this reply wrote or changed.
   artifacts?: ArtifactRef[]
   generatedFiles?: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>
+  // Checklist plan followed during this turn, and mid-turn notes.
+  plan?: AgentPlan
+  notes?: string[]
   // A pending reply's live trace, and a finished reply's folded one.
   progress?: Progress; activity?: AgentActivity[]; durationMs?: number
   // Arrived in this session (not loaded from history): it gets an entrance.
@@ -383,12 +387,32 @@ export function useAgentSession(businessId: string | null, enabled = true, conve
     sendRef.current(next!.text, next!.attachments)
   }, [busy, ready, sendable, failed, queued])
 
+  const rollback = async (from: number): Promise<string | null> => {
+    if (!conversationId || pending.current) return null
+    const targetText = messages[from]?.text ?? ""
+    try {
+      const res = await Agent.rollback(businessId, conversationId, from, revision, crypto.randomUUID())
+      if (!mounted.current) return null
+      setRevision(res.conversation.revision)
+      setMessages(toDisplayMessages(res.conversation.messages))
+      setFailed(null)
+      notifyDecisionsChanged()
+      notifyAgentChats()
+      refreshProposalsRef.current()
+      toast.success("Undid chat from that message")
+      return targetText
+    } catch {
+      toast.error("Couldn't undo from that message. Try again.")
+      return null
+    }
+  }
+
   // Work the agent produced: proposals to decide on, accepted drafts, and the
   // turns where it read stored evidence.
   const { openProposals, keptDrafts } = conversationProposals(proposals, messages)
   const hasWork = openProposals.length > 0 || keptDrafts.length > 0
 
-  return { businessId, conversationId, messages, proposals, openProposals, keptDrafts, hasWork, ready, busy, failed, unavailable, active: messages.length > 0, send, retry, clear, startNew, stopTurn, refreshProposals, catalog, selection, choose, sendable, reasoningEfforts, reasoningEffort, chooseReasoning, sessionInfo, helpersWorking, queued, enqueue, unqueue, sendNow }
+  return { businessId, conversationId, messages, proposals, openProposals, keptDrafts, hasWork, ready, busy, failed, unavailable, active: messages.length > 0, send, retry, clear, startNew, stopTurn, rollback, refreshProposals, catalog, selection, choose, sendable, reasoningEfforts, reasoningEffort, chooseReasoning, sessionInfo, helpersWorking, queued, enqueue, unqueue, sendNow }
 }
 
 function ProposalCard({ session, businessName, proposal }: { session: AgentSession; businessName: string; proposal: AgentProposal }) {
@@ -614,6 +638,20 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
   const sent = session.messages.filter(m => m.role === "user").length
   useEffect(() => { stick.current = true; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight }, [sent])
   const statuses = taskStatuses(session.messages)
+  const [undoIndex, setUndoIndex] = useState<number | null>(null)
+  const [undoing, setUndoing] = useState(false)
+  const [undoSeed, setUndoSeed] = useState<ComposerSeed | null>(null)
+  const effectiveSeed = undoSeed ?? seed
+
+  const confirmUndo = async () => {
+    if (undoIndex === null) return
+    setUndoing(true)
+    const restored = await session.rollback(undoIndex)
+    setUndoing(false)
+    setUndoIndex(null)
+    if (restored) setUndoSeed({ text: restored, nonce: Date.now() })
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
@@ -646,6 +684,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                       ) : (
                         <>
                           <RunTrace activity={workLog(m)} durationMs={m.durationMs} />
+                          {m.plan?.steps?.length ? <PlanCard plan={m.plan} live={false} /> : null}
                           {m.fresh
                             ? <RevealReply text={m.text} className={m.run && m.run.status !== "COMPLETED" ? "text-muted-foreground" : "text-foreground/90"} />
                             : <ChatMarkdown text={m.text} className={m.run && m.run.status !== "COMPLETED" ? "text-muted-foreground" : "text-foreground/90"} />}
@@ -676,10 +715,50 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                       {m.decisions?.length ? <div className={m.fresh ? "step-in [animation-delay:550ms]" : undefined}><MessageDecisions session={session} businessName={businessName} refs={m.decisions} /></div> : null}
                     </div>
                   )}
-                  <CopyButton text={m.text} className={m.role === "user" ? "-mr-1.5" : "-ml-1.5"} />
+                  <div className={cn("flex items-center gap-0.5", m.role === "user" ? "-mr-1.5" : "-ml-1.5")}>
+                    <CopyButton text={m.text} />
+                    {m.role === "user" && !m.origin && session.conversationId && !session.busy ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Undo from here"
+                            onClick={() => setUndoIndex(i)}
+                            className="size-6 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/msg:opacity-100 focus-visible:opacity-100"
+                          >
+                            <Undo2Icon className="size-3.5" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Undo from here</TooltipContent>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                  {m.role === "user" && m.notes?.length ? (
+                    <div className="flex flex-col items-end gap-1 pt-1">
+                      {m.notes.map((note, ni) => (
+                        <div key={ni} className="flex flex-col items-end gap-0.5">
+                          <p className="max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap">{note}</p>
+                          <span className="text-[11px] text-muted-foreground">Sent while the agent worked</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </li>
                 </Fragment>
               ))}
+              {session.busy && session.queued.length ? (
+                session.queued.map((q) => (
+                  <li key={q.id} className="flex flex-col items-end gap-1">
+                    <p className="max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap">{q.text}</p>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" aria-live="polite">
+                      <CornerDownRightIcon className="size-3" />
+                      The agent reads it at its next step
+                    </span>
+                  </li>
+                ))
+              ) : null}
             </ol>
           ) : null}
           {!compact ? <ConversationTimeline messages={session.messages} /> : null}
@@ -708,9 +787,27 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
           session={session}
           context={context ?? null}
           prefill={!compact}
-          seed={seed}
+          seed={effectiveSeed}
         />
       </div> : null}
+      <Dialog open={undoIndex !== null} onOpenChange={(o) => { if (!o && !undoing) setUndoIndex(null) }}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Undo from here</DialogTitle>
+            <DialogDescription>
+              This removes this message and every turn after it from the chat, withdraws any pending approval cards they created, and puts your message back in the composer.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" disabled={undoing} onClick={() => setUndoIndex(null)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" size="sm" disabled={undoing} onClick={() => void confirmUndo()}>
+              {undoing ? "Undoing…" : "Undo from here"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -994,6 +1091,50 @@ export function AgentWorkspace({ open, onClose, businessId, businessName, childr
         </div>
       </div>
     </>
+  )
+}
+
+/** Desktop `plan_card`: checklist of steps with done/active/pending icons. */
+function PlanCard({ plan, live }: { plan: AgentPlan; live: boolean }) {
+  const done = plan.steps.filter((s) => s.status === "completed").length
+  return (
+    <div
+      aria-live="polite"
+      className="w-full space-y-1.5 rounded-[10px] border border-border bg-card/60 p-3"
+    >
+      <div className="flex items-center gap-1.5">
+        <ListChecksIcon className="size-3.5 text-muted-foreground" />
+        <span className="text-xs font-medium text-foreground">{live ? "Plan" : "Plan followed"}</span>
+        <span className="text-[11px] text-muted-foreground">
+          {done} of {plan.steps.length} done
+        </span>
+      </div>
+      <ul className="space-y-1">
+        {plan.steps.map((st, idx) => {
+          const completed = st.status === "completed"
+          const active = st.status === "in_progress" && live
+          return (
+            <li key={idx} className="flex items-start gap-2 text-xs">
+              <span className="pt-0.5 shrink-0">
+                {completed ? (
+                  <CheckIcon className="size-3.5 text-muted-foreground" />
+                ) : active ? (
+                  <LoaderIcon className="size-3.5 animate-spin text-foreground" />
+                ) : (
+                  <CircleDashedIcon className="size-3.5 text-muted-foreground" />
+                )}
+              </span>
+              <span className={cn("min-w-0 flex-1 leading-relaxed", active ? "text-foreground" : "text-muted-foreground")}>
+                {st.step}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      {plan.note?.trim() ? (
+        <p className="text-[11px] text-muted-foreground">{plan.note}</p>
+      ) : null}
+    </div>
   )
 }
 

@@ -51,6 +51,7 @@ import { UsagePage } from "./routes/usage"
 import { PublicGrowthReportPage } from "./routes/public-growth-report"
 import { ApprovalsPage, BusinessInboxPage } from "./routes/approvals"
 import { MotionConfig } from "motion/react"
+import { ErrorBoundary } from "@/components/error-boundary"
 
 function App() {
   return (
@@ -136,7 +137,9 @@ const el = document.getElementById("root")
 if (el) {
   createRoot(el).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   )
 }

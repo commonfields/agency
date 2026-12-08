@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react"
-import { useNavigate } from "react-router"
+import { useNavigate, useParams } from "react-router"
 import { CheckIcon, ChevronRightIcon, LinkIcon, Maximize2Icon, SearchIcon, TargetIcon } from "lucide-react"
 import { useChrome } from "@/components/app-shell"
 import { BusinessLogo } from "@/components/business-logo"
 import { ProviderLogo } from "@/components/provider-logo"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Decisions, Issues, api, type DecisionItem, type Issue } from "@/lib/api"
 import { relativeTime } from "@/lib/format"
 import { useWorkspace } from "@/lib/workspace"
@@ -56,14 +55,18 @@ interface AiSearchResponse {
   } | null
 }
 
-interface RealtimeResponse {
+interface RealtimePayload {
   activeUsers?: number
   active?: number
   visitors?: number
   pageViews?: number
   views?: number
   countries?: Array<{ code?: string; country?: string; name?: string; users?: number; activeUsers?: number }>
-  pages?: Array<{ path?: string; page?: string; users?: number; activeUsers?: number }>
+  pages?: Array<{ path?: string; page?: string; title?: string; users?: number; activeUsers?: number }>
+}
+
+interface RealtimeResponse extends RealtimePayload {
+  realtime?: RealtimePayload | null
 }
 
 interface SearchConsoleResponse {
@@ -122,13 +125,17 @@ function DeltaChip({ delta }: { delta: number }) {
 function decisionSummary(d: DecisionItem): { key: string; label: string; title: string } {
   switch (d.type) {
     case "AGENT_PROPOSAL":
-      return { key: `proposal:${d.proposal.id}`, label: "Proposal", title: d.proposal.message }
+      return { key: `proposal:${d.proposal?.id ?? d.createdAt}`, label: "Proposal", title: d.proposal?.message || "Agent proposal" }
     case "GROWTH_OPPORTUNITY":
-      return { key: `opportunity:${d.opportunity.id}`, label: "Opportunity", title: d.opportunity.title }
+      return { key: `opportunity:${d.opportunity?.id ?? d.createdAt}`, label: "Opportunity", title: d.opportunity?.title || "Growth opportunity" }
     case "WORDPRESS_CHANGE":
-      return { key: `wp:${d.change.id}`, label: "WordPress", title: d.change.targetTitle || d.change.rationale || "Site update" }
+      return { key: `wp:${d.change?.id ?? d.createdAt}`, label: "WordPress", title: d.change?.targetTitle || d.change?.rationale || "Site update" }
     case "ACCOUNT_ACTION":
-      return { key: `action:${d.action.id}`, label: d.action.kind.replace(/_/g, " ").toLowerCase(), title: d.action.rationale || d.action.kind }
+      return { key: `action:${d.action?.id ?? d.createdAt}`, label: (d.action?.kind ?? "action").replace(/_/g, " ").toLowerCase(), title: d.action?.rationale || d.action?.kind || "Account action" }
+    default: {
+      const anyD = d as { type?: string; createdAt?: string }
+      return { key: `decision:${anyD.type ?? "unknown"}:${anyD.createdAt ?? Math.random()}`, label: "Decision", title: "Pending approval" }
+    }
   }
 }
 
@@ -295,8 +302,9 @@ export function BusinessHomePage() {
   }, [setWorkspace])
 
   const { activeBusiness, businesses } = useWorkspace()
+  const { id: paramId } = useParams()
   const navigate = useNavigate()
-  const businessId = activeBusiness?.id ?? null
+  const businessId = paramId ?? activeBusiness?.id ?? null
   const brand = activeBusiness?.name ?? "This business"
 
   const [aiSearch, setAiSearch] = useState<AiSearchResponse | null>(null)
@@ -304,16 +312,13 @@ export function BusinessHomePage() {
   const [searchConsole, setSearchConsole] = useState<SearchConsoleResponse | null>(null)
   const [issues, setIssues] = useState<Issue[]>([])
   const [decisions, setDecisions] = useState<DecisionItem[]>([])
-  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     if (!businessId) return
     let alive = true
-    setLoading(true)
     void api<AiSearchResponse>(`/api/businesses/${businessId}/ai-search?days=30`)
       .then((res) => { if (alive) setAiSearch(res) })
       .catch(() => { if (alive) setAiSearch(null) })
-      .finally(() => { if (alive) setLoading(false) })
     void api<RealtimeResponse>(`/api/growth/clients/${businessId}/realtime`)
       .then((res) => { if (alive) setRealtime(res) })
       .catch(() => { if (alive) setRealtime(null) })
@@ -321,10 +326,10 @@ export function BusinessHomePage() {
       .then((res) => { if (alive) setSearchConsole(res) })
       .catch(() => { if (alive) setSearchConsole(null) })
     void Issues.list(businessId)
-      .then((res) => { if (alive) setIssues(res.issues) })
+      .then((res) => { if (alive) setIssues(Array.isArray(res?.issues) ? res.issues : []) })
       .catch(() => { if (alive) setIssues([]) })
     void Decisions.list()
-      .then((res) => { if (alive) setDecisions(res.items.filter((d) => d.business.id === businessId)) })
+      .then((res) => { if (alive) setDecisions(Array.isArray(res?.items) ? res.items.filter((d) => d?.business?.id === businessId) : []) })
       .catch(() => { if (alive) setDecisions([]) })
     return () => {
       alive = false
@@ -346,13 +351,15 @@ export function BusinessHomePage() {
   const scClicksDelta = searchConsole?.summary?.clicksDelta ?? null
   const scImpressionsDelta = searchConsole?.summary?.impressionsDelta ?? null
 
-  const liveActive = realtime?.activeUsers ?? realtime?.active ?? null
+  const rt = realtime?.realtime ?? realtime
+  const liveActive = rt?.activeUsers ?? rt?.active ?? null
+  const rtCountries = Array.isArray(rt?.countries) ? rt.countries : []
   const wrongCount = issues.filter((i) => i.state === "WRONG").length
   const base = `/businesses/${businessId}`
 
-  const brands = [...(report?.shareOfVoice ?? [])]
-    .filter((b) => (b.answers?.d ?? 0) > 0)
-    .sort((a, b) => b.answers.n - a.answers.n)
+  const brands = [...(Array.isArray(report?.shareOfVoice) ? report.shareOfVoice : [])]
+    .filter((b) => typeof b?.brand === "string" && (b.answers?.d ?? 0) > 0)
+    .sort((a, b) => (b.answers?.n ?? 0) - (a.answers?.n ?? 0))
   const topCompetitor = brands.find((b) => !b.isBusiness)
   const firstGap = report?.contentGaps?.[0]
 
@@ -444,15 +451,7 @@ export function BusinessHomePage() {
     <div className="flex h-full min-h-0 w-full flex-col gap-3 px-3 pb-3 lg:flex-row">
       {/* Left column: Inset paper panel ("Where you stand") */}
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-2xl bg-foreground/[0.025] dark:bg-foreground/[0.035]">
-        {loading ? (
-          <div className="space-y-4 p-7 lg:px-12 lg:py-8">
-            <Skeleton className="h-4 w-32" />
-            <Skeleton className="h-14 w-80" />
-            <Skeleton className="h-24 w-full max-w-2xl" />
-            <Skeleton className="h-28 w-full" />
-          </div>
-        ) : (
-          <div className="max-w-[1000px] space-y-5 px-6 pt-6 pb-12 lg:px-12 lg:pt-8">
+        <div className="max-w-[1000px] space-y-5 px-6 pt-6 pb-12 lg:px-12 lg:pt-8">
             <div className="flex items-center gap-2">
               <span className="size-2 rounded-full bg-foreground" />
               <span className="text-sm font-medium text-foreground">{brand}</span>
@@ -559,12 +558,12 @@ export function BusinessHomePage() {
                       ) : (
                         "."
                       )}
-                      {(report?.engines ?? []).filter((e) => e.brandMentioned.d > 0).length > 1 ? (
+                      {(report?.engines ?? []).filter((e) => typeof e?.engine === "string" && (e?.brandMentioned?.d ?? 0) > 0).length > 1 ? (
                         <>
                           {" "}
                           By assistant:{" "}
                           {(report?.engines ?? [])
-                            .filter((e) => e.brandMentioned.d > 0)
+                            .filter((e) => typeof e?.engine === "string" && (e?.brandMentioned?.d ?? 0) > 0)
                             .slice(0, 3)
                             .map((e, idx) => (
                               <span key={e.engine}>
@@ -683,10 +682,10 @@ export function BusinessHomePage() {
                   <p className="max-w-[820px] text-[15.5px] leading-[27px] text-foreground/78">
                     <CodePill>{Math.round(liveActive).toLocaleString()}</CodePill>{" "}
                     {liveActive === 1 ? "person is" : "people are"} on the site right now
-                    {realtime?.countries?.length ? (
+                    {rtCountries.length ? (
                       <>
                         . Most are in{" "}
-                        {realtime.countries.slice(0, 3).map((c, idx, arr) => (
+                        {rtCountries.slice(0, 3).map((c, idx, arr) => (
                           <span key={c.name ?? c.country ?? idx}>
                             {idx > 0 ? (idx + 1 === arr.length ? " and " : ", ") : ""}
                             {countryFlag(c.code)} {c.name ?? c.country} (<CodePill>{String(Math.round(c.users ?? c.activeUsers ?? 0))}</CodePill>)
@@ -696,7 +695,7 @@ export function BusinessHomePage() {
                     ) : null}
                     .
                   </p>
-                  <WorldTerrainMap countries={realtime?.countries ?? []} />
+                  <WorldTerrainMap countries={rtCountries} />
                 </>
               )}
             </section>
@@ -846,7 +845,6 @@ export function BusinessHomePage() {
               </div>
             ) : null}
           </div>
-        )}
       </div>
 
       {/* Right column: Score card, 3 report cards, and Inbox */}

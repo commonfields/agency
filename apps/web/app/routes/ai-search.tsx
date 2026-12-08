@@ -4,9 +4,11 @@ import { PlayIcon, SparklesIcon } from "lucide-react"
 import { toast } from "sonner"
 import { BusinessLogo } from "@/components/business-logo"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Panel, PanelHeader } from "@/components/page"
-import { api } from "@/lib/api"
+import { IssueStateBadge } from "@/components/status"
+import { api, type IssueWithEvidence } from "@/lib/api"
 import { relativeTime } from "@/lib/format"
 import { useApi } from "@/lib/use-api"
 import { useWorkspace } from "@/lib/workspace"
@@ -99,6 +101,7 @@ export function AiSearchPage() {
   const navigate = useNavigate()
   const { activeBusiness, businesses } = useWorkspace()
   const [aiTab, setAiTab] = useState<"visibility" | "accuracy" | "discovery">("visibility")
+  const [selectedIssue, setSelectedIssue] = useState<IssueWithEvidence | null>(null)
   const [days, setDays] = useState<7 | 28 | 90>(28)
   const [starting, setStarting] = useState(false)
 
@@ -157,7 +160,41 @@ export function AiSearchPage() {
       </div>
 
       {aiTab === "accuracy" ? (
-        <IssuesPage />
+        <>
+          <IssuesPage onSelectIssue={setSelectedIssue} />
+          <Dialog open={selectedIssue !== null} onOpenChange={(o) => { if (!o) setSelectedIssue(null) }}>
+            <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[680px]">
+              {selectedIssue ? (
+                <>
+                  <DialogHeader>
+                    <div className="flex flex-wrap items-center gap-2 pr-6">
+                      <IssueStateBadge state={selectedIssue.state} />
+                      <span className="text-xs text-muted-foreground">
+                        {selectedIssue.provider}{selectedIssue.observed_model ? ` · ${selectedIssue.observed_model}` : ""}
+                      </span>
+                      <span className="text-xs text-muted-foreground">· {relativeTime(selectedIssue.collected_at)}</span>
+                    </div>
+                    <DialogTitle className="pt-1 text-base leading-snug">
+                      {selectedIssue.question_prompt || selectedIssue.claim_text}
+                    </DialogTitle>
+                  </DialogHeader>
+                  <div className="space-y-4 pt-2 text-sm">
+                    <div className="rounded-lg border border-border bg-muted/25 p-3.5">
+                      <div className="text-xs font-medium text-muted-foreground">What the AI assistant said</div>
+                      <p className="mt-1 whitespace-pre-wrap leading-relaxed text-foreground">{selectedIssue.claim_text}</p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                      <Button variant="outline" size="sm" onClick={() => setSelectedIssue(null)}>Close</Button>
+                      <Button asChild size="sm">
+                        <Link to={`/businesses/${id}/issues/${selectedIssue.claim_id}`}>Open full issue detail</Link>
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </DialogContent>
+          </Dialog>
+        </>
       ) : aiTab === "discovery" ? (
         <Panel className="space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">

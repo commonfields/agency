@@ -55,6 +55,7 @@ import { ProviderLogo } from "@/components/provider-logo"
 import { cn } from "@/lib/utils"
 import { useWorkspace } from "@/lib/workspace"
 import { PageFade } from "@/components/motion"
+import { ErrorBoundary } from "@/components/error-boundary"
 
 type SidebarState = { collapsed: boolean; inSheet: boolean }
 const SidebarStateContext = createContext<SidebarState>({ collapsed: false, inSheet: false })
@@ -338,7 +339,9 @@ export function AppShell() {
         <main className={cn("relative min-h-0 flex-1", workspace ? "overflow-hidden" : "overflow-y-auto")}>
           {/* Pages cross-fade as you move between them; the chat inside a page does not animate in. */}
           <PageFade id={location.pathname} className={cn("flex w-full flex-col", workspace ? "h-full" : cn("mx-auto min-h-full px-4 pt-6 pb-10 sm:px-6 lg:px-10 lg:pt-8", !wide && !fullWidthPage && "max-w-[1400px]"))}>
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </PageFade>
         </main>
         </div>
@@ -376,6 +379,23 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const waiting = useWaitingCount(pathname, activeBusiness?.id ?? null)
   const [archived, setArchived] = useState(false)
   const [chatFilter, setChatFilter] = useState<string | null>(null)
+  const [chatStatus, setChatStatus] = useState<"ACTIVE" | "UNREAD" | "SNOOZED">(() => {
+    try {
+      const saved = window.localStorage.getItem("openrecord:chat-status-filter")
+      if (saved === "UNREAD" || saved === "SNOOZED") return saved
+    } catch {
+      // ignore
+    }
+    return "ACTIVE"
+  })
+  const changeChatStatus = (next: "ACTIVE" | "UNREAD" | "SNOOZED") => {
+    setChatStatus(next)
+    try {
+      window.localStorage.setItem("openrecord:chat-status-filter", next)
+    } catch {
+      // ignore
+    }
+  }
 
   return (
     <>
@@ -429,13 +449,13 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
             <div className="flex items-center justify-between px-2 pb-0.5">
               <span className="text-xs font-medium text-muted-foreground">Chats</span>
               <div className="flex items-center gap-0.5">
-                <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} />
+                <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} status={chatStatus} onStatusChange={changeChatStatus} />
                 <ArchiveToggle on={archived} onToggle={() => setArchived(v => !v)} />
                 <NewChatDialog />
               </div>
             </div>
           ) : null}
-          <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} />
+          <ChatHistory archived={archived} filter={chatFilter} status={chatStatus} onLeaveArchive={() => setArchived(false)} />
         </div>
       </nav>
 
@@ -539,27 +559,46 @@ function ArchiveToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) 
 // Narrows the chat history to one business; the funnel is lit while a
 // filter is on. Businesses are read straight from the workspace, so the
 // menu mirrors the switcher.
-function ChatFilterButton({ businesses, filter, onChange }: {
+function ChatFilterButton({ businesses, filter, onChange, status, onStatusChange }: {
   businesses: ReadonlyArray<{ id: string; name: string; websiteUrl?: string | null; iconUrl?: string | null }>
   filter: string | null
   onChange: (id: string | null) => void
+  status: "ACTIVE" | "UNREAD" | "SNOOZED"
+  onStatusChange: (s: "ACTIVE" | "UNREAD" | "SNOOZED") => void
 }) {
   const active = businesses.find(b => b.id === filter)
+  const isFiltered = Boolean(active) || status !== "ACTIVE"
   return (
     <DropdownMenu>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="ghost" size="icon-sm" aria-label="Filter chats"
-              className={cn("hover:shadow-(--control-shadow)", active && "bg-sidebar-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}>
+              className={cn("hover:shadow-(--control-shadow)", isFiltered && "bg-sidebar-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}>
               <ListFilterIcon className="size-4" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent side="right">{active ? `Filtered to ${active.name}` : "Filter chats"}</TooltipContent>
+        <TooltipContent side="right">
+          {active ? `Filtered to ${active.name}` : status !== "ACTIVE" ? `Showing ${status.toLowerCase()} chats` : "Filter chats"}
+        </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" side="bottom" sideOffset={8} className="w-56 rounded-xl p-1.5 shadow-(--float-shadow-strong)">
-        <DropdownMenuLabel className="text-[0.625rem] font-medium text-muted-foreground">Filter chats</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-[0.625rem] font-medium text-muted-foreground">Status</DropdownMenuLabel>
+        {(
+          [
+            { key: "ACTIVE", label: "Active" },
+            { key: "UNREAD", label: "Unread" },
+            { key: "SNOOZED", label: "Snoozed" },
+          ] as const
+        ).map((item) => (
+          <DropdownMenuItem key={item.key} className="rounded-md" onSelect={() => onStatusChange(item.key)}>
+            <span>{item.label}</span>
+            {status === item.key ? <CheckIcon className="ml-auto text-foreground" /> : null}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-[0.625rem] font-medium text-muted-foreground">Business</DropdownMenuLabel>
         <DropdownMenuItem className="rounded-md" onSelect={() => onChange(null)}>
           <span className="flex size-6 items-center justify-center"><MessagesSquareIcon className="size-3.5 text-muted-foreground" /></span>
           All chats
@@ -589,7 +628,29 @@ function useArchive() {
   }
 }
 
-function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; active: boolean; archived: boolean; grouped?: boolean }) {
+function ChatRow({
+  c,
+  active,
+  archived,
+  grouped = false,
+  draggable = false,
+  dropHighlight = false,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: {
+  c: MergedChat
+  active: boolean
+  archived: boolean
+  grouped?: boolean
+  draggable?: boolean
+  dropHighlight?: boolean
+  onDragStart?: () => void
+  onDragOver?: (e: React.DragEvent) => void
+  onDragLeave?: () => void
+  onDrop?: (e: React.DragEvent) => void
+}) {
   const archive = useArchive()
   const label = archived ? "Restore chat" : "Archive chat"
   const organize = (kind: "READ" | "UNREAD" | "SNOOZE" | "WAKE", durationMinutes?: number) => {
@@ -613,7 +674,14 @@ function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; acti
     )
   }
   return (
-    <div className="group/chat relative">
+    <div
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className={cn("group/chat relative", dropHighlight && "border-t-2 border-primary-ink")}
+    >
       <Link
         to={chatPath(c)}
         aria-current={active ? "page" : undefined}
@@ -668,16 +736,53 @@ function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; acti
   )
 }
 
-function ChatHistory({ archived, filter, onLeaveArchive }: { archived: boolean; filter: string | null; onLeaveArchive: () => void }) {
+function ChatHistory({ archived, filter, status, onLeaveArchive }: { archived: boolean; filter: string | null; status: "ACTIVE" | "UNREAD" | "SNOOZED"; onLeaveArchive: () => void }) {
   const { collapsed } = useContext(SidebarStateContext)
   // Helper sessions open from the chat that started them, so the history lists only the person's own chats.
   const live = useAgentChats()?.filter(c => !c.parentSessionId) ?? null
   const stored = useArchivedChats(archived)
   const old = useMemo(() => stored?.map((c): MergedChat => ({ ...c, working: false, draft: false })) ?? null, [stored])
+  const [statusIds, setStatusIds] = useState<Set<string> | null>(null)
+  useEffect(() => {
+    if (archived || status === "ACTIVE") {
+      setStatusIds(null)
+      return
+    }
+    let alive = true
+    void api<{ conversations?: Array<{ id?: string; conversationId?: string }> }>(`/api/chat-workspace?status=${status}`)
+      .then((res) => {
+        if (!alive) return
+        const ids = new Set<string>()
+        for (const row of res?.conversations ?? []) {
+          const id = row.id ?? row.conversationId
+          if (id) ids.add(id)
+        }
+        setStatusIds(ids)
+      })
+      .catch(() => {
+        if (alive) setStatusIds(new Set())
+      })
+    return () => { alive = false }
+  }, [archived, status, live])
+
+  const [customOrder, setCustomOrder] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = window.localStorage.getItem("openrecord:chat-order")
+      return raw ? (JSON.parse(raw) as Record<string, string[]>) : {}
+    } catch {
+      return {}
+    }
+  })
+  const [dragState, setDragState] = useState<{ groupKey: string; chatId: string } | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ groupKey: string; chatId: string } | null>(null)
+
   const chats = archived ? old : live
+  const statusFiltered = !archived && status !== "ACTIVE" && statusIds !== null
+    ? (chats ?? []).filter((c) => statusIds.has(c.id))
+    : chats
   // With a business filter on, chats that don't belong to that business drop
   // out of the list and every count the header shows.
-  const list = (filter != null ? (chats ?? []).filter(c => c.businessId === filter) : chats) ?? null
+  const list = (filter != null ? (statusFiltered ?? []).filter(c => c.businessId === filter) : statusFiltered) ?? null
   const location = useLocation()
   const { businesses } = useWorkspace()
   const [all, setAll] = useState(false)
@@ -694,29 +799,56 @@ function ChatHistory({ archived, filter, onLeaveArchive }: { archived: boolean; 
       arr.push(c)
       buckets.set(k, arr)
     }
+    const sortGroup = (key: string, arr: MergedChat[]) => {
+      const order = customOrder[key]
+      if (!order?.length) return arr
+      const rank = new Map(order.map((id, idx) => [id, idx]))
+      return [...arr].sort((a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999))
+    }
     const out: Array<{ key: string; name: string; businessId: string | null; chats: MergedChat[] }> = []
     for (const b of businesses) {
       const arr = buckets.get(b.id)
       if (arr?.length) {
-        out.push({ key: b.id, name: b.name, businessId: b.id, chats: arr })
+        out.push({ key: b.id, name: b.name, businessId: b.id, chats: sortGroup(b.id, arr) })
         buckets.delete(b.id)
       }
     }
     const gen = buckets.get("_general")
     if (gen?.length) {
-      out.push({ key: "_general", name: "General chat", businessId: null, chats: gen })
+      out.push({ key: "_general", name: "General chat", businessId: null, chats: sortGroup("_general", gen) })
       buckets.delete("_general")
     }
     for (const [k, arr] of buckets.entries()) {
-      out.push({ key: k, name: arr[0]?.businessName || k, businessId: k === "_general" ? null : k, chats: arr })
+      out.push({ key: k, name: arr[0]?.businessName || k, businessId: k === "_general" ? null : k, chats: sortGroup(k, arr) })
     }
     return out
-  }, [grouped, list, businesses])
+  }, [grouped, list, businesses, customOrder])
+
+  const reorderInGroup = (groupKey: string, groupChats: MergedChat[], draggedId: string, targetId: string) => {
+    if (draggedId === targetId) return
+    const ids = groupChats.map((c) => c.id).filter((id) => id !== draggedId)
+    const targetIdx = ids.indexOf(targetId)
+    if (targetIdx === -1) return
+    ids.splice(targetIdx, 0, draggedId)
+    const next = { ...customOrder, [groupKey]: ids }
+    setCustomOrder(next)
+    try {
+      window.localStorage.setItem("openrecord:chat-order", JSON.stringify(next))
+    } catch {
+      // ignore
+    }
+  }
   const here = (path: string) => {
     const [pathname, search] = path.split("?")
     return location.pathname === pathname && new URLSearchParams(location.search).get("chat") === new URLSearchParams(search).get("chat")
   }
-  const empty = archived ? "No archived chats. Archive a chat you are done with to keep this list short." : "No chats yet. Open a business and ask its agent."
+  const empty = archived
+    ? "No archived chats. Archive a chat you are done with to keep this list short."
+    : status === "UNREAD"
+      ? "No unread chats."
+      : status === "SNOOZED"
+        ? "No snoozed chats."
+        : "No chats yet. Open a business and ask its agent."
 
   if (collapsed) {
     return (
@@ -790,7 +922,33 @@ function ChatHistory({ archived, filter, onLeaveArchive }: { archived: boolean; 
                 {!isFolded ? (
                   <div className="flex flex-col gap-0.5">
                     {visibleChats.map((c) => (
-                      <ChatRow key={c.id} c={c} active={here(chatPath(c))} archived={archived} grouped />
+                      <ChatRow
+                        key={c.id}
+                        c={c}
+                        active={here(chatPath(c))}
+                        archived={archived}
+                        grouped
+                        draggable
+                        dropHighlight={dropTarget?.groupKey === g.key && dropTarget?.chatId === c.id}
+                        onDragStart={() => setDragState({ groupKey: g.key, chatId: c.id })}
+                        onDragOver={(e) => {
+                          if (dragState && dragState.groupKey === g.key && dragState.chatId !== c.id) {
+                            e.preventDefault()
+                            setDropTarget({ groupKey: g.key, chatId: c.id })
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropTarget?.chatId === c.id) setDropTarget(null)
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          if (dragState && dragState.groupKey === g.key) {
+                            reorderInGroup(g.key, g.chats, dragState.chatId, c.id)
+                          }
+                          setDragState(null)
+                          setDropTarget(null)
+                        }}
+                      />
                     ))}
                     {g.chats.length > 5 ? (
                       <button

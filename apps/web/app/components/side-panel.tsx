@@ -403,9 +403,53 @@ function SideBrowserQuickAsk({ url, onSend }: { url: string; onSend: (prompt: st
   )
 }
 
+type DiffLine = { kind: "same" | "add" | "del"; text: string }
+
+function computeLineDiff(before: string, after: string): DiffLine[] {
+  const a = before.split("\n")
+  const b = after.split("\n")
+  const m = a.length
+  const n = b.length
+  // Cap DP table for very large files; fall back to simple prefix/suffix comparison.
+  if (m * n > 250_000) {
+    return [
+      ...a.map((text): DiffLine => ({ kind: "del", text })),
+      ...b.map((text): DiffLine => ({ kind: "add", text })),
+    ]
+  }
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i]![j] = a[i] === b[j] ? 1 + dp[i + 1]![j + 1]! : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!)
+    }
+  }
+  const out: DiffLine[] = []
+  let i = 0
+  let j = 0
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      out.push({ kind: "same", text: a[i]! })
+      i++
+      j++
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      out.push({ kind: "del", text: a[i]! })
+      i++
+    } else {
+      out.push({ kind: "add", text: b[j]! })
+      j++
+    }
+  }
+  while (i < m) out.push({ kind: "del", text: a[i++]! })
+  while (j < n) out.push({ kind: "add", text: b[j++]! })
+  return out
+}
+
 function SideChangesView({ businessId }: { businessId: string | null }) {
   const [items, setItems] = useState<Array<{ id: string; title: string; version: number; kind: string; content?: string }>>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<"diff" | "content">("diff")
+  const [detail, setDetail] = useState<{ current: string; previous: string | null; prevVersion: number | null } | null>(null)
+
   useEffect(() => {
     if (!businessId) return
     let alive = true
@@ -422,6 +466,30 @@ function SideChangesView({ businessId }: { businessId: string | null }) {
     return () => { alive = false }
   }, [businessId])
 
+  const selected = items.find((a) => a.id === selectedId) ?? items[0] ?? null
+
+  useEffect(() => {
+    if (!businessId || !selected) {
+      setDetail(null)
+      return
+    }
+    let alive = true
+    void api<{ artifact?: { content?: string; version?: number }; versions?: Array<{ version: number; content?: string }> }>(
+      `/api/businesses/${encodeURIComponent(businessId)}/artifacts/${encodeURIComponent(selected.id)}`,
+    )
+      .then((res) => {
+        if (!alive) return
+        const versions = [...(res.versions ?? [])].sort((a, b) => b.version - a.version)
+        const current = res.artifact?.content ?? versions[0]?.content ?? selected.content ?? ""
+        const prev = versions.length > 1 ? versions[1] : null
+        setDetail({ current, previous: prev?.content ?? null, prevVersion: prev?.version ?? null })
+      })
+      .catch(() => {
+        if (alive) setDetail({ current: selected.content ?? "", previous: null, prevVersion: null })
+      })
+    return () => { alive = false }
+  }, [businessId, selected])
+
   if (items.length === 0) {
     return (
       <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
@@ -429,7 +497,11 @@ function SideChangesView({ businessId }: { businessId: string | null }) {
       </div>
     )
   }
-  const selected = items.find((a) => a.id === selectedId) ?? items[0]
+
+  const diffLines = detail && detail.previous !== null ? computeLineDiff(detail.previous, detail.current) : null
+  const addedCount = diffLines ? diffLines.filter((l) => l.kind === "add").length : 0
+  const removedCount = diffLines ? diffLines.filter((l) => l.kind === "del").length : 0
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex flex-wrap gap-1.5 border-b border-border/60 p-3">
@@ -448,10 +520,56 @@ function SideChangesView({ businessId }: { businessId: string | null }) {
           </button>
         ))}
       </div>
+      {diffLines ? (
+        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-4 py-2 text-xs">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <span>v{detail?.prevVersion} → v{selected?.version}</span>
+            <span className="font-mono text-supported">+{addedCount}</span>
+            <span className="font-mono text-wrong">-{removedCount}</span>
+          </div>
+          <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setViewMode("diff")}
+              className={cn("rounded px-2 py-0.5", viewMode === "diff" ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground")}
+            >
+              Diff
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("content")}
+              className={cn("rounded px-2 py-0.5", viewMode === "content" ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground")}
+            >
+              Content
+            </button>
+          </div>
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <pre className="whitespace-pre-wrap rounded-lg border border-border bg-card p-3 font-mono text-xs leading-relaxed text-foreground">
-          {selected?.content || "Select a saved artifact version above to inspect its contents."}
-        </pre>
+        {diffLines && viewMode === "diff" ? (
+          <div className="overflow-hidden rounded-lg border border-border bg-card font-mono text-xs leading-relaxed">
+            {diffLines.map((line, idx) => (
+              <div
+                key={idx}
+                className={cn(
+                  "flex gap-2 px-3 py-0.5 whitespace-pre-wrap break-words",
+                  line.kind === "add" && "bg-supported-soft/70 text-foreground",
+                  line.kind === "del" && "bg-wrong-soft/70 text-foreground/80 line-through",
+                  line.kind === "same" && "text-muted-foreground",
+                )}
+              >
+                <span className="w-3 shrink-0 select-none text-center opacity-70">
+                  {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
+                </span>
+                <span className="min-w-0 flex-1">{line.text || " "}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <pre className="whitespace-pre-wrap rounded-lg border border-border bg-card p-3 font-mono text-xs leading-relaxed text-foreground">
+            {detail?.current || selected?.content || "Select a saved artifact version above to inspect its contents."}
+          </pre>
+        )}
       </div>
     </div>
   )
