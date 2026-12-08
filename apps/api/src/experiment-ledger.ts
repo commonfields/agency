@@ -9,7 +9,7 @@
 // wins and avoids repeating stopped bets.
 import { HttpRouter } from "@effect/platform"
 import { SqlClient } from "@effect/sql"
-import { BusinessRepository, type Session } from "@openrecord/db"
+import { BusinessRepository } from "@openrecord/db"
 import { decodeRouteId } from "@openrecord/contracts"
 import { Effect, JSONSchema, Schema } from "effect"
 import { AgentNotInScope } from "./agent-tool-errors.js"
