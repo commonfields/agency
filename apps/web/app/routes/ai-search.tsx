@@ -1,13 +1,23 @@
 import { useState } from "react"
-import { useParams } from "react-router"
+import { Link, useNavigate, useParams } from "react-router"
 import { PlayIcon, SparklesIcon } from "lucide-react"
 import { toast } from "sonner"
-import { Badge } from "@/components/ui/badge"
+import { BusinessLogo } from "@/components/business-logo"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { PageHeader, Panel, PanelHeader } from "@/components/page"
+import { Panel, PanelHeader } from "@/components/page"
 import { api } from "@/lib/api"
+import { relativeTime } from "@/lib/format"
 import { useApi } from "@/lib/use-api"
+import { useWorkspace } from "@/lib/workspace"
+import { cn } from "@/lib/utils"
+import { IssuesPage } from "./issues"
+
+interface Frac {
+  readonly n: number
+  readonly d: number
+  readonly share?: number | null
+}
 
 interface AiSearchResponse {
   readonly brand: string
@@ -22,16 +32,48 @@ interface AiSearchResponse {
   }
   readonly days: number
   readonly report: {
-    readonly visibilityPct?: number
-    readonly shareOfVoicePct?: number
-    readonly totalAnswers?: number
-    readonly brandMentions?: number
+    readonly headline?: {
+      readonly visibilityScore?: number | null
+      readonly mentioned?: Frac
+      readonly averagePosition?: number | null
+      readonly answersCitingOwnSite?: Frac
+      readonly negativeMentions?: number
+    }
+    readonly engines?: ReadonlyArray<{ readonly engine: string; readonly brandMentioned: Frac }>
+    readonly shareOfVoice?: ReadonlyArray<{
+      readonly brand: string
+      readonly isBusiness?: boolean
+      readonly officialHost?: string | null
+      readonly answers: Frac
+      readonly averagePosition?: number | null
+    }>
+    readonly perQuestion?: ReadonlyArray<{ readonly prompt: string; readonly brandMentioned: Frac }>
+    readonly citations?: {
+      readonly competitorSites?: Frac
+      readonly topDomains?: ReadonlyArray<{ readonly domain: string; readonly citations: number }>
+    }
+    readonly fanOut?: ReadonlyArray<{ readonly query: string }>
+    readonly contentGaps?: ReadonlyArray<{
+      readonly prompt: string
+      readonly competitorsNamed?: ReadonlyArray<string>
+      readonly sourcesCited?: ReadonlyArray<string>
+      readonly closestOwnPage?: string | null
+    }>
   } | null
   readonly method: string
 }
 
+function fracText(f?: Frac | null): string {
+  if (!f || !f.d) return "—"
+  if (typeof f.share === "number") return `${Math.round(f.share)}%`
+  return `${f.n} of ${f.d}`
+}
+
 export function AiSearchPage() {
   const { id = "" } = useParams()
+  const navigate = useNavigate()
+  const { activeBusiness, businesses } = useWorkspace()
+  const [aiTab, setAiTab] = useState<"visibility" | "accuracy" | "discovery">("visibility")
   const [days, setDays] = useState<7 | 28 | 90>(28)
   const [starting, setStarting] = useState(false)
 
@@ -56,65 +98,254 @@ export function AiSearchPage() {
   }
 
   const data = query.data
+  const report = data?.report ?? null
+  const h = report?.headline
+  const brands = [...(report?.shareOfVoice ?? [])]
+    .filter((b) => (b.answers?.d ?? 0) > 0)
+    .sort((a, b) => b.answers.n - a.answers.n)
+
   return (
     <div className="rise-in w-full space-y-5 pb-8">
-      <PageHeader
-        title="AI Visibility"
-        description="Track how AI assistants answer buyer questions about your brand versus competitors."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {([7, 28, 90] as const).map(d => (
-              <Button key={d} size="sm" variant={days === d ? "default" : "outline"} onClick={() => setDays(d)}>{d}d</Button>
-            ))}
-            <Button size="sm" disabled={starting || data?.tracking.running} onClick={() => void runNow()}>
-              <PlayIcon className="mr-1.5 size-3.5" />{data?.tracking.running ? "Running…" : "Run check now"}
-            </Button>
-          </div>
-        }
-      />
-
-      {query.loading && !data ? <Skeleton className="h-48 rounded-xl" /> : data ? (
-        <div className="space-y-5">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Panel className="p-4">
-              <p className="text-xs text-muted-foreground">Connected engines</p>
-              <p className="mt-2 text-2xl font-semibold">{data.engines.length}</p>
-              <p className="mt-1 truncate text-xs text-muted-foreground">{data.engines.map(e => e.label).join(", ") || "None connected"}</p>
-            </Panel>
-            <Panel className="p-4">
-              <p className="text-xs text-muted-foreground">Tracked buyer prompts</p>
-              <p className="mt-2 text-2xl font-semibold">{data.tracking.prompts.length}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{data.tracking.lastRunAt ? `Last run ${data.tracking.lastRunAt.slice(0, 10)}` : "Not run yet"}</p>
-            </Panel>
-            <Panel className="p-4">
-              <p className="text-xs text-muted-foreground">Brand mentions ({days}d)</p>
-              <p className="mt-2 text-2xl font-semibold">{data.report?.brandMentions ?? "—"}</p>
-              <p className="mt-1 text-xs text-muted-foreground">{data.report?.totalAnswers ? `Across ${data.report.totalAnswers} observed answers` : "Run a check to observe answers"}</p>
-            </Panel>
-          </div>
-
-          <Panel className="overflow-hidden">
-            <PanelHeader title="Tracked buyer prompts" description={`Competitors tracked: ${data.competitors.join(", ") || "None configured"}`} />
-            {data.tracking.prompts.length === 0 ? (
-              <div className="space-y-2 p-5 text-xs text-muted-foreground">
-                <SparklesIcon className="size-4" />
-                <p>No tracked prompts yet. Ask the agent to discover buyer questions for your business.</p>
-              </div>
-            ) : (
-              <ul className="divide-y divide-border/60">
-                {data.tracking.prompts.map((prompt, idx) => (
-                  <li key={idx} className="flex items-center justify-between gap-3 px-5 py-3 text-sm">
-                    <span>{prompt}</span>
-                    <Badge variant="outline">Tracked</Badge>
-                  </li>
-                ))}
-              </ul>
+      {/* Desktop AI Reach 3-tab chip bar: Visibility | Accuracy | Discovery */}
+      <div role="tablist" aria-label="AI Reach" className="flex flex-wrap items-center gap-1 pb-1">
+        {(
+          [
+            { key: "visibility", label: "Visibility" },
+            { key: "accuracy", label: "Accuracy" },
+            { key: "discovery", label: "Discovery" },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={aiTab === t.key}
+            onClick={() => setAiTab(t.key)}
+            className={cn(
+              "inline-flex h-6 items-center rounded-[6px] px-2 text-xs transition-colors",
+              aiTab === t.key ? "bg-foreground/[0.06] font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
             )}
-          </Panel>
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
 
-          <p className="text-xs text-muted-foreground">{data.method}</p>
-        </div>
-      ) : null}
+      {aiTab === "accuracy" ? (
+        <IssuesPage />
+      ) : aiTab === "discovery" ? (
+        <Panel className="space-y-3 p-6">
+          <h2 className="text-base font-medium">AI Discovery</h2>
+          <p className="text-sm text-muted-foreground">
+            View measured AI answer checks and AI-referred visits in the Analytics Discovery report.
+          </p>
+          <Button asChild size="sm" variant="outline">
+            <Link to={`/businesses/${id}/results/ai-discovery`}>Open AI Discovery report</Link>
+          </Button>
+        </Panel>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              {data?.tracking.running
+                ? "Asking the tracked questions now…"
+                : data?.tracking.lastRunAt
+                  ? `Last checked ${relativeTime(data.tracking.lastRunAt)}.`
+                  : "Not checked yet."}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-0.5">
+                {([7, 28, 90] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setDays(d)}
+                    className={cn(
+                      "h-7 rounded-[6px] px-2.5 text-xs font-medium transition-colors",
+                      days === d ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04]",
+                    )}
+                  >
+                    {d} days
+                  </button>
+                ))}
+              </div>
+              <Button size="sm" disabled={starting || data?.tracking.running} onClick={() => void runNow()}>
+                <PlayIcon className="mr-1.5 size-3.5" />
+                {data?.tracking.running ? "Checking…" : "Check now"}
+              </Button>
+            </div>
+          </div>
+
+          {query.loading && !data ? (
+            <Skeleton className="h-56 rounded-xl" />
+          ) : data && report ? (
+            <div className="space-y-5">
+              {/* Headline 4-KPI strip */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <Panel className="p-4">
+                  <p className="text-xs text-muted-foreground">Visibility score</p>
+                  <p className="mt-1.5 text-2xl font-semibold tabular-nums text-supported">
+                    {typeof h?.visibilityScore === "number" ? Math.round(h.visibilityScore) : "—"}
+                  </p>
+                </Panel>
+                <Panel className="p-4">
+                  <p className="text-xs text-muted-foreground">Named in AI answers</p>
+                  <p className="mt-1.5 text-2xl font-semibold tabular-nums">{fracText(h?.mentioned)}</p>
+                </Panel>
+                <Panel className="p-4">
+                  <p className="text-xs text-muted-foreground">Average position</p>
+                  <p className="mt-1.5 text-2xl font-semibold tabular-nums">
+                    {typeof h?.averagePosition === "number" ? `#${h.averagePosition.toFixed(1)}` : "—"}
+                  </p>
+                </Panel>
+                <Panel className="p-4">
+                  <p className="text-xs text-muted-foreground">Answers citing your site</p>
+                  <p className="mt-1.5 text-2xl font-semibold tabular-nums">{fracText(h?.answersCitingOwnSite)}</p>
+                </Panel>
+              </div>
+
+              {/* Share of voice leaderboard */}
+              {brands.length > 0 ? (
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="Share of voice" description="Brands named most often in AI answers across your tracked questions" />
+                  <div className="space-y-3.5 p-5">
+                    {brands.map((b, idx) => {
+                      const share = b.answers.n / Math.max(1, b.answers.d)
+                      const matched = b.isBusiness
+                        ? activeBusiness
+                        : businesses.find((x) => x.name.toLowerCase() === b.brand.toLowerCase())
+                      return (
+                        <div key={b.brand} className="space-y-1.5">
+                          <div className="flex items-center gap-2.5">
+                            <BusinessLogo
+                              name={b.brand}
+                              websiteUrl={matched?.websiteUrl}
+                              iconUrl={matched?.iconUrl}
+                              domain={b.officialHost}
+                              size={24}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <span className="text-sm font-medium text-foreground">
+                                {b.isBusiness ? `${b.brand} (you)` : b.brand}
+                              </span>
+                              <span className="ml-2 text-xs text-muted-foreground">
+                                {b.answers.n} of {b.answers.d}
+                                {typeof b.averagePosition === "number" ? ` · #${b.averagePosition.toFixed(1)}` : ""}
+                              </span>
+                            </div>
+                            <span className="text-sm font-medium tabular-nums">{Math.round(share * 100)}%</span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${Math.min(100, Math.max(0, share * 100))}%`,
+                                backgroundColor: b.isBusiness ? "var(--chart-primary)" : ["#2b8a8f", "#b7832f", "#7d5bbf", "#b85b72", "#5d8a4a"][idx % 5],
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </Panel>
+              ) : null}
+
+              {/* Engines + Fan-out searches */}
+              <div className="grid gap-4 lg:grid-cols-2">
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="By AI assistant" description="How often each connected assistant names your brand" />
+                  <div className="divide-y divide-border/60">
+                    {(report.engines ?? []).length === 0 ? (
+                      <p className="p-4 text-xs text-muted-foreground">No per-engine breakdown recorded yet.</p>
+                    ) : (
+                      (report.engines ?? []).map((e) => (
+                        <div key={e.engine} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                          <span className="font-medium">{e.engine}</span>
+                          <span className="tabular-nums text-muted-foreground">
+                            {e.brandMentioned.n} of {e.brandMentioned.d} ({fracText(e.brandMentioned)})
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </Panel>
+
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="What the AI searched for" description="Web queries the models ran before answering" />
+                  <div className="divide-y divide-border/60">
+                    {(report.fanOut ?? []).length === 0 ? (
+                      <p className="p-4 text-xs text-muted-foreground">No web search queries recorded yet.</p>
+                    ) : (
+                      (report.fanOut ?? []).slice(0, 8).map((q) => (
+                        <div key={q.query} className="px-4 py-2.5 text-xs text-foreground">
+                          {q.query}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </Panel>
+              </div>
+
+              {/* Content gaps */}
+              {(report.contentGaps ?? []).length > 0 ? (
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="Content gaps" description="Questions where competitors are named instead of you" />
+                  <div className="divide-y divide-border/60">
+                    {(report.contentGaps ?? []).map((g) => {
+                      const who = g.competitorsNamed?.length ? g.competitorsNamed.join(", ") : "other brands"
+                      const prompt = `Buyers ask "${g.prompt}" and AI answers name ${who} instead of ${data.brand}. Look at what those answers cite and propose the page or change that would get ${data.brand} named there, for me to approve.`
+                      return (
+                        <div key={g.prompt} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-foreground">{g.prompt}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              Competitors named: {who}
+                              {g.closestOwnPage ? ` · Closest page: ${g.closestOwnPage}` : ""}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => navigate(`/businesses/${id}/agent?prompt=${encodeURIComponent(prompt)}`)}
+                          >
+                            Ask agent to fix
+                          </Button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </Panel>
+              ) : null}
+
+              {/* Top cited domains */}
+              {(report.citations?.topDomains ?? []).length > 0 ? (
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="Sources answers lean on" description="Domains cited most often across checked answers" />
+                  <div className="divide-y divide-border/60">
+                    {(report.citations?.topDomains ?? []).slice(0, 10).map((d) => (
+                      <div key={d.domain} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                        <a href={`https://${d.domain}`} target="_blank" rel="noreferrer" className="font-medium hover:underline">
+                          {d.domain}
+                        </a>
+                        <span className="text-xs tabular-nums text-muted-foreground">{d.citations} citations</span>
+                      </div>
+                    ))}
+                  </div>
+                </Panel>
+              ) : null}
+            </div>
+          ) : (
+            <Panel className="space-y-3 p-6 text-center">
+              <SparklesIcon className="mx-auto size-5 text-muted-foreground" />
+              <p className="text-sm font-medium">No AI answers yet</p>
+              <p className="mx-auto max-w-md text-xs text-muted-foreground">
+                Run the first check to measure how often AI assistants name your brand, what sources they cite, and where competitors show up instead.
+              </p>
+            </Panel>
+          )}
+        </>
+      )}
     </div>
   )
 }

@@ -3,13 +3,19 @@ import { useNavigate } from "react-router"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { toast } from "sonner"
 import {
+  ActivityIcon,
+  BriefcaseIcon,
+  Building2Icon,
+  CalendarClockIcon,
   CheckIcon,
   CopyIcon,
+  GaugeIcon,
   InfoIcon,
   KeyboardIcon,
+  LogOutIcon,
   MonitorIcon,
   MoonIcon,
-  RadarIcon,
+  PlugIcon,
   ShieldIcon,
   SlidersHorizontalIcon,
   MessagesSquareIcon,
@@ -20,6 +26,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { AgentConnectionSection } from "@/components/harness-settings"
 import { BusinessMemorySection } from "@/components/business-memory-settings"
+import { ServiceStatusPanel } from "@/components/service-status-panel"
 import { Kbd } from "@/components/ui/kbd"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -29,7 +36,18 @@ import { formatDate, formatDateTime } from "@/lib/format"
 import { rememberedEmail, usePreferences, type Preferences } from "@/lib/preferences"
 import { cn } from "@/lib/utils"
 
-export type SettingsSection = "general" | "agent" | "checks" | "shortcuts" | "account" | "privacy" | "about"
+export type SettingsSection =
+  | "general"
+  | "agent"
+  | "integrations"
+  | "tasks"
+  | "checks"
+  | "shortcuts"
+  | "chats"
+  | "account"
+  | "privacy"
+  | "diagnostics"
+  | "about"
 
 type SettingsCtx = { openSettings: (section?: SettingsSection) => void }
 const SettingsContext = createContext<SettingsCtx | null>(null)
@@ -79,27 +97,40 @@ const nav: Array<{ group: string; items: Array<{ id: SettingsSection; label: str
     items: [
       { id: "general", label: "General", icon: <SlidersHorizontalIcon /> },
       { id: "agent", label: "Agent", icon: <MessagesSquareIcon /> },
-      { id: "checks", label: "Checks", icon: <RadarIcon /> },
-      { id: "shortcuts", label: "Keyboard shortcuts", icon: <KeyboardIcon /> },
+      { id: "integrations", label: "Integrations", icon: <PlugIcon /> },
+      { id: "tasks", label: "Tasks", icon: <CalendarClockIcon /> },
+      { id: "shortcuts", label: "Shortcuts", icon: <KeyboardIcon /> },
+      { id: "chats", label: "Chats", icon: <MessagesSquareIcon /> },
     ],
   },
   {
     group: "Account",
     items: [
       { id: "account", label: "Account", icon: <UserRoundIcon /> },
-      { id: "privacy", label: "Privacy and data", icon: <ShieldIcon /> },
+      { id: "privacy", label: "Privacy", icon: <ShieldIcon /> },
+      { id: "diagnostics", label: "Diagnostics", icon: <ActivityIcon /> },
       { id: "about", label: "About", icon: <InfoIcon /> },
     ],
   },
 ]
 
+const workspaceNav: Array<{ label: string; to: string; icon: ReactNode }> = [
+  { label: "Usage", to: "/usage", icon: <GaugeIcon /> },
+  { label: "Businesses", to: "/businesses", icon: <Building2Icon /> },
+  { label: "Clients and products", to: "/clients", icon: <BriefcaseIcon /> },
+]
+
 const sectionMeta: Record<SettingsSection, { title: string; description: string }> = {
   general: { title: "General", description: "Appearance, language and how the app opens." },
   agent: { title: "Agent", description: "How the chat box behaves, and which agent it talks to." },
+  integrations: { title: "Integrations", description: "Connected channels, agent tools and private services." },
+  tasks: { title: "Tasks", description: "Scheduled checks, weekly briefs and automated follow-ups." },
   checks: { title: "Checks", description: "Defaults for running buyer questions against AI providers." },
   shortcuts: { title: "Keyboard shortcuts", description: "Move around OpenRecord without the mouse." },
+  chats: { title: "Chats", description: "Chat history layout, grouping and conversation defaults." },
   account: { title: "Account", description: "Your sign-in details and current session." },
   privacy: { title: "Privacy and data", description: "What leaves your browser, and what is kept." },
+  diagnostics: { title: "Diagnostics", description: "Live status of the API, agent worker and browser host." },
   about: { title: "About", description: "Version and build information." },
 }
 
@@ -114,37 +145,52 @@ function SettingsDialog({
   section: SettingsSection
   onSectionChange: (s: SettingsSection) => void
 }) {
+  const navigate = useNavigate()
+  const [query, setQuery] = useState("")
+  const q = query.trim().toLowerCase()
   const meta = sectionMeta[section]
+  const matchingSections = q
+    ? nav.flatMap((g) => g.items).filter((item) => item.label.toLowerCase().includes(q) || sectionMeta[item.id].description.toLowerCase().includes(q))
+    : []
+  const matchingWorkspace = q ? workspaceNav.filter((w) => w.label.toLowerCase().includes(q)) : []
+
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) setQuery(""); onOpenChange(next) }}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/25 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <DialogPrimitive.Content
           onOpenAutoFocus={(e) => {
-            // Focus the panel itself rather than ringing the first nav item.
             e.preventDefault()
             ;(e.currentTarget as HTMLElement | null)?.focus()
           }}
           tabIndex={-1}
-          className="fixed top-1/2 left-1/2 z-50 flex h-[min(680px,calc(100svh-2rem))] w-[min(960px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl bg-sidebar p-2 shadow-[0_0_0_1px_var(--border),0_24px_64px_rgb(0_0_0/0.22)] outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] md:flex-row"
+          className="fixed top-1/2 left-1/2 z-50 flex h-[min(700px,calc(100svh-2rem))] w-[min(980px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl bg-sidebar p-2 shadow-[0_0_0_1px_var(--border),0_24px_64px_rgb(0_0_0/0.22)] outline-none duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] md:flex-row"
         >
           <DialogPrimitive.Description className="sr-only">Change preferences and review your account</DialogPrimitive.Description>
 
-          <nav className="flex shrink-0 flex-col gap-4 px-1 pt-2 pb-2 md:w-56 md:px-2 md:pt-3">
+          <nav className="flex shrink-0 flex-col gap-3 px-1 pt-2 pb-2 md:w-[248px] md:px-2 md:pt-3">
             <div className="px-2 text-base font-medium text-foreground">Settings</div>
-            <div className="flex gap-1 overflow-x-auto md:flex-col md:gap-5 md:overflow-visible">
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search settings…"
+              aria-label="Search settings pages"
+              className="h-9 w-full rounded-[6px] border border-border bg-control px-2.5 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+            />
+            <div className="flex min-h-0 flex-1 gap-1 overflow-x-auto md:flex-col md:gap-5 md:overflow-y-auto">
               {nav.map((g) => (
                 <div key={g.group} className="flex gap-1 md:flex-col md:gap-0.5">
-                  <div className="hidden px-2 pb-1.5 text-[0.8125rem] text-muted-foreground md:block">{g.group}</div>
+                  <div className="hidden px-2 pb-1 text-xs font-medium text-muted-foreground md:block">{g.group}</div>
                   {g.items.map((item) => (
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => onSectionChange(item.id)}
-                      aria-current={section === item.id ? "page" : undefined}
+                      onClick={() => { setQuery(""); onSectionChange(item.id) }}
+                      aria-current={!q && section === item.id ? "page" : undefined}
                       className={cn(
                         "flex h-8 shrink-0 items-center gap-2.5 rounded-[6px] px-2 text-left text-sm whitespace-nowrap outline-none transition-[background-color,box-shadow] hover:bg-sidebar-accent focus-visible:ring-[3px] focus-visible:ring-ring [&_svg]:size-3.5 [&_svg]:shrink-0",
-                        section === item.id
+                        !q && section === item.id
                           ? "bg-sidebar-accent font-medium text-foreground shadow-(--control-shadow) [&_svg]:text-primary-ink"
                           : "text-sidebar-foreground [&_svg]:text-muted-foreground",
                       )}
@@ -155,14 +201,48 @@ function SettingsDialog({
                   ))}
                 </div>
               ))}
+              <div className="hidden md:flex md:flex-col md:gap-0.5">
+                <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">Workspace</div>
+                {workspaceNav.map((w) => (
+                  <button
+                    key={w.to}
+                    type="button"
+                    onClick={() => {
+                      onOpenChange(false)
+                      navigate(w.to)
+                    }}
+                    className="flex h-8 shrink-0 items-center gap-2.5 rounded-[6px] px-2 text-left text-sm text-sidebar-foreground outline-none transition-[background-color,box-shadow] hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground hover:[&_svg]:text-primary-ink"
+                  >
+                    {w.icon}
+                    {w.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="hidden border-t border-border pt-2 md:block">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenChange(false)
+                  void Auth.signout().finally(() => navigate("/signin"))
+                }}
+                className="flex h-9 w-full items-center gap-2.5 rounded-[6px] px-2 text-left text-sm text-foreground transition-colors hover:bg-wrong-soft hover:text-wrong [&_svg]:size-3.5 [&_svg]:text-muted-foreground hover:[&_svg]:text-wrong"
+              >
+                <LogOutIcon />
+                Sign out
+              </button>
             </div>
           </nav>
 
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] bg-background shadow-(--panel-shadow)">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-background shadow-(--panel-shadow)">
             <header className="flex shrink-0 items-start justify-between gap-4 px-6 py-4">
               <div className="space-y-0.5">
-                <DialogPrimitive.Title className="text-xl leading-6 font-medium">{meta.title}</DialogPrimitive.Title>
-                <p className="text-[0.8125rem] text-muted-foreground">{meta.description}</p>
+                <DialogPrimitive.Title className="text-xl leading-6 font-medium">
+                  {q ? "Search settings" : meta.title}
+                </DialogPrimitive.Title>
+                <p className="text-[0.8125rem] text-muted-foreground">
+                  {q ? "Find a settings page by its name or controls." : meta.description}
+                </p>
               </div>
               <DialogPrimitive.Close asChild>
                 <Button variant="ghost" size="icon-sm" className="-mr-2 text-muted-foreground" aria-label="Close settings">
@@ -171,20 +251,79 @@ function SettingsDialog({
               </DialogPrimitive.Close>
             </header>
             <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-              <div className="mx-auto max-w-2xl space-y-5">
-                {section === "general" ? <GeneralSection /> : null}
-                {section === "agent" ? <AgentSection /> : null}
-                {section === "checks" ? <ChecksSection /> : null}
-                {section === "shortcuts" ? <ShortcutsSection /> : null}
-                {section === "account" ? <AccountSection onDone={() => onOpenChange(false)} /> : null}
-                {section === "privacy" ? <PrivacySection /> : null}
-                {section === "about" ? <AboutSection /> : null}
+              <div className="mx-auto max-w-[720px] space-y-5">
+                {q ? (
+                  <div className="space-y-2">
+                    {matchingSections.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => { setQuery(""); onSectionChange(item.id) }}
+                        className="flex w-full items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-accent"
+                      >
+                        <span className="text-muted-foreground [&_svg]:size-4">{item.icon}</span>
+                        <span>
+                          <span className="block text-sm font-medium text-foreground">{item.label}</span>
+                          <span className="block text-xs text-muted-foreground">{sectionMeta[item.id].description}</span>
+                        </span>
+                      </button>
+                    ))}
+                    {matchingWorkspace.map((w) => (
+                      <button
+                        key={w.to}
+                        type="button"
+                        onClick={() => { setQuery(""); onOpenChange(false); navigate(w.to) }}
+                        className="flex w-full items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-accent"
+                      >
+                        <span className="text-muted-foreground [&_svg]:size-4">{w.icon}</span>
+                        <span className="text-sm font-medium text-foreground">{w.label}</span>
+                      </button>
+                    ))}
+                    {matchingSections.length === 0 && matchingWorkspace.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No matching settings pages.</p>
+                    ) : null}
+                  </div>
+                ) : (
+                  <>
+                    {section === "general" ? <GeneralSection /> : null}
+                    {section === "agent" ? <AgentSection /> : null}
+                    {section === "integrations" ? <ServiceStatusPanel /> : null}
+                    {section === "tasks" ? <ChecksSection /> : null}
+                    {section === "checks" ? <ChecksSection /> : null}
+                    {section === "shortcuts" ? <ShortcutsSection /> : null}
+                    {section === "chats" ? <ChatsSettingsSection /> : null}
+                    {section === "account" ? <AccountSection onDone={() => onOpenChange(false)} /> : null}
+                    {section === "privacy" ? <PrivacySection /> : null}
+                    {section === "diagnostics" ? <ServiceStatusPanel /> : null}
+                    {section === "about" ? <AboutSection /> : null}
+                  </>
+                )}
               </div>
             </div>
           </div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+  )
+}
+
+function ChatsSettingsSection() {
+  return (
+    <Group title="Chat list">
+      <Row
+        label="Grouped by business"
+        description="Chats are grouped into collapsible folders per business on the sidebar, showing the 5 most active conversations in each folder."
+      >
+        <span className="text-xs text-muted-foreground">Enabled</span>
+      </Row>
+      <Row
+        label="Show issue counts"
+        description="Display attention badges on AI Reach in the sidebar."
+        htmlFor="chats-issue-count"
+      >
+        <PrefSwitch id="chats-issue-count" k="showIssueCount" />
+      </Row>
+    </Group>
   )
 }
 

@@ -1,17 +1,10 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { Link, Outlet, useLocation, useMatch, useNavigate } from "react-router"
 import {
-  GaugeIcon,
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowLeftIcon,
-  ChartColumnIcon,
-  BriefcaseIcon,
-  LibraryIcon,
-  PlugIcon,
   CheckIcon,
-  InboxIcon,
-  CircleAlertIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
   ListFilterIcon,
@@ -19,11 +12,16 @@ import {
   PanelLeftIcon,
   PanelRightIcon,
   SearchIcon,
-  SparklesIcon,
-  UserRoundIcon,
-  HomeIcon,
-  FilmIcon,
 } from "lucide-react"
+import {
+  NavAiIcon,
+  NavAnalyticsIcon,
+  NavCampaignsIcon,
+  NavChannelsIcon,
+  NavHomeIcon,
+  NavInboxIcon,
+  NavUgcIcon,
+} from "@/components/desktop-icons"
 import { Button } from "@/components/ui/button"
 import { BusinessLogo } from "@/components/business-logo"
 import { BusinessPickerDialog } from "@/components/business-picker-dialog"
@@ -33,7 +31,7 @@ const SidePanel = lazy(() => import("@/components/side-panel").then((m) => ({ de
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette"
 import { HeaderSlotContext } from "@/components/page"
 import { sectionTitles } from "@/lib/nav"
-import { OVERVIEW_SECTIONS, overviewSection } from "@/lib/overview-navigation"
+import { overviewSection } from "@/lib/overview-navigation"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -239,8 +237,8 @@ export function AppShell() {
         style={sidebarCollapsed ? undefined : { width }}
         className={cn(
           "relative hidden h-svh shrink-0 flex-col bg-sidebar text-sidebar-foreground md:flex",
-          !dragging && "transition-[width] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]",
-          sidebarCollapsed && "w-[3.25rem]",
+          !dragging && "transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+          sidebarCollapsed && "md:hidden",
         )}
       >
         <SidebarStateContext.Provider value={{ collapsed: sidebarCollapsed, inSheet: false }}>
@@ -277,7 +275,15 @@ export function AppShell() {
           A page's pane (the agent chat) shares the canvas, left of the panel. */}
       <div className="@container flex min-w-0 flex-1">
       <div ref={setPaneSlot} className="contents" />
-      <div className={cn("relative flex min-w-0 flex-1 flex-col p-2.5 md:pl-0", (pane && "max-lg:hidden"), sideOpen && sideWide && "hidden lg:hidden")}>
+      <div
+        className={cn(
+          "relative flex min-w-0 flex-1 flex-col py-2.5",
+          sidebarCollapsed ? "pl-2.5" : "pl-2.5 md:pl-0",
+          sideOpen ? "pr-0" : "pr-2.5",
+          pane && "max-lg:hidden",
+          sideOpen && sideWide && "hidden lg:hidden",
+        )}
+      >
         <div ref={setOverlaySlot} className="pointer-events-none absolute inset-0 z-30 flex justify-end p-2.5 md:pl-0 [&>*]:pointer-events-auto" />
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-background shadow-(--control-shadow)">
         <header className="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-5">
@@ -285,20 +291,22 @@ export function AppShell() {
             <PanelLeftIcon />
           </Button>
           {sidebarCollapsed ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="hidden md:inline-flex"
-                  onClick={toggleSidebar}
-                  aria-label="Expand sidebar"
-                >
-                  <PanelLeftIcon />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Expand sidebar (⌘B)</TooltipContent>
-            </Tooltip>
+            <div className="hidden items-center gap-0.5 md:flex">
+              <CollapsedSearchButton />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={toggleSidebar}
+                    aria-label="Expand sidebar (⌘B)"
+                  >
+                    <PanelLeftIcon className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Expand sidebar (⌘B)</TooltipContent>
+              </Tooltip>
+            </div>
           ) : null}
           {minimal ? null : (
             <>
@@ -394,27 +402,21 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
 
       <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4", collapsed ? "px-1.5" : "px-2")}>
         <div className="flex flex-col gap-px">
-          <SidebarLink to={base ? `${base}/home` : "/agent"} icon={<HomeIcon />} label="Home" end />
+          <SidebarLink to={base ? `${base}/home` : "/agent"} icon={<NavHomeIcon />} label="Home" end />
           {base ? <>
-            <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
-            <SidebarLink to={`${base}/results`} icon={<ChartColumnIcon />} label="Overview" end />
-            {!collapsed && pathname.startsWith(`${base}/results`) ? <div className="ml-6 space-y-0.5 border-l border-border/70 pl-3" aria-label="Overview sections">
-              {OVERVIEW_SECTIONS.filter(section => section.key !== "summary").map(section => <OverviewLink key={section.key} to={`${base}/results/${section.key}`} label={section.label} />)}
-            </div> : null}
-            <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
+            <SidebarLink to={`${base}/campaigns`} icon={<NavCampaignsIcon />} label="Campaigns" />
+            <SidebarLink to={`${base}/results`} icon={<NavAnalyticsIcon />} label="Overview" end />
+            <SidebarLink to={`${base}/channels`} icon={<NavChannelsIcon />} label="Channels" />
             {!collapsed ? (
-              <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/ugc`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`) || pathname.startsWith(`${base}/workflows`)}>
+              <details className="pt-1" open={pathname.startsWith(`${base}/ugc`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`)}>
                 <summary className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
                   <ChevronRightIcon className="size-3 transition-transform [[open]>summary>&]:rotate-90" />
                   More tools
                 </summary>
                 <div className="mt-0.5 space-y-px">
-                  <SidebarLink to={`${base}/ai-search`} icon={<SparklesIcon />} label="AI Reach" count={attention} />
-                  <SidebarLink to={`${base}/ugc`} icon={<FilmIcon />} label="Library" />
-                  <SidebarLink to={`${base}/prospects`} icon={<UserRoundIcon />} label="Prospects" />
-                  <SidebarLink to={`${base}/workflows`} icon={<GaugeIcon />} label="Workflows" />
-                  <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Files & Facts" />
-                  <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" />
+                  <SidebarLink to={`${base}/ai-search`} icon={<NavAiIcon />} label="AI Reach" count={attention} />
+                  <SidebarLink to={`${base}/ugc`} icon={<NavUgcIcon />} label="Library" />
+                  <SidebarLink to={`${base}/prospects`} icon={<NavCampaignsIcon />} label="Prospects" />
                 </div>
               </details>
             ) : null}
@@ -447,7 +449,7 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
                 (pathname.endsWith("/inbox") || pathname === "/approvals") && "bg-sidebar-accent text-foreground",
               )}
             >
-              <InboxIcon className="size-4" />
+              <NavInboxIcon className="size-5" />
               {waiting > 0 ? (
                 <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-white">
                   {waiting > 99 ? "99+" : waiting}
@@ -797,9 +799,9 @@ function SearchButton({ onOpen }: { onOpen: () => void }) {
   )
 }
 
-function OverviewLink({ to, label }: { to: string; label: string }) {
-  const active = useMatch({ path: to, end: true }) !== null
-  return <Link to={to} aria-current={active ? "page" : undefined} className={cn("block rounded-md px-2 py-1.5 text-sm outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring", active ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground" : "text-muted-foreground")}>{label}</Link>
+function CollapsedSearchButton() {
+  const { open } = useCommandPalette()
+  return <SearchButton onOpen={open} />
 }
 
 function SidebarLink({ to, icon, label, count, end }: { to: string; icon: ReactNode; label: string; count?: number; end?: boolean }) {

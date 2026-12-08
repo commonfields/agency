@@ -282,39 +282,186 @@ function StageMeter({ campaign }: { campaign: Campaign }) {
 
 function CampaignList({ businessId, campaigns }: { businessId: string; campaigns: Campaign[] }) {
   const base = `/businesses/${businessId}/campaigns`
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "REVIEW" | "DRAFT" | "CLOSED">("ALL")
+  const shown = statusFilter === "ALL" ? campaigns : campaigns.filter((c) => c.brief.status === statusFilter)
+  const open = campaigns.filter((c) => c.brief.status !== "CLOSED")
+
+  // Funnel coverage (matching desktop `cp-stages`)
+  const stages = ["AWARENESS", "CONSIDERATION", "CONVERSION", "ACTIVATION", "RETENTION", "EXPANSION", "REFERRAL"]
+  const byStage = stages
+    .map((st) => ({
+      name: st.charAt(0) + st.slice(1).toLowerCase(),
+      count: open.filter((c) => c.brief.distribution?.funnelStage === st).length,
+    }))
+    .filter((x) => x.count > 0)
+  const maxStage = Math.max(1, ...byStage.map((x) => x.count))
+
+  // Deliverables by channel (matching desktop `cp-channels`)
+  const channels = [
+    ["WEBSITE", "Website"],
+    ["EMAIL", "Email"],
+    ["PAID", "Paid"],
+    ["SOCIAL", "Social"],
+    ["OTHER", "Other"],
+  ] as const
+  const byChannel = channels
+    .map(([key, name]) => {
+      const all = open.flatMap((c) => c.brief.tasks).filter((t) => t.channel === key)
+      const done = all.filter((t) => t.status === "DONE").length
+      return { name, done, total: all.length }
+    })
+    .filter((x) => x.total > 0)
+
+  // Needs attention queue (matching desktop `cp-queue`)
+  const todayIso = new Date().toISOString().slice(0, 10)
+  const queue: Array<{ id: string; title: string; tone: string; what: string }> = []
+  for (const c of open) {
+    if (c.brief.reviewDate && c.brief.reviewDate <= todayIso) {
+      queue.push({ id: c.id, title: c.brief.title, tone: "bg-partial", what: "Review due: record results and decide" })
+    }
+    for (const t of c.brief.tasks) {
+      if (t.status === "BLOCKED") {
+        queue.push({ id: c.id, title: c.brief.title, tone: "bg-wrong", what: `Blocked: ${t.title}` })
+      } else if (t.status !== "DONE" && t.due && t.due < todayIso) {
+        queue.push({ id: c.id, title: c.brief.title, tone: "bg-partial", what: `Late: ${t.title}, due ${t.due}` })
+      }
+    }
+  }
+
   return (
-    <Panel className="overflow-hidden">
-      <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] gap-6 border-b border-border/60 px-5 py-2.5 text-xs text-muted-foreground md:grid">
-        <span>Campaign</span><span>Stage</span><span>Next step</span><span />
-      </div>
-      <ul className="divide-y divide-border/60">
-        {campaigns.map(c => {
-          const attention = campaignAttention(c)
-          return (
-            <li key={c.id}>
-              <Link to={`${base}?campaign=${c.id}`} className="grid items-center gap-3 px-5 py-4 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] md:gap-6">
-                <div className="min-w-0">
-                  <h2 className="truncate text-sm font-medium">{c.brief.title}</h2>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">{c.brief.goal || "Goal not set yet"}</p>
+    <div className="space-y-5">
+      <Panel className="overflow-hidden">
+        <PanelHeader title="Portfolio" description="Open a campaign for its brief, deliverables and results">
+          <div className="flex flex-wrap items-center gap-0.5">
+            {(
+              [
+                ["ALL", "All"],
+                ["ACTIVE", "Active"],
+                ["REVIEW", "In review"],
+                ["DRAFT", "Draft"],
+                ["CLOSED", "Closed"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setStatusFilter(k)}
+                className={cn(
+                  "h-7 rounded-[6px] px-2.5 text-xs font-medium transition-colors",
+                  statusFilter === k ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </PanelHeader>
+        {shown.length === 0 ? (
+          <p className="p-5 text-xs text-muted-foreground">No campaigns with this status.</p>
+        ) : (
+          <>
+            <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] gap-6 border-b border-border/60 px-5 py-2.5 text-xs text-muted-foreground md:grid">
+              <span>Campaign</span><span>Stage</span><span>Next step</span><span />
+            </div>
+            <ul className="divide-y divide-border/60">
+              {shown.map((c) => {
+                const attention = campaignAttention(c)
+                return (
+                  <li key={c.id}>
+                    <Link to={`${base}?campaign=${c.id}`} className="grid items-center gap-3 px-5 py-4 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] md:gap-6">
+                      <div className="min-w-0">
+                        <h2 className="truncate text-sm font-medium">{c.brief.title}</h2>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">{c.brief.goal || "Goal not set yet"}</p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <span className="flex items-center gap-2">
+                          <span className="text-xs font-medium">{CAMPAIGN_STAGES[campaignStage(c)]!.label}</span>
+                          {attention.tone === "blocked" ? <Badge variant="wrong">Blocked</Badge> : null}
+                        </span>
+                        <StageMeter campaign={c} />
+                      </div>
+                      <div className="min-w-0 text-xs leading-relaxed">
+                        <p>{attention.next}</p>
+                        <p className="text-muted-foreground">{deliverableSummary(c)}.</p>
+                      </div>
+                      <ChevronRightIcon aria-hidden className="hidden size-4 text-muted-foreground md:block" />
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          </>
+        )}
+      </Panel>
+
+      {/* Desktop 3-card portfolio analytics row: Funnel coverage, Deliverables by channel, Needs attention */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Panel className="overflow-hidden">
+          <PanelHeader title="Funnel coverage" description="Open campaigns by the stage they work on" />
+          <div className="space-y-3 p-4">
+            {byStage.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No funnel stage set on open campaigns yet.</p>
+            ) : (
+              byStage.map((s) => (
+                <div key={s.name} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-foreground">{s.name}</span>
+                    <span className="tabular-nums text-muted-foreground">{s.count}</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
+                    <div className="h-full rounded-full bg-(--chart-primary)" style={{ width: `${(s.count / maxStage) * 100}%` }} />
+                  </div>
                 </div>
-                <div className="space-y-1.5">
-                  <span className="flex items-center gap-2">
-                    <span className="text-xs font-medium">{CAMPAIGN_STAGES[campaignStage(c)]!.label}</span>
-                    {attention.tone === "blocked" ? <Badge variant="wrong">Blocked</Badge> : null}
+              ))
+            )}
+          </div>
+        </Panel>
+
+        <Panel className="overflow-hidden">
+          <PanelHeader title="Deliverables by channel" description="Where the work goes, and how much is done" />
+          <div className="space-y-3 p-4">
+            {byChannel.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No deliverables on open campaigns yet.</p>
+            ) : (
+              byChannel.map((ch) => (
+                <div key={ch.name} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-foreground">{ch.name}</span>
+                    <span className="tabular-nums text-muted-foreground">{ch.done} of {ch.total} done</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
+                    <div className="h-full rounded-full bg-(--chart-primary)" style={{ width: `${(ch.done / ch.total) * 100}%` }} />
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </Panel>
+
+        <Panel className="overflow-hidden">
+          <PanelHeader title="Needs attention" description={`${queue.length} items across open campaigns`} />
+          <div className="divide-y divide-border/60">
+            {queue.length === 0 ? (
+              <p className="p-4 text-xs text-muted-foreground">Nothing is blocked, late or waiting on a review.</p>
+            ) : (
+              queue.slice(0, 6).map((item, idx) => (
+                <Link
+                  key={`${item.id}-${idx}`}
+                  to={`${base}?campaign=${item.id}`}
+                  className="flex items-start gap-2.5 px-4 py-2.5 transition-colors hover:bg-accent/50"
+                >
+                  <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", item.tone)} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] text-foreground">{item.what}</span>
+                    <span className="block truncate text-[11px] text-muted-foreground">{item.title}</span>
                   </span>
-                  <StageMeter campaign={c} />
-                </div>
-                <div className="min-w-0 text-xs leading-relaxed">
-                  <p>{attention.next}</p>
-                  <p className="text-muted-foreground">{deliverableSummary(c)}.</p>
-                </div>
-                <ChevronRightIcon aria-hidden className="hidden size-4 text-muted-foreground md:block" />
-              </Link>
-            </li>
-          )
-        })}
-      </ul>
-    </Panel>
+                </Link>
+              ))
+            )}
+          </div>
+        </Panel>
+      </div>
+    </div>
   )
 }
 

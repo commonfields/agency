@@ -1,8 +1,6 @@
 import { useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useNavigate } from "react-router"
 import {
-  BriefcaseIcon,
-  ChartColumnIcon,
   FolderIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
@@ -14,6 +12,7 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react"
+import { NavAnalyticsIcon, NavCampaignsIcon } from "@/components/desktop-icons"
 import { AgentChat } from "@/components/agent-chat"
 import { ServiceStatusPanel } from "@/components/service-status-panel"
 import { Button } from "@/components/ui/button"
@@ -38,7 +37,7 @@ interface LaunchItem {
   readonly id: Exclude<SidePanelTab, "launcher">
   readonly name: string
   readonly about: string
-  readonly icon: typeof GlobeIcon
+  readonly icon: typeof GlobeIcon | typeof NavAnalyticsIcon
   readonly needsBusiness?: boolean
 }
 
@@ -47,19 +46,19 @@ const LAUNCH_ITEMS: ReadonlyArray<LaunchItem> = [
   { id: "agent-browser", name: "Agent browser", about: "Watch research, take control, and approve exact browser actions", icon: GlobeIcon },
   { id: "changes", name: "Changes", about: "What the agent changed, version by version", icon: GitCompareArrowsIcon },
   { id: "files", name: "Files", about: "Pages, drafts and documents from this chat", icon: FolderIcon },
-  { id: "analytics", name: "Analytics", about: "The business's numbers beside the chat", icon: ChartColumnIcon, needsBusiness: true },
-  { id: "campaigns", name: "Campaigns", about: "Briefs, deliverables and results beside the chat", icon: BriefcaseIcon, needsBusiness: true },
+  { id: "analytics", name: "Analytics", about: "The business's numbers beside the chat", icon: NavAnalyticsIcon, needsBusiness: true },
+  { id: "campaigns", name: "Campaigns", about: "Briefs, deliverables and results beside the chat", icon: NavCampaignsIcon, needsBusiness: true },
   { id: "chat", name: "Side chat", about: "The same agent chat as the main session", icon: MessagesSquareIcon },
 ]
 
-const TAB_META: Record<SidePanelTab, { label: string; icon: typeof GlobeIcon }> = {
+const TAB_META: Record<SidePanelTab, { label: string; icon: typeof GlobeIcon | typeof NavAnalyticsIcon }> = {
   launcher: { label: "New tab", icon: PlusIcon },
   browser: { label: "Browser", icon: GlobeIcon },
   "agent-browser": { label: "Agent browser", icon: GlobeIcon },
   changes: { label: "Changes", icon: GitCompareArrowsIcon },
   files: { label: "Files", icon: FolderIcon },
-  analytics: { label: "Analytics", icon: ChartColumnIcon },
-  campaigns: { label: "Campaigns", icon: BriefcaseIcon },
+  analytics: { label: "Analytics", icon: NavAnalyticsIcon },
+  campaigns: { label: "Campaigns", icon: NavCampaignsIcon },
   chat: { label: "Side chat", icon: MessagesSquareIcon },
 }
 
@@ -138,7 +137,7 @@ export function SidePanel({
     <div
       style={wide ? undefined : { width: widthPx }}
       className={cn(
-        "relative hidden shrink-0 p-2.5 pl-0 lg:flex",
+        "relative hidden shrink-0 p-2.5 lg:flex",
         wide && "flex-1",
         dragging && "select-none",
       )}

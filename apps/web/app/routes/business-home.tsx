@@ -122,23 +122,19 @@ export function BusinessHomePage() {
     if (!businessId) return
     let alive = true
     setLoading(true)
-    void Promise.allSettled([
-      api<AiSearchResponse>(`/api/businesses/${businessId}/ai-search?days=30`),
-      api<RealtimeResponse>(`/api/growth/clients/${businessId}/realtime`),
-      Issues.list(businessId),
-      Decisions.list(),
-    ]).then(([aiRes, rtRes, issRes, decRes]) => {
-      if (!alive) return
-      setAiSearch(aiRes.status === "fulfilled" ? aiRes.value : null)
-      setRealtime(rtRes.status === "fulfilled" ? rtRes.value : null)
-      setIssues(issRes.status === "fulfilled" ? issRes.value.issues : [])
-      setDecisions(
-        decRes.status === "fulfilled"
-          ? decRes.value.items.filter((d) => d.business.id === businessId)
-          : [],
-      )
-      setLoading(false)
-    })
+    void api<AiSearchResponse>(`/api/businesses/${businessId}/ai-search?days=30`)
+      .then((res) => { if (alive) setAiSearch(res) })
+      .catch(() => { if (alive) setAiSearch(null) })
+      .finally(() => { if (alive) setLoading(false) })
+    void api<RealtimeResponse>(`/api/growth/clients/${businessId}/realtime`)
+      .then((res) => { if (alive) setRealtime(res) })
+      .catch(() => { if (alive) setRealtime(null) })
+    void Issues.list(businessId)
+      .then((res) => { if (alive) setIssues(res.issues) })
+      .catch(() => { if (alive) setIssues([]) })
+    void Decisions.list()
+      .then((res) => { if (alive) setDecisions(res.items.filter((d) => d.business.id === businessId)) })
+      .catch(() => { if (alive) setDecisions([]) })
     return () => {
       alive = false
     }
