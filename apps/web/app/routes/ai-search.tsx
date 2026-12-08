@@ -59,6 +59,7 @@ interface AiSearchResponse {
       readonly sourcesCited?: ReadonlyArray<string>
       readonly closestOwnPage?: string | null
     }>
+    readonly trend?: ReadonlyArray<{ readonly date?: string; readonly brandMentioned: number; readonly answers: number }>
   } | null
   readonly method: string
 }
@@ -67,6 +68,30 @@ function fracText(f?: Frac | null): string {
   if (!f || !f.d) return "—"
   if (typeof f.share === "number") return `${Math.round(f.share)}%`
   return `${f.n} of ${f.d}`
+}
+
+function VisibilityTrendChart({ points }: { points: ReadonlyArray<{ readonly date?: string; readonly brandMentioned: number; readonly answers: number }> }) {
+  const W = 720
+  const H = 140
+  const ratios = points.map((p) => (p.answers > 0 ? p.brandMentioned / p.answers : 0))
+  const coords = ratios.map((r, i) => ({
+    x: (i / Math.max(1, ratios.length - 1)) * W,
+    y: H - 10 - r * (H - 24),
+  }))
+  const line = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ")
+  const area = `${line} L${W},${H} L0,${H} Z`
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-[140px] w-full" aria-label="Visibility share over time">
+      <defs>
+        <linearGradient id="ai-vis-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--chart-primary)" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="var(--chart-primary)" stopOpacity="0.01" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill="url(#ai-vis-grad)" />
+      <path d={line} fill="none" stroke="var(--chart-primary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
 }
 
 export function AiSearchPage() {
@@ -134,14 +159,30 @@ export function AiSearchPage() {
       {aiTab === "accuracy" ? (
         <IssuesPage />
       ) : aiTab === "discovery" ? (
-        <Panel className="space-y-3 p-6">
-          <h2 className="text-base font-medium">AI Discovery</h2>
-          <p className="text-sm text-muted-foreground">
-            View measured AI answer checks and AI-referred visits in the Analytics Discovery report.
-          </p>
-          <Button asChild size="sm" variant="outline">
-            <Link to={`/businesses/${id}/results/ai-discovery`}>Open AI Discovery report</Link>
-          </Button>
+        <Panel className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-medium text-foreground">AI Discovery</h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">Measured AI answer checks and AI-referred visits over the selected period.</p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <Link to={`/businesses/${id}/results/ai-discovery`}>Full Analytics view</Link>
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border border-border bg-background/60 p-3.5">
+              <p className="text-xs text-muted-foreground">Tracked questions</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{data?.tracking.prompts.length ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-background/60 p-3.5">
+              <p className="text-xs text-muted-foreground">Connected AI engines</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{data?.engines.length ?? 0}</p>
+            </div>
+            <div className="rounded-lg border border-border bg-background/60 p-3.5">
+              <p className="text-xs text-muted-foreground">Site citation rate</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">{fracText(h?.answersCitingOwnSite)}</p>
+            </div>
+          </div>
         </Panel>
       ) : (
         <>
@@ -203,6 +244,16 @@ export function AiSearchPage() {
                   <p className="mt-1.5 text-2xl font-semibold tabular-nums">{fracText(h?.answersCitingOwnSite)}</p>
                 </Panel>
               </div>
+
+              {/* Visibility trend area chart (matching desktop `area_trend`) */}
+              {(report.trend?.length ?? 0) >= 2 ? (
+                <Panel className="overflow-hidden">
+                  <PanelHeader title="Visibility trend" description="Share of AI answers naming your brand over time" />
+                  <div className="p-5">
+                    <VisibilityTrendChart points={report.trend!} />
+                  </div>
+                </Panel>
+              ) : null}
 
               {/* Share of voice leaderboard */}
               {brands.length > 0 ? (

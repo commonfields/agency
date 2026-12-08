@@ -148,37 +148,85 @@ export function CampaignsPage() {
                     })()}
                   </div>
                 </div>
-                {cal.loading && !cal.data ? <Skeleton className="h-32 rounded-lg" /> : (
-                  <div className="space-y-3">
-                    {(cal.data?.items.length ?? 0) === 0 && (cal.data?.campaignItems.length ?? 0) === 0 ? (
-                      <p className="text-xs text-muted-foreground">Nothing scheduled in this window. Ask the agent to schedule posts or deliverables.</p>
-                    ) : (
-                      <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
-                        {(cal.data?.items ?? []).map(item => (
-                          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">{item.summary || `${item.provider} ${item.kind}`}</p>
-                              <p className="text-muted-foreground">{item.scheduledFor ? item.scheduledFor.replace("T", " ").slice(0, 16) + " UTC" : "Unscheduled"}</p>
+                {cal.loading && !cal.data ? <Skeleton className="h-48 rounded-lg" /> : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-7">
+                    {Array.from({ length: 7 }).map((_, offset) => {
+                      const d = new Date(Date.now() + (weekOffset * 7 + offset) * 86_400_000)
+                      const iso = d.toISOString().slice(0, 10)
+                      const dayLabel = d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
+                      const dayPosts = (cal.data?.items ?? []).filter(i => (i.scheduledFor ?? "").slice(0, 10) === iso)
+                      const dayCampaign = (cal.data?.campaignItems ?? []).filter(ci => (ci.date ?? "").slice(0, 10) === iso)
+                      const isToday = iso === new Date().toISOString().slice(0, 10)
+                      return (
+                        <div
+                          key={iso}
+                          className={cn(
+                            "flex min-h-[140px] flex-col gap-1.5 rounded-lg border border-border/70 bg-background/60 p-2.5",
+                            isToday && "border-(--chart-primary)/60 bg-(--chart-primary)/[0.03]",
+                          )}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+                            <span className={isToday ? "text-foreground" : undefined}>{dayLabel}</span>
+                            {isToday ? <span className="size-1.5 rounded-full bg-(--chart-primary)" /> : null}
+                          </div>
+                          {dayPosts.length === 0 && dayCampaign.length === 0 ? (
+                            <p className="mt-auto text-[11px] text-muted-foreground/50">—</p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {dayPosts.map(item => (
+                                <div key={item.id} className="rounded-md border border-border bg-card p-2 text-[11px]">
+                                  <p className="line-clamp-2 font-medium text-foreground">{item.summary || `${item.provider} ${item.kind}`}</p>
+                                  <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+                                    <span>{item.scheduledFor ? item.scheduledFor.slice(11, 16) : ""}</span>
+                                    <Badge variant={item.status === "DONE" || item.status === "SCHEDULED" ? "supported" : "secondary"} className="h-4 px-1 text-[9px]">{item.status}</Badge>
+                                  </div>
+                                </div>
+                              ))}
+                              {dayCampaign.map((ci, idx) => (
+                                <Link
+                                  key={`${ci.campaignId}-${idx}`}
+                                  to={`${base}?campaign=${ci.campaignId}`}
+                                  className="block rounded-md border border-border bg-accent/50 p-2 text-[11px] hover:bg-accent"
+                                >
+                                  <p className="line-clamp-2 font-medium text-foreground">{ci.title}</p>
+                                  <p className="mt-0.5 truncate text-[10px] text-muted-foreground">{ci.campaignTitle}</p>
+                                </Link>
+                              ))}
                             </div>
-                            <Badge variant={item.status === "DONE" || item.status === "SCHEDULED" ? "supported" : "secondary"}>{item.status}</Badge>
-                          </li>
-                        ))}
-                        {(cal.data?.campaignItems ?? []).map((ci, idx) => (
-                          <li key={`${ci.campaignId}-${idx}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">{ci.title} · {ci.campaignTitle}</p>
-                              <p className="text-muted-foreground">{ci.date}</p>
-                            </div>
-                            <Badge variant="outline">{ci.kind}</Badge>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
               </Panel>
             ) : (
-              <PlaybookPanel businessId={id} ledger={ledger.data} loading={ledger.loading} />
+              <div className="space-y-5">
+                <PlaybookPanel businessId={id} ledger={ledger.data} loading={ledger.loading} />
+                {(() => {
+                  const learned = list.filter((c) => c.brief.status === "CLOSED" && c.brief.learning.trim().length > 0).slice(0, 4)
+                  if (learned.length === 0) return null
+                  return (
+                    <Panel className="overflow-hidden">
+                      <PanelHeader title="Closed campaign notes" description="What you learned from finished campaigns" />
+                      <div className="divide-y divide-border/60">
+                        {learned.map((cp) => (
+                          <div key={cp.id} className="space-y-1 px-5 py-3.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <Link to={`${base}?campaign=${cp.id}`} className="truncate text-sm font-medium text-foreground hover:underline">
+                                {cp.brief.title}
+                              </Link>
+                              <Badge variant="secondary">{cp.brief.decision}</Badge>
+                            </div>
+                            <p className="text-[13px] text-muted-foreground">{cp.brief.learning}</p>
+                            {cp.brief.nextMove ? <p className="text-xs text-foreground">Next: {cp.brief.nextMove}</p> : null}
+                          </div>
+                        ))}
+                      </div>
+                    </Panel>
+                  )
+                })()}
+              </div>
             )}
           </div>
         )}

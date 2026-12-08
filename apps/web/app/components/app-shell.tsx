@@ -4,11 +4,13 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowLeftIcon,
+  CalendarClockIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
   ListFilterIcon,
   MessagesSquareIcon,
+  MoreHorizontalIcon,
   PanelLeftIcon,
   PanelRightIcon,
   SearchIcon,
@@ -45,7 +47,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useSettings } from "@/components/settings-dialog"
 import { rememberedEmail, usePreferences } from "@/lib/preferences"
-import { Agent, DECISIONS_CHANGED, Decisions } from "@/lib/api"
+import { Agent, DECISIONS_CHANGED, Decisions, api } from "@/lib/api"
 import { toast } from "sonner"
 import { relativeTime } from "@/lib/format"
 import { ChatActivityProvider, chatPath, notifyAgentChats, useAgentChats, useArchivedChats, type MergedChat } from "@/lib/agent-chats"
@@ -590,6 +592,26 @@ function useArchive() {
 function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; active: boolean; archived: boolean; grouped?: boolean }) {
   const archive = useArchive()
   const label = archived ? "Restore chat" : "Archive chat"
+  const organize = (kind: "READ" | "UNREAD" | "SNOOZE" | "WAKE", durationMinutes?: number) => {
+    void api("/api/chat-workspace/commands", {
+      method: "POST",
+      body: JSON.stringify({ kind, conversationId: c.id, ...(durationMinutes ? { durationMinutes } : {}) }),
+    }).then(
+      () => {
+        notifyAgentChats()
+        toast.success(
+          kind === "UNREAD"
+            ? "Marked as unread"
+            : kind === "READ"
+              ? "Marked as read"
+              : kind === "SNOOZE"
+                ? "Chat snoozed"
+                : "Chat shown now",
+        )
+      },
+      () => toast.error("Could not update chat organization"),
+    )
+  }
   return (
     <div className="group/chat relative">
       <Link
@@ -597,13 +619,42 @@ function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; acti
         aria-current={active ? "page" : undefined}
         title={`${c.title || "Untitled chat"}, ${c.businessName}`}
         className={cn(
-          "flex rounded-lg py-1.5 pr-2 outline-none transition-[background-color,padding] duration-200 group-hover/chat:pr-9 group-focus-within/chat:pr-9 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "flex rounded-lg py-1.5 pr-2 outline-none transition-[background-color,padding] duration-200 group-hover/chat:pr-14 group-focus-within/chat:pr-14 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
           grouped ? "pl-[26px]" : "pl-2",
           active && "bg-sidebar-accent text-sidebar-accent-foreground shadow-(--control-shadow)",
         )}
       >
         <ChatItem c={c} active={active} grouped={grouped} />
       </Link>
+      {!archived ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Chat organization actions"
+              className="absolute top-1/2 right-7 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-sidebar/80 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/chat:opacity-100"
+            >
+              <MoreHorizontalIcon className="size-3.5" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-56 rounded-xl p-1.5 shadow-(--float-shadow-strong)">
+            <DropdownMenuLabel className="text-[0.625rem] font-medium text-muted-foreground">Organize chat</DropdownMenuLabel>
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("UNREAD")}>Mark as unread</DropdownMenuItem>
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("READ")}>Mark as read</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("SNOOZE", 60)}>
+              <CalendarClockIcon className="size-3.5 text-muted-foreground" />Snooze for 1 hour
+            </DropdownMenuItem>
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("SNOOZE", 240)}>
+              <CalendarClockIcon className="size-3.5 text-muted-foreground" />Snooze for 4 hours
+            </DropdownMenuItem>
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("SNOOZE", 1440)}>
+              <CalendarClockIcon className="size-3.5 text-muted-foreground" />Snooze for 1 day
+            </DropdownMenuItem>
+            <DropdownMenuItem className="rounded-md" onSelect={() => organize("WAKE")}>Show now</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
       <Tooltip>
         <TooltipTrigger asChild>
           <button type="button" aria-label={label} onClick={() => archive(c, !archived)}

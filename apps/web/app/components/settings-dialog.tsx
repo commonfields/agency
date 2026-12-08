@@ -309,21 +309,31 @@ function SettingsDialog({
 
 function ChatsSettingsSection() {
   return (
-    <Group title="Chat list">
-      <Row
-        label="Grouped by business"
-        description="Chats are grouped into collapsible folders per business on the sidebar, showing the 5 most active conversations in each folder."
-      >
-        <span className="text-xs text-muted-foreground">Enabled</span>
-      </Row>
-      <Row
-        label="Show issue counts"
-        description="Display attention badges on AI Reach in the sidebar."
-        htmlFor="chats-issue-count"
-      >
-        <PrefSwitch id="chats-issue-count" k="showIssueCount" />
-      </Row>
-    </Group>
+    <div className="space-y-5">
+      <Group title="Chat list">
+        <Row
+          label="Grouped by business"
+          description="Chats are grouped into collapsible folders per business on the sidebar, showing the 5 most active conversations in each folder."
+        >
+          <span className="text-xs text-muted-foreground">Enabled</span>
+        </Row>
+        <Row
+          label="Show issue counts"
+          description="Display attention badges on AI Reach in the sidebar."
+          htmlFor="chats-issue-count"
+        >
+          <PrefSwitch id="chats-issue-count" k="showIssueCount" />
+        </Row>
+      </Group>
+      <Group title="Snooze durations">
+        <Row
+          label="Default snooze presets"
+          description="Available in the per-chat organize (···) menu on the sidebar."
+        >
+          <span className="text-xs text-muted-foreground">1h · 4h · 1d</span>
+        </Row>
+      </Group>
+    </div>
   )
 }
 

@@ -1,6 +1,7 @@
-import { useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { useNavigate } from "react-router"
 import {
+  CornerDownLeftIcon,
   FolderIcon,
   GitCompareArrowsIcon,
   GlobeIcon,
@@ -17,6 +18,7 @@ import { AgentChat } from "@/components/agent-chat"
 import { ServiceStatusPanel } from "@/components/service-status-panel"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { api } from "@/lib/api"
 import { useWorkspace } from "@/lib/workspace"
 import { cn } from "@/lib/utils"
 import { ResultsPage } from "@/routes/business"
@@ -338,12 +340,23 @@ export function SidePanel({
                 </Button>
               </form>
               {loadedUrl ? (
-                <iframe
-                  src={loadedUrl}
-                  title="Side panel browser"
-                  className="min-h-0 w-full flex-1 bg-white"
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                />
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  <iframe
+                    src={loadedUrl}
+                    title="Side panel browser"
+                    className="min-h-0 w-full flex-1 bg-white"
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                  />
+                  <SideBrowserQuickAsk
+                    url={loadedUrl}
+                    onSend={(prompt) => {
+                      openTab("chat")
+                      if (activeBusiness) {
+                        navigate(`/businesses/${activeBusiness.id}/agent?prompt=${encodeURIComponent(prompt)}`)
+                      }
+                    }}
+                  />
+                </div>
               ) : (
                 <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
                   Enter a URL above to view a website or landing page beside your workspace.
@@ -351,12 +364,95 @@ export function SidePanel({
               )}
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-              No changes yet. When the agent edits a page or a draft in this chat, what changed shows here.
-            </div>
+            <SideChangesView businessId={activeBusiness?.id ?? null} />
           )}
         </div>
       </aside>
+    </div>
+  )
+}
+
+function SideBrowserQuickAsk({ url, onSend }: { url: string; onSend: (prompt: string) => void }) {
+  const [text, setText] = useState("")
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!text.trim()) return
+        onSend(`Regarding ${url}: ${text.trim()}`)
+        setText("")
+      }}
+      className="pointer-events-auto absolute inset-x-3 bottom-3 flex items-center gap-2 rounded-[26px] border border-border bg-card/95 px-3 py-1.5 shadow-lg backdrop-blur"
+    >
+      <input
+        type="text"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="Ask for a change to this page"
+        className="h-7 min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+      />
+      <button
+        type="submit"
+        disabled={!text.trim()}
+        aria-label="Send"
+        className="flex size-7 items-center justify-center rounded-full bg-foreground/10 text-foreground/85 hover:bg-foreground/16 disabled:opacity-40"
+      >
+        <CornerDownLeftIcon className="size-3.5" />
+      </button>
+    </form>
+  )
+}
+
+function SideChangesView({ businessId }: { businessId: string | null }) {
+  const [items, setItems] = useState<Array<{ id: string; title: string; version: number; kind: string; content?: string }>>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  useEffect(() => {
+    if (!businessId) return
+    let alive = true
+    void api<{ artifacts?: Array<{ id: string; title: string; version: number; kind: string; content?: string }> }>(
+      `/api/businesses/${encodeURIComponent(businessId)}/artifacts`,
+    )
+      .then((res) => {
+        if (!alive) return
+        const list = res.artifacts ?? []
+        setItems(list)
+        setSelectedId(list[0]?.id ?? null)
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [businessId])
+
+  if (items.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
+        No changes yet. When the agent edits a page or a draft in this chat, what changed shows here.
+      </div>
+    )
+  }
+  const selected = items.find((a) => a.id === selectedId) ?? items[0]
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex flex-wrap gap-1.5 border-b border-border/60 p-3">
+        {items.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            onClick={() => setSelectedId(a.id)}
+            className={cn(
+              "inline-flex h-6.5 max-w-[220px] items-center gap-1.5 rounded-full border border-border px-2.5 text-xs transition-colors",
+              selected?.id === a.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/50",
+            )}
+          >
+            <span className="truncate">{a.title || "Untitled"}</span>
+            <span className="text-[11px] text-muted-foreground">v{a.version}</span>
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <pre className="whitespace-pre-wrap rounded-lg border border-border bg-card p-3 font-mono text-xs leading-relaxed text-foreground">
+          {selected?.content || "Select a saved artifact version above to inspect its contents."}
+        </pre>
+      </div>
     </div>
   )
 }

@@ -185,6 +185,25 @@ export function ChannelsPage() {
         </TabsList>
 
         <TabsContent value="accounts" className="space-y-5">
+          {/* Desktop 3-job frameless ruled summary strip */}
+          <div className="grid grid-cols-1 border-y border-border sm:grid-cols-3">
+            {GROUPS.map((g, idx) => {
+              const total = rows[g.key].length
+              return (
+                <div
+                  key={g.key}
+                  className={cn("flex flex-col gap-1.5 px-4 py-3.5", idx > 0 && "border-t border-border sm:border-t-0 sm:border-l")}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className={cn("size-2 rounded-full", connected > 0 ? "bg-supported" : "bg-muted-foreground/50")} />
+                    <span className="min-w-0 flex-1 text-xs font-medium text-muted-foreground">{g.title}</span>
+                    <span className="text-[11px] tabular-nums text-muted-foreground">{total} sources</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-foreground/85">{g.description}</p>
+                </div>
+              )
+            })}
+          </div>
           <p className="text-xs text-muted-foreground">{loading ? "Checking your accounts." : incomplete ? "Some account statuses could not load." : connected ? `${connected} ${connected === 1 ? "account" : "accounts"} connected.` : states.length && states.every(st => st === "unavailable") ? "None of these can be connected on this OpenRecord workspace yet. Open Why? on a row to see what is missing." : "No accounts connected yet. Start with the one that counts your goal, usually Search Console or Stripe."}</p>
           {GROUPS.map(g => rows[g.key].length || loading ? (
             <Panel key={g.key} className="overflow-hidden">

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { MessagesSquareIcon, SearchIcon } from "lucide-react"
 import { BusinessLogo } from "@/components/business-logo"
-import type { Business } from "@/lib/api"
+import { AnalyticsApi, type Business } from "@/lib/api"
 import { cn } from "@/lib/utils"
 
 function PickerKbd({ children }: { children: string }) {
@@ -10,6 +10,27 @@ function PickerKbd({ children }: { children: string }) {
     <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-accent px-1 text-[10px] font-medium leading-none text-muted-foreground">
       {children}
     </kbd>
+  )
+}
+
+function PickerSparkline({ points }: { points: number[] }) {
+  const w = 96
+  const h = 28
+  const min = Math.min(...points)
+  const max = Math.max(...points)
+  const span = Math.max(0.01, max - min)
+  const coords = points
+    .map((v, i) => {
+      const x = (i / Math.max(1, points.length - 1)) * w
+      const y = h - 3 - ((v - min) / span) * (h - 6)
+      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(" ")
+  const up = points[points.length - 1]! >= points[0]!
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0" aria-hidden>
+      <path d={coords} fill="none" stroke={up ? "var(--supported)" : "var(--wrong)"} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   )
 }
 
@@ -36,6 +57,7 @@ export function BusinessPickerDialog({
 }) {
   const [query, setQuery] = useState("")
   const [focus, setFocus] = useState(0)
+  const [trends, setTrends] = useState<Record<string, number[]>>({})
   const inputRef = useRef<HTMLInputElement>(null)
 
   const entries = useMemo(() => {
@@ -48,6 +70,28 @@ export function BusinessPickerDialog({
     }
     return list
   }, [businesses, mode, onSelectGeneral, query])
+
+  useEffect(() => {
+    if (!open) return
+    const focused = entries[focus]
+    if (!focused || focused.kind !== "business") return
+    const id = focused.business.id
+    if (trends[id]) return
+    let alive = true
+    void AnalyticsApi.get(id, 30)
+      .then((res) => {
+        if (!alive) return
+        const pts = res.analytics.daily
+          .map((d) => {
+            const total = Number(d.supported ?? 0) + Number(d.wrong ?? 0) + Number(d.partial ?? 0)
+            return total > 0 ? Number(d.supported ?? 0) / total : null
+          })
+          .filter((v): v is number => v !== null)
+        setTrends((prev) => ({ ...prev, [id]: pts }))
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [open, focus, entries, trends])
 
   useEffect(() => {
     if (!open) return
@@ -180,6 +224,9 @@ export function BusinessPickerDialog({
                           </span>
                         )}
                       </span>
+                      {isFocused && (trends[b.id]?.length ?? 0) >= 2 ? (
+                        <PickerSparkline points={trends[b.id]!} />
+                      ) : null}
                     </button>
                   )
                 })}

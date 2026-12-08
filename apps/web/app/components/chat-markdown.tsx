@@ -8,9 +8,11 @@ import { createHighlightsPlugin } from "@pierre/words/highlights"
 import { Markdown, defaultUrlTransform, type Components } from "@pierre/words/react"
 import { Fragment, memo, useMemo, useSyncExternalStore } from "react"
 import { ChatVisual } from "@/components/chat-visual"
+import { ChatSurface } from "@/components/chat-surface"
 import { cn } from "@/lib/utils"
 
 const CHART_OPEN = "```chart\n"
+const UI_OPEN = "```ui\n"
 const LINK =
   ' class="font-medium text-primary-ink underline decoration-primary-ink/30 underline-offset-2 hover:decoration-primary-ink" target="_blank" rel="noopener noreferrer"'
 
@@ -33,25 +35,39 @@ const wordsComponents: Components = {
 type Segment =
   | { kind: "md"; text: string }
   | { kind: "chart"; raw: string; open: boolean }
+  | { kind: "ui"; raw: string; open: boolean }
 
-/** Split markdown around ```chart fences so charts stay React visuals. */
+/** Split markdown around ```chart and ```ui fences so visuals & generated views render natively. */
 export function splitChartFences(text: string): Segment[] {
   const out: Segment[] = []
   let i = 0
   for (;;) {
-    const at = text.indexOf(CHART_OPEN, i)
+    const atChart = text.indexOf(CHART_OPEN, i)
+    const atUi = text.indexOf(UI_OPEN, i)
+    let at = -1
+    let kind: "chart" | "ui" = "chart"
+    let openLen = CHART_OPEN.length
+    if (atChart !== -1 && (atUi === -1 || atChart < atUi)) {
+      at = atChart
+      kind = "chart"
+      openLen = CHART_OPEN.length
+    } else if (atUi !== -1) {
+      at = atUi
+      kind = "ui"
+      openLen = UI_OPEN.length
+    }
     if (at === -1) {
       if (i < text.length) out.push({ kind: "md", text: text.slice(i) })
       break
     }
     if (at > i) out.push({ kind: "md", text: text.slice(i, at) })
-    const body = at + CHART_OPEN.length
+    const body = at + openLen
     const close = text.indexOf("\n```", body)
     if (close === -1) {
-      out.push({ kind: "chart", raw: text.slice(body), open: true })
+      out.push({ kind, raw: text.slice(body), open: true })
       break
     }
-    out.push({ kind: "chart", raw: text.slice(body, close), open: false })
+    out.push({ kind, raw: text.slice(body, close), open: false })
     i = close + 4
   }
   return out.length ? out : [{ kind: "md", text }]
@@ -101,6 +117,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       {segments.map((seg, i) =>
         seg.kind === "chart" ? (
           <ChatVisual key={i} raw={seg.raw} live={live && seg.open} />
+        ) : seg.kind === "ui" ? (
+          <ChatSurface key={i} raw={seg.raw} />
         ) : seg.text ? (
           <Markdown
             key={i}
