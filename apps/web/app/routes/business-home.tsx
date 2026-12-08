@@ -487,6 +487,23 @@ export function BusinessHomePage() {
               )}
             </section>
 
+            {/* The journey (Desktop SVG smooth narrowing funnel) */}
+            <section className="space-y-2.5 pt-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[21px] font-semibold leading-7 tracking-[-0.3px] text-foreground">The journey</h2>
+                <button
+                  type="button"
+                  onClick={() => navigate(`${base}/results/funnel`)}
+                  className="inline-flex h-6.5 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  Funnel <ChevronRightIcon className="size-3" />
+                </button>
+              </div>
+              <p className="max-w-[820px] text-[15.5px] leading-[27px] text-foreground/78">
+                Search Console shows who sees and clicks, a goal counts what they do, and Stripe counts who pays. Open Funnel to see the full conversion path.
+              </p>
+            </section>
+
             {/* Pay attention to */}
             <section className="space-y-2.5 pt-2">
               <h2 className="text-[21px] font-semibold leading-7 tracking-[-0.3px] text-foreground">Pay attention to</h2>

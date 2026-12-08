@@ -4,17 +4,17 @@
 // results. Nothing here is a form; changes go through the agent.
 import { useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { CalendarIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, RocketIcon, SparklesIcon } from "lucide-react"
+import { CalendarIcon, ChevronDownIcon, CopyIcon, RocketIcon, SparklesIcon } from "lucide-react"
 import { toast } from "sonner"
 import type { Campaign, GrowthOpportunity } from "@openrecord/contracts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PageHeader, Panel, PanelHeader, StepFlow } from "@/components/page"
 import { CampaignDeliverables } from "@/components/campaign-runs"
-import { CAMPAIGN_STAGES, Campaigns, campaignAttention, campaignStage, campaignsKey, deliverableSummary, type ExperimentLedger, type WeeklyGrowthBrief } from "@/lib/campaigns"
+import { CAMPAIGN_STAGES, Campaigns, campaignAttention, campaignStage, campaignsKey, type ExperimentLedger, type WeeklyGrowthBrief } from "@/lib/campaigns"
+import { campaignBlockers } from "@openrecord/contracts"
 import { Growth } from "@/lib/growth"
 import { askAgentPath } from "@/lib/nav"
 import { useApi } from "@/lib/use-api"
@@ -42,6 +42,10 @@ export function CampaignsPage() {
   const selectedId = params.get("campaign")
   const selected = list.find(c => c.id === selectedId)
   const base = `/businesses/${id}/campaigns`
+  if (params.get("new") === "true") return <div className="space-y-4">
+    <Button asChild variant="ghost" size="sm"><Link to={base}>← All campaigns</Link></Button>
+    <CampaignManualEditor />
+  </div>
   if (selected && params.get("edit") === "true") return <div className="space-y-4">
     <Button asChild variant="ghost" size="sm"><Link to={`${base}?campaign=${selected.id}`}>Back to campaign</Link></Button>
     <CampaignManualEditor key={selected.id} initialCampaign={selected} />
@@ -74,7 +78,8 @@ export function CampaignsPage() {
               {brief.data?.attributionSnippet ? (
                 <Button size="sm" variant="outline" onClick={copySnippet}><CopyIcon className="mr-1.5 size-3.5" />Copy tracking script</Button>
               ) : null}
-              <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Plan a campaign</Link></Button>
+              <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Draft with the agent</Link></Button>
+              <Button asChild size="sm" variant="outline"><Link to={`${base}?new=true`}>Create campaign brief</Link></Button>
             </div>
           ),
         })} />
@@ -89,13 +94,29 @@ export function CampaignsPage() {
         : selectedId ? !query.error ? <Panel className="p-6 text-sm text-muted-foreground">This campaign is unavailable. <Link to={base} className="underline">See all campaigns</Link></Panel> : null
         : (
           <div className="space-y-5">
-            <Tabs value={tab} onValueChange={v => setTab(v as "today" | "schedule" | "playbook")}>
-              <TabsList>
-                <TabsTrigger value="today">Today</TabsTrigger>
-                <TabsTrigger value="schedule">Schedule</TabsTrigger>
-                <TabsTrigger value="playbook">Playbook{ledger.data?.summary.totalDecided ? ` (${ledger.data.summary.totalDecided})` : ""}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <div role="tablist" aria-label="Campaign views" className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  ["today", "Today"],
+                  ["schedule", "Schedule"],
+                  ["playbook", ledger.data?.summary.totalDecided ? `Playbook (${ledger.data.summary.totalDecided})` : "Playbook"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === k}
+                  onClick={() => setTab(k)}
+                  className={cn(
+                    "h-7 rounded-[6px] px-2.5 text-xs font-medium transition-colors",
+                    tab === k ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {tab === "today" ? (
               <div className="space-y-5">
                 {brief.data ? <ActionQueuePanel businessId={id} brief={brief.data} approvingId={approvingId} onApprove={approveBundle} /> : null}
@@ -270,198 +291,137 @@ function PlaybookPanel({ businessId, ledger, loading }: { businessId: string; le
   )
 }
 
-/** Four small segments: where the saved plan is. */
-function StageMeter({ campaign }: { campaign: Campaign }) {
-  const at = campaignStage(campaign)
-  return (
-    <span className="flex items-center gap-1" aria-label={`Stage ${at + 1} of ${CAMPAIGN_STAGES.length}: ${CAMPAIGN_STAGES[at]!.label}`}>
-      {CAMPAIGN_STAGES.map((s, i) => <span key={s.status} aria-hidden className={cn("h-1 w-6 rounded-full", i <= at ? "bg-primary" : "bg-muted-foreground/20")} />)}
-    </span>
-  )
-}
-
 function CampaignList({ businessId, campaigns }: { businessId: string; campaigns: Campaign[] }) {
   const base = `/businesses/${businessId}/campaigns`
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "REVIEW" | "DRAFT" | "CLOSED">("ALL")
+  const count = (st: "ACTIVE" | "REVIEW" | "DRAFT" | "CLOSED") => campaigns.filter((c) => c.brief.status === st).length
   const shown = statusFilter === "ALL" ? campaigns : campaigns.filter((c) => c.brief.status === statusFilter)
-  const open = campaigns.filter((c) => c.brief.status !== "CLOSED")
-
-  // Funnel coverage (matching desktop `cp-stages`)
-  const stages = ["AWARENESS", "CONSIDERATION", "CONVERSION", "ACTIVATION", "RETENTION", "EXPANSION", "REFERRAL"]
-  const byStage = stages
-    .map((st) => ({
-      name: st.charAt(0) + st.slice(1).toLowerCase(),
-      count: open.filter((c) => c.brief.distribution?.funnelStage === st).length,
-    }))
-    .filter((x) => x.count > 0)
-  const maxStage = Math.max(1, ...byStage.map((x) => x.count))
-
-  // Deliverables by channel (matching desktop `cp-channels`)
-  const channels = [
-    ["WEBSITE", "Website"],
-    ["EMAIL", "Email"],
-    ["PAID", "Paid"],
-    ["SOCIAL", "Social"],
-    ["OTHER", "Other"],
-  ] as const
-  const byChannel = channels
-    .map(([key, name]) => {
-      const all = open.flatMap((c) => c.brief.tasks).filter((t) => t.channel === key)
-      const done = all.filter((t) => t.status === "DONE").length
-      return { name, done, total: all.length }
-    })
-    .filter((x) => x.total > 0)
-
-  // Needs attention queue (matching desktop `cp-queue`)
   const todayIso = new Date().toISOString().slice(0, 10)
-  const queue: Array<{ id: string; title: string; tone: string; what: string }> = []
-  for (const c of open) {
-    if (c.brief.reviewDate && c.brief.reviewDate <= todayIso) {
-      queue.push({ id: c.id, title: c.brief.title, tone: "bg-partial", what: "Review due: record results and decide" })
-    }
-    for (const t of c.brief.tasks) {
-      if (t.status === "BLOCKED") {
-        queue.push({ id: c.id, title: c.brief.title, tone: "bg-wrong", what: `Blocked: ${t.title}` })
-      } else if (t.status !== "DONE" && t.due && t.due < todayIso) {
-        queue.push({ id: c.id, title: c.brief.title, tone: "bg-partial", what: `Late: ${t.title}, due ${t.due}` })
-      }
-    }
-  }
+
+  const statusLabel = (s: string) => (s === "ACTIVE" ? "Active" : s === "REVIEW" ? "In review" : s === "CLOSED" ? "Closed" : "Draft")
+  const statusVariant = (s: string): "supported" | "partial" | "secondary" | "review" =>
+    s === "ACTIVE" ? "supported" : s === "REVIEW" ? "partial" : s === "CLOSED" ? "secondary" : "review"
+  const stageLabel = (s?: string) => (!s || s === "UNSPECIFIED" ? "Not set" : s.charAt(0) + s.slice(1).toLowerCase())
+  const decisionLabel = (d: string) =>
+    d === "KEEP" ? "Keep going" : d === "CHANGE" ? "Change it" : d === "STOP" ? "Stop" : d === "INCONCLUSIVE" ? "Inconclusive" : "Not decided"
 
   return (
-    <div className="space-y-5">
-      <Panel className="overflow-hidden">
-        <PanelHeader title="Portfolio" description="Open a campaign for its brief, deliverables and results">
-          <div className="flex flex-wrap items-center gap-0.5">
-            {(
-              [
-                ["ALL", "All"],
-                ["ACTIVE", "Active"],
-                ["REVIEW", "In review"],
-                ["DRAFT", "Draft"],
-                ["CLOSED", "Closed"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setStatusFilter(k)}
-                className={cn(
-                  "h-7 rounded-[6px] px-2.5 text-xs font-medium transition-colors",
-                  statusFilter === k ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04]",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </PanelHeader>
-        {shown.length === 0 ? (
-          <p className="p-5 text-xs text-muted-foreground">No campaigns with this status.</p>
-        ) : (
-          <>
-            <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] gap-6 border-b border-border/60 px-5 py-2.5 text-xs text-muted-foreground md:grid">
-              <span>Campaign</span><span>Stage</span><span>Next step</span><span />
+    <Panel className="overflow-hidden">
+      <PanelHeader title="Portfolio" description="Open a campaign for its brief, deliverables and results">
+        <div className="flex flex-wrap items-center gap-0.5">
+          {(
+            [
+              ["ALL", `All ${campaigns.length}`],
+              ["ACTIVE", `Active ${count("ACTIVE")}`],
+              ["REVIEW", `In review ${count("REVIEW")}`],
+              ["DRAFT", `Drafts ${count("DRAFT")}`],
+              ["CLOSED", `Closed ${count("CLOSED")}`],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setStatusFilter(k)}
+              className={cn(
+                "h-7 rounded-[6px] px-2.5 text-xs font-medium transition-colors",
+                statusFilter === k ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04]",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </PanelHeader>
+      {shown.length === 0 ? (
+        <p className="p-5 text-xs text-muted-foreground">No campaigns with this status.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <div className="min-w-[740px]">
+            <div className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] gap-4 border-b border-border/60 px-5 py-2.5 text-xs text-muted-foreground">
+              <span>Campaign</span>
+              <span>Status</span>
+              <span>Stage</span>
+              <span>Timeline</span>
+              <span>Deliverables</span>
+              <span className="text-right">Readiness</span>
             </div>
             <ul className="divide-y divide-border/60">
               {shown.map((c) => {
-                const attention = campaignAttention(c)
+                const done = c.brief.tasks.filter((t) => t.status === "DONE").length
+                const total = c.brief.tasks.length
+                const blockers = campaignBlockers(c.brief).length
+                const reviewDue = Boolean(c.brief.status !== "CLOSED" && c.brief.reviewDate && c.brief.reviewDate <= todayIso)
+                const timelineSub =
+                  c.brief.status === "CLOSED"
+                    ? "Closed"
+                    : reviewDue
+                      ? "Review due"
+                      : c.brief.reviewDate
+                        ? `Review ${c.brief.reviewDate}`
+                        : ""
                 return (
                   <li key={c.id}>
-                    <Link to={`${base}?campaign=${c.id}`} className="grid items-center gap-3 px-5 py-4 transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,2fr)_1rem] md:gap-6">
+                    <Link
+                      to={`${base}?campaign=${c.id}`}
+                      className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] items-center gap-4 px-5 py-3.5 transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
                       <div className="min-w-0">
-                        <h2 className="truncate text-sm font-medium">{c.brief.title}</h2>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">{c.brief.goal || "Goal not set yet"}</p>
+                        <h2 className="truncate text-sm font-medium text-foreground">{c.brief.title || "Untitled campaign"}</h2>
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{c.brief.goal || "Goal not set yet"}</p>
                       </div>
-                      <div className="space-y-1.5">
-                        <span className="flex items-center gap-2">
-                          <span className="text-xs font-medium">{CAMPAIGN_STAGES[campaignStage(c)]!.label}</span>
-                          {attention.tone === "blocked" ? <Badge variant="wrong">Blocked</Badge> : null}
+                      <div>
+                        <Badge variant={statusVariant(c.brief.status)}>{statusLabel(c.brief.status)}</Badge>
+                      </div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {stageLabel(c.brief.distribution?.funnelStage)}
+                      </div>
+                      <div className="min-w-0">
+                        {!c.brief.launchDate && !c.brief.reviewDate ? (
+                          <span className="text-xs text-muted-foreground">Not scheduled</span>
+                        ) : (
+                          <>
+                            <p className="truncate text-xs tabular-nums text-foreground">
+                              {c.brief.launchDate || "—"} to {c.brief.reviewDate || "—"}
+                            </p>
+                            {timelineSub ? (
+                              <p className={cn("truncate text-[11px]", reviewDue ? "text-partial" : "text-muted-foreground")}>
+                                {timelineSub}
+                              </p>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/[0.06]">
+                          <div
+                            className="h-full rounded-full bg-(--chart-primary)"
+                            style={{ width: `${total > 0 ? (done / total) * 100 : 0}%` }}
+                          />
+                        </div>
+                        <span className="text-xs tabular-nums text-muted-foreground">
+                          {done}/{total}
                         </span>
-                        <StageMeter campaign={c} />
                       </div>
-                      <div className="min-w-0 text-xs leading-relaxed">
-                        <p>{attention.next}</p>
-                        <p className="text-muted-foreground">{deliverableSummary(c)}.</p>
+                      <div className="text-right text-xs font-medium">
+                        {c.brief.status === "CLOSED" ? (
+                          <span className="text-muted-foreground">{decisionLabel(c.brief.decision)}</span>
+                        ) : blockers === 0 ? (
+                          <span className="text-supported">Brief ready</span>
+                        ) : (
+                          <span className={c.brief.status === "ACTIVE" ? "text-partial" : "text-muted-foreground"}>
+                            {blockers} to do
+                          </span>
+                        )}
                       </div>
-                      <ChevronRightIcon aria-hidden className="hidden size-4 text-muted-foreground md:block" />
                     </Link>
                   </li>
                 )
               })}
             </ul>
-          </>
-        )}
-      </Panel>
-
-      {/* Desktop 3-card portfolio analytics row: Funnel coverage, Deliverables by channel, Needs attention */}
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Panel className="overflow-hidden">
-          <PanelHeader title="Funnel coverage" description="Open campaigns by the stage they work on" />
-          <div className="space-y-3 p-4">
-            {byStage.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No funnel stage set on open campaigns yet.</p>
-            ) : (
-              byStage.map((s) => (
-                <div key={s.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-foreground">{s.name}</span>
-                    <span className="tabular-nums text-muted-foreground">{s.count}</span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
-                    <div className="h-full rounded-full bg-(--chart-primary)" style={{ width: `${(s.count / maxStage) * 100}%` }} />
-                  </div>
-                </div>
-              ))
-            )}
           </div>
-        </Panel>
-
-        <Panel className="overflow-hidden">
-          <PanelHeader title="Deliverables by channel" description="Where the work goes, and how much is done" />
-          <div className="space-y-3 p-4">
-            {byChannel.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No deliverables on open campaigns yet.</p>
-            ) : (
-              byChannel.map((ch) => (
-                <div key={ch.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-foreground">{ch.name}</span>
-                    <span className="tabular-nums text-muted-foreground">{ch.done} of {ch.total} done</span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
-                    <div className="h-full rounded-full bg-(--chart-primary)" style={{ width: `${(ch.done / ch.total) * 100}%` }} />
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </Panel>
-
-        <Panel className="overflow-hidden">
-          <PanelHeader title="Needs attention" description={`${queue.length} items across open campaigns`} />
-          <div className="divide-y divide-border/60">
-            {queue.length === 0 ? (
-              <p className="p-4 text-xs text-muted-foreground">Nothing is blocked, late or waiting on a review.</p>
-            ) : (
-              queue.slice(0, 6).map((item, idx) => (
-                <Link
-                  key={`${item.id}-${idx}`}
-                  to={`${base}?campaign=${item.id}`}
-                  className="flex items-start gap-2.5 px-4 py-2.5 transition-colors hover:bg-accent/50"
-                >
-                  <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", item.tone)} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] text-foreground">{item.what}</span>
-                    <span className="block truncate text-[11px] text-muted-foreground">{item.title}</span>
-                  </span>
-                </Link>
-              ))
-            )}
-          </div>
-        </Panel>
-      </div>
-    </div>
+        </div>
+      )}
+    </Panel>
   )
 }
 

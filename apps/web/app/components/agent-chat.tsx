@@ -628,7 +628,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
               ) : (
                 <Fragment key={m.id}>
                 {handover(session.messages, i) ? <ModelHandover message={m} /> : null}
-                <li className={cn("group/msg flex flex-col gap-1", m.role === "user" ? "items-end" : "items-start")}>
+                <li id={`chat-msg-${i}`} className={cn("group/msg flex flex-col gap-1", m.role === "user" ? "items-end" : "items-start")}>
                   {m.origin ? <OriginLabel session={session} origin={m.origin} /> : null}
                   {m.role === "user" ? (
                     <>
@@ -637,7 +637,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                           {m.attachments.map((f, j) => <li key={`${f.name}:${j}`}><AttachmentChip file={f} /></li>)}
                         </ul>
                       ) : null}
-                      {m.text ? <p className={cn("max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 text-base leading-relaxed whitespace-pre-wrap", m.fresh && "bubble-in")}>{m.text}</p> : null}
+                      {m.text ? <p className={cn("max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap", m.fresh && "bubble-in")}>{m.text}</p> : null}
                     </>
                   ) : (
                     <div className="w-full space-y-1.5">
@@ -682,6 +682,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
               ))}
             </ol>
           ) : null}
+          {!compact ? <ConversationTimeline messages={session.messages} /> : null}
           {session.failed ? (
             <p role="status" className="pt-1 text-right text-[0.6875rem] text-muted-foreground">
               {session.failed.note}
@@ -1120,6 +1121,41 @@ export function AgentContextChip({ context }: { context: AgentChatContext }) {
       </TooltipTrigger>
       <TooltipContent>Chatting about {context.name}</TooltipContent>
     </Tooltip>
+  )
+}
+
+function ConversationTimeline({ messages }: { messages: ReadonlyArray<{ role: string; text: string }> }) {
+  const turns = messages
+    .map((m, idx) => ({ m, idx }))
+    .filter(({ m }) => m.role === "user")
+  if (turns.length < 2) return null
+  return (
+    <nav
+      aria-label="Conversation timeline"
+      className="pointer-events-auto fixed top-1/2 left-2 z-20 hidden -translate-y-1/2 flex-col gap-0.5 py-2 xl:flex"
+    >
+      {turns.map(({ m, idx }, num) => {
+        const clean = m.text.replace(/\s+/g, " ").trim()
+        const preview = clean.length > 100 ? `${clean.slice(0, 100)}…` : clean
+        return (
+          <Tooltip key={idx}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Go to turn ${num + 1}: ${preview}`}
+                onClick={() => document.getElementById(`chat-msg-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                className="group flex h-2.5 w-5 items-center"
+              >
+                <span className="h-[1.5px] w-1.5 rounded-full bg-foreground/25 transition-all group-hover:w-3.5 group-hover:bg-foreground/70" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="max-w-xs text-xs">
+              {preview || `Turn ${num + 1}`}
+            </TooltipContent>
+          </Tooltip>
+        )
+      })}
+    </nav>
   )
 }
 
