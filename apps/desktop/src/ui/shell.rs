@@ -375,6 +375,7 @@ fn nav_link(s: &App, t: &Theme, key: &str, icon: &'static rune::Icon, name: &str
 }
 
 /// Home (the agent, with what is waiting on the person) and the business's pages.
+/// Core marketing-operator loop stays primary; secondary tools live under "More tools".
 fn workspace_links(s: &App, t: &Theme) -> El {
     let mut links = col().w_full().gap(1.0);
     if !s.sidebar_full() {
@@ -385,23 +386,55 @@ fn workspace_links(s: &App, t: &Theme) -> El {
     if s.active.is_none() {
         return links;
     }
-    for page in Page::ALL {
+    const PRIMARY: [Page; 3] = [Page::Campaigns, Page::Overview, Page::Channels];
+    const SECONDARY: [Page; 3] = [Page::AiSearch, Page::Ugc, Page::Prospects];
+    let add_page = |links: El, page: Page| {
         let active = s.view == View::Workspace && (s.page == page || (page == Page::AiSearch && s.page.ai()));
         let (i, count): (&'static rune::Icon, i64) = match page {
-            // One entry for AI search and AI answers, tabs of one page; it carries the answers waiting for review.
             Page::AiSearch => (&icons::NAV_AI, if s.prefs.show_issue_count { s.attention() } else { 0 }),
             Page::Overview => (&icons::NAV_ANALYTICS, 0),
             Page::Campaigns => (&icons::NAV_CAMPAIGNS, 0),
             Page::Prospects => (&icons::NAV_CAMPAIGNS, 0),
             Page::Ugc => (&icons::NAV_UGC, 0),
-            Page::AiAnswers | Page::AiDiscovery => continue,
             Page::Channels => (&icons::NAV_CHANNELS, 0),
-            // Inbox sits at the foot, beside the account (`inbox_button`).
-            Page::Inbox | Page::Usage | Page::Businesses | Page::Clients => continue,
+            _ => (&icons::NAV_CAMPAIGNS, 0),
         };
-        // Visibility and accuracy are two tabs of one entry.
         let name = if page == Page::AiSearch { "AI Reach" } else { page.label() };
-        links = links.child(nav_link(s, t, page.key(), i, name, active, count).on_press(move |s: &mut App| s.show_page(page)));
+        links.child(nav_link(s, t, page.key(), i, name, active, count).on_press(move |s: &mut App| s.show_page(page)))
+    };
+    for page in PRIMARY {
+        links = add_page(links, page);
+    }
+    let on_secondary = s.view == View::Workspace && (s.page.ai() || matches!(s.page, Page::Ugc | Page::Prospects));
+    let expanded = s.sidebar_more || on_secondary;
+    if s.sidebar_full() {
+        let chev = if expanded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+        links = links.child(
+            row()
+                .key("nav-more-tools")
+                .w_full()
+                .h(28.0)
+                .px(10.0)
+                .mt(4.0)
+                .gap(6.0)
+                .radius(6.0)
+                .center_y()
+                .role("button")
+                .label("More tools")
+                .expanded(expanded)
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .hover(t.hover_tint)
+                .motion(CONTROL)
+                .on_press(|s: &mut App| s.sidebar_more = !s.sidebar_more)
+                .child(ico(chev, 12.0, t.muted_foreground))
+                .child(label("More tools", type_::XS_MEDIUM, t.muted_foreground)),
+        );
+    }
+    if expanded {
+        for page in SECONDARY {
+            links = add_page(links, page);
+        }
     }
     links
 }

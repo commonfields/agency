@@ -89,8 +89,8 @@ const CONTEXTUAL_TOOLS: ReadonlyArray<{ readonly tools: ReadonlySet<string>; rea
   about: /\b(prospect\w*|leads?|lead list|outreach|cold (email|outreach)|local business\w*|business(es)? (in|near)|find (businesses|customers|clients)|pitch\w*|(dentist|cafe|gym|salon|restaurant|clinic|agenc)\w* in)\b/i,
   guidance: PROSPECT_GUIDANCE,
 }, {
-  tools: new Set(["prepare_campaign_distribution", "read_campaign_distribution"]),
-  about: /\b(linkedin|distribut\w*|social posts?|post (it|this|the campaign)|share (it|the campaign))\b/i,
+  tools: new Set(["prepare_campaign_distribution", "prepare_campaign_email_distribution", "read_campaign_distribution"]),
+  about: /\b(linkedin|email\s*(campaign|broadcast|distribut\w*)|newsletter|distribut\w*|social posts?|post (it|this|the campaign)|share (it|the campaign))\b/i,
   guidance: DISTRIBUTION_GUIDANCE,
 }, {
   tools: new Set(["crawl_website"]),

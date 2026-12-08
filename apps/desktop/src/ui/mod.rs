@@ -24,7 +24,6 @@ pub mod issues;
 pub mod world;
 mod world_land;
 mod kit;
-pub mod notices;
 mod overview;
 pub use overview::number as overview_number;
 pub(crate) mod inbox;

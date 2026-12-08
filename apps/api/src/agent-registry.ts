@@ -17,6 +17,9 @@ import { dispatchInsider, insiderDeclarations } from "./insider-knowledge.js"
 import { planDeclaration, updatePlan } from "./agent-plan.js"
 import { campaignPublicationDeclarations, dispatchCampaignPublication } from "./campaign-publication.js"
 import { campaignResultsDeclarations, dispatchCampaignResults } from "./campaign-results.js"
+import { dispatchExperimentLedger, experimentLedgerDeclarations } from "./experiment-ledger.js"
+import { campaignBundleDeclarations, dispatchCampaignBundle } from "./campaign-bundle.js"
+import { dispatchWeeklyGrowthBrief, weeklyGrowthBriefDeclarations } from "./weekly-growth-loop.js"
 import { dispatchStrategy, strategyDeclarations } from "./marketing-strategy.js"
 import { channelDeclarations, dispatchChannel } from "./campaign-channels.js"
 import { AgentProposalRepository } from "@openrecord/db"
@@ -79,7 +82,10 @@ const proposeCheckRun = (ctx: ToolContext, args: unknown) => Effect.gen(function
 const declared = (list: ReadonlyArray<ToolDeclaration>, name: string) => list.find(d => d.name === name)!
 export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   ...prospectDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "read_prospects" || declaration.name === "read_outreach_results" ? "read" : declaration.name.startsWith("prepare_") || declaration.name.startsWith("propose_") ? "propose" : "record", replay: declaration.name === "read_prospects" || declaration.name === "read_outreach_results" ? "safe" : "deduplicated", scope: "general", run: (ctx,args) => dispatchProspecting(ctx,declaration.name,args) })),
-  ...distributionDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: declaration.name === "prepare_campaign_distribution" ? "propose" : "read", replay: declaration.name === "prepare_campaign_distribution" ? "deduplicated" : "safe", scope: "general", run: (ctx, args) => dispatchDistribution(ctx, declaration.name, args) })),
+  ...distributionDeclarations.map((declaration): AgentToolSpec => {
+    const isPrepare = declaration.name === "prepare_campaign_distribution" || declaration.name === "prepare_campaign_email_distribution"
+    return { declaration, effect: isPrepare ? "propose" : "read", replay: isPrepare ? "deduplicated" : "safe", scope: "general", run: (ctx, args) => dispatchDistribution(ctx, declaration.name, args) }
+  }),
   // A hosted campaign page: link an exact artifact revision, prepare it for approval, read delivery, issue a prelaunch test link.
   ...campaignPublicationDeclarations.map((declaration): AgentToolSpec => {
     const effect = declaration.name === "read_campaign_delivery" ? "read" : declaration.name === "prepare_campaign_publication" ? "propose" : "record"
@@ -97,6 +103,17 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
     const effect = declaration.name === "read_campaign_results" ? "read" : "propose"
     return { declaration, effect, replay: effect === "read" ? "safe" : "deduplicated", scope: "general", run: (ctx, args) => dispatchCampaignResults(ctx, declaration.name, args) }
   }),
+  // Structured, outcome-backed experiment ledger for compounding campaign learning.
+  ...experimentLedgerDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "read", replay: "safe", scope: "general", run: (ctx, args) => dispatchExperimentLedger(ctx, args),
+  })),
+  // One-click campaign bundle summary & proactive weekly growth brief.
+  ...campaignBundleDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "read", replay: "safe", scope: "general", run: (ctx, args) => dispatchCampaignBundle(ctx, args),
+  })),
+  ...weeklyGrowthBriefDeclarations.map((declaration): AgentToolSpec => ({
+    declaration, effect: "read", replay: "safe", scope: "general", run: (ctx) => dispatchWeeklyGrowthBrief(ctx),
+  })),
   // Finished pieces of work the person sees rendered beside the chat. A save is a new row or a new version, never a publication.
   ...artifactDeclarations.map((declaration): AgentToolSpec => {
     const reads = declaration.name === "read_artifact" || declaration.name === "list_artifacts"

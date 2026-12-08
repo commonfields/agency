@@ -62,6 +62,9 @@ pub enum Reply {
     Facts(String, ApiResult<Vec<crate::api::Fact>>),
     Channels(String, ApiResult<Vec<Channel>>),
     Campaigns(String, ApiResult<Vec<Campaign>>),
+    ExperimentLedger(String, ApiResult<crate::api::ExperimentLedger>),
+    WeeklyGrowthBrief(String, ApiResult<crate::api::WeeklyGrowthBrief>),
+    CampaignBundleApproved(String, String, ApiResult<(usize, usize)>),
     /// A business's content calendar for the week starting at the given local Monday.
     Calendar(String, i64, ApiResult<crate::api::Calendar>),
     /// "Approve the week": how many were approved and skipped.
@@ -749,6 +752,27 @@ impl Net {
         self.spawn(move |c, send| {
             let r = c.campaigns(&business);
             send(Reply::Campaigns(business, r));
+        });
+    }
+
+    pub fn experiment_ledger(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.experiment_ledger(&business);
+            send(Reply::ExperimentLedger(business, r));
+        });
+    }
+
+    pub fn weekly_growth_brief(&self, business: String) {
+        self.spawn(move |c, send| {
+            let r = c.weekly_growth_brief(&business);
+            send(Reply::WeeklyGrowthBrief(business, r));
+        });
+    }
+
+    pub fn approve_campaign_bundle(&self, business: String, campaign_id: String) {
+        self.spawn(move |c, send| {
+            let r = c.approve_campaign_bundle(&business, &campaign_id);
+            send(Reply::CampaignBundleApproved(business, campaign_id, r));
         });
     }
 

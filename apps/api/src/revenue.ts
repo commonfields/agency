@@ -9,7 +9,7 @@ import { SqlClient } from "@effect/sql"
 import { Effect } from "effect"
 import { BusinessRepository, type Session } from "@openrecord/db"
 import { AD_PERFORMANCE_DAYS, ConnectStripe, adWindows, decodeRouteId, type AdPerformanceDays, type RevenueConnection, type RevenuePerformance } from "@openrecord/contracts"
-import { stripeAccount, stripeKeyKind, stripeProbe, stripeRevenue } from "@openrecord/ads"
+import { stripeAccount, stripeCampaignRevenue, stripeKeyKind, stripeProbe, stripeRevenue } from "@openrecord/ads"
 import { AdsRefused, adsConfig, call } from "./ads.js"
 import { decode, json, operatorSessionFor, readJson, type WithSession } from "./record-routes.js"
 import { demoRevenue, isDemoBusiness } from "./demo-data.js"
@@ -52,6 +52,90 @@ export const revenuePerformance = (accountId: string, businessId: string, days: 
   return { provider: "stripe", accountName: c.displayName, livemode: c.livemode, days, current: { ...windows.current, totals: current },
     previous: { ...windows.previous, totals: previous }, collectedAt: new Date().toISOString() } satisfies RevenuePerformance
 })
+
+export type CampaignRevenueReading =
+  | { readonly status: "NOT_CONNECTED" | "NOT_STARTED"; readonly campaignTag?: string | undefined }
+  | { readonly status: "UNAVAILABLE"; readonly reason: string; readonly campaignTag?: string | undefined }
+  | {
+      readonly status: "READ"
+      readonly provider: "stripe"
+      readonly accountName: string
+      readonly livemode: boolean
+      readonly campaignTag?: string | undefined
+      readonly attributionSetup?: string | undefined
+      readonly attributed?: { readonly start: string; readonly end: string; readonly totals: import("@openrecord/contracts").RevenueTotals } | undefined
+      readonly current: { readonly start: string; readonly end: string; readonly totals: import("@openrecord/contracts").RevenueTotals }
+      readonly previous: { readonly start: string; readonly end: string; readonly totals: import("@openrecord/contracts").RevenueTotals }
+    }
+
+const shiftIsoDay = (day: string, deltaDays: number): string =>
+  new Date(Date.parse(`${day}T00:00:00Z`) + deltaDays * 86_400_000).toISOString().slice(0, 10)
+
+/** Live Stripe revenue for a campaign's active window and the equal-length baseline window before it, plus exact metadata-tagged campaign attribution when `campaignTag` is supplied. */
+export const revenueForCampaignWindow = (
+  accountId: string,
+  businessId: string,
+  start: string,
+  end: string,
+  campaignTag?: string,
+): Effect.Effect<CampaignRevenueReading, never, SqlClient.SqlClient> => Effect.gen(function*() {
+  if (start > end) return { status: "NOT_STARTED", campaignTag } as const
+  const days = Math.max(1, Math.min(90, Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86_400_000) + 1))
+  const prevEnd = shiftIsoDay(start, -1)
+  const prevStart = shiftIsoDay(start, -days)
+  const setup = campaignTag
+    ? `Pass metadata[utm_campaign]=${campaignTag} on Stripe Checkout or PaymentIntent to attribute exact orders and revenue to this campaign.`
+    : undefined
+  if (isDemoBusiness(businessId)) {
+    const demo = demoRevenue(days <= 7 ? 7 : days <= 28 ? 28 : 90)
+    return {
+      status: "READ",
+      provider: "stripe",
+      accountName: demo.accountName,
+      livemode: demo.livemode,
+      campaignTag,
+      attributionSetup: setup,
+      attributed: campaignTag ? { start, end, totals: { daily: [], byCurrency: [], payingCustomers: 0, newCustomers: null, truncated: false } } : undefined,
+      current: { start, end, totals: demo.current.totals },
+      previous: { start: prevStart, end: prevEnd, totals: demo.previous.totals },
+    } as const
+  }
+  const c = yield* active(accountId, businessId)
+  if (!c) return { status: "NOT_CONNECTED", campaignTag } as const
+  if (c.status !== "ACTIVE" || !c.ciphertext) return { status: "UNAVAILABLE", reason: "RevenueKeyRefused", campaignTag } as const
+  const { stripe, cipher } = yield* stripeOf
+  const key = cipher.decrypt(c.ciphertext, `revenue:${c.id}:key`)
+  if (!key) return { status: "UNAVAILABLE", reason: "RevenueKeyRefused", campaignTag } as const
+  const read = yield* call(() => Promise.all([
+    campaignTag
+      ? stripeCampaignRevenue(stripe, key, { start, end }, campaignTag)
+      : stripeRevenue(stripe, key, { start, end }).then(totals => ({ totals, attributed: undefined })),
+    stripeRevenue(stripe, key, { start: prevStart, end: prevEnd }),
+  ])).pipe(Effect.either)
+  if (read._tag === "Left") {
+    if (read.left.kind === "AUTH" || read.left.kind === "FORBIDDEN") {
+      const sql = yield* SqlClient.SqlClient
+      yield* sql`UPDATE revenue_connections SET status = 'REVOKED' WHERE id = ${c.id} AND status = 'ACTIVE'`
+      return { status: "UNAVAILABLE", reason: "RevenueKeyRefused", campaignTag } as const
+    }
+    return { status: "UNAVAILABLE", reason: read.left.kind === "QUOTA" ? "ProviderQuota" : "ProviderUnavailable", campaignTag } as const
+  }
+  const [cur, previous] = read.right
+  return {
+    status: "READ",
+    provider: "stripe",
+    accountName: c.displayName,
+    livemode: c.livemode,
+    campaignTag,
+    attributionSetup: setup,
+    ...(cur.attributed ? { attributed: { start, end, totals: cur.attributed } } : {}),
+    current: { start, end, totals: cur.totals },
+    previous: { start: prevStart, end: prevEnd, totals: previous },
+  } as const
+}).pipe(
+  Effect.catchAll(e => Effect.succeed({ status: "UNAVAILABLE", reason: e instanceof AdsRefused ? e.reason : "ProviderUnavailable", campaignTag } as const)),
+  Effect.catchAllDefect(() => Effect.succeed({ status: "NOT_CONNECTED", campaignTag } as const)),
+)
 
 /** A health check of the business's Stripe key; a refused key is marked so the person reconnects. */
 export const checkStripe = (accountId: string, businessId: string) => Effect.gen(function*() {

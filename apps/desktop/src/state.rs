@@ -527,6 +527,10 @@ pub struct App {
     pub issues: Load<Vec<Issue>>,
     pub channels: Load<Vec<Channel>>,
     pub campaigns: Load<Vec<Campaign>>,
+    pub experiment_ledger: Load<crate::api::ExperimentLedger>,
+    pub weekly_brief: Load<crate::api::WeeklyGrowthBrief>,
+    pub bundle_approving: Option<String>,
+    pub sidebar_more: bool,
     /// The content calendar on the Campaigns page, and which week it shows (0 is this one).
     pub calendar: Load<crate::api::Calendar>,
     pub calendar_week: i64,
@@ -535,7 +539,8 @@ pub struct App {
     /// The day open in the calendar (YYYY-MM-DD), and the item open beside it.
     pub calendar_day: Option<String>,
     pub calendar_item: Option<String>,
-    /// The Campaigns page: the status shown ("" for all).
+    /// The Campaigns page: active top-level tab (0 = Today, 1 = Schedule, 2 = Playbook) and status filter ("" for all).
+    pub campaign_tab: u8,
     pub campaign_filter: String,
     /// The Campaigns page's campaign open, by id.
     pub campaign_open: Option<String>,
@@ -881,11 +886,16 @@ impl App {
             issues: Load::Idle,
             channels: Load::Idle,
             campaigns: Load::Idle,
+            experiment_ledger: Load::Idle,
+            weekly_brief: Load::Idle,
+            bundle_approving: None,
+            sidebar_more: false,
             calendar: Load::Idle,
             calendar_week: 0,
             calendar_approving: false,
             calendar_day: None,
             calendar_item: None,
+            campaign_tab: 0,
             campaign_filter: String::new(),
             campaign_open: None,
             campaign_editor: None,
@@ -1357,6 +1367,9 @@ impl App {
         self.channels = Load::Idle;
         self.close_channel();
         self.campaigns = Load::Idle;
+        self.experiment_ledger = Load::Idle;
+        self.weekly_brief = Load::Idle;
+        self.bundle_approving = None;
         self.calendar = Load::Idle;
         self.calendar_week = 0;
         self.calendar_approving = false;
@@ -1784,6 +1797,10 @@ impl App {
             Page::Campaigns => {
                 self.campaigns = keep_or_load(&self.campaigns);
                 self.net.campaigns(id.clone());
+                self.experiment_ledger = keep_or_load(&self.experiment_ledger);
+                self.net.experiment_ledger(id.clone());
+                self.weekly_brief = keep_or_load(&self.weekly_brief);
+                self.net.weekly_growth_brief(id.clone());
                 self.calendar = keep_or_load(&self.calendar);
                 self.net.calendar(id.clone(), crate::format::week_start(crate::format::now(), self.calendar_week));
                 if let Some(campaign) = self.campaign_open.clone() {
@@ -4090,6 +4107,22 @@ impl App {
             Reply::Facts(..) => {}
             Reply::Channels(b, r) if here(self, &b) => self.channels = to_load(self.failed(r)),
             Reply::Campaigns(b, r) if here(self, &b) => self.campaigns = to_load(self.failed(r)),
+            Reply::ExperimentLedger(b, r) if here(self, &b) => self.experiment_ledger = to_load(self.failed(r)),
+            Reply::WeeklyGrowthBrief(b, r) if here(self, &b) => self.weekly_brief = to_load(self.failed(r)),
+            Reply::CampaignBundleApproved(b, cid, r) if here(self, &b) => {
+                if self.bundle_approving.as_deref() == Some(cid.as_str()) {
+                    self.bundle_approving = None;
+                }
+                if let Ok((approved, skipped)) = self.failed(r) {
+                    self.notice = Some(if skipped == 0 {
+                        format!("Approved & shipped {approved} deliverable{}", if approved == 1 { "" } else { "s" })
+                    } else {
+                        format!("Approved {approved}, skipped {skipped}")
+                    });
+                    self.net.weekly_growth_brief(b.clone());
+                    self.net.campaigns(b);
+                }
+            }
             // Only the week still on screen: a reply for one stepped past is dropped.
             Reply::Calendar(b, start, r) if here(self, &b) && start == crate::format::week_start(crate::format::now(), self.calendar_week) => {
                 self.calendar = to_load(self.failed(r));
@@ -5060,6 +5093,9 @@ impl App {
             | Reply::Issues(..)
             | Reply::Channels(..)
             | Reply::Campaigns(..)
+            | Reply::ExperimentLedger(..)
+            | Reply::WeeklyGrowthBrief(..)
+            | Reply::CampaignBundleApproved(..)
             | Reply::Calendar(..)
             | Reply::PlannedApproved(..)
             | Reply::CampaignPublication(..)

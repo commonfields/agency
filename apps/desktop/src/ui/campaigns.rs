@@ -85,6 +85,206 @@ fn short(d: &str) -> String {
     if d.is_empty() { "—".into() } else { format::short_day(d) }
 }
 
+fn verdict_tone(t: &Theme, v: &str) -> (Color, Color) {
+    match v {
+        "KEEP" => (t.supported, t.supported_soft),
+        "CHANGE" => (t.partial, t.partial_soft),
+        "STOP" => (t.wrong, t.wrong_soft),
+        _ => (t.muted_foreground, t.accent),
+    }
+}
+
+fn weekly_brief_panel(s: &App, t: &Theme) -> El {
+    let body = match &s.weekly_brief {
+        Load::Ready(brief) => {
+            let mut body = col().w_full().gap(10.0).child(label(brief.headline.clone(), type_::SM_MEDIUM, t.foreground));
+            for p in &brief.ready_to_ship {
+                let cid = p.campaign_id.clone();
+                let busy = s.bundle_approving.as_deref() == Some(cid.as_str());
+                let btn_label = if busy {
+                    "Approving…".to_string()
+                } else {
+                    format!("Approve & Ship ({})", p.pending_bundle_count)
+                };
+                body = body.child(
+                    row()
+                        .key(format!("brief-ship-{}", p.campaign_id))
+                        .w_full()
+                        .py(6.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(label(p.title.clone(), type_::SM_MEDIUM, t.foreground).truncate())
+                                .child(label(p.note.clone(), type_::XS, t.muted_foreground).truncate()),
+                        )
+                        .child(
+                            campaign_button(t, &format!("ship-bundle-{}", p.campaign_id), &btn_label, Variant::Primary).on_press(move |s: &mut App| {
+                                if s.bundle_approving.is_some() {
+                                    return;
+                                }
+                                if let Some(b) = s.active.clone() {
+                                    s.bundle_approving = Some(cid.clone());
+                                    s.net.approve_campaign_bundle(b, cid.clone());
+                                }
+                            }),
+                        ),
+                );
+            }
+            for p in &brief.ready_for_verdict {
+                let verdict = p.suggested_verdict.as_deref().unwrap_or("INCONCLUSIVE");
+                let (ink, soft) = verdict_tone(t, verdict);
+                let req = format!("/campaign-review {}", p.title);
+                body = body.child(
+                    row()
+                        .key(format!("brief-verdict-{}", p.campaign_id))
+                        .w_full()
+                        .py(6.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(status_chip(t, decision_name(verdict), ink, soft))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(label(p.title.clone(), type_::SM_MEDIUM, t.foreground).truncate())
+                                .child(label(p.note.clone(), type_::XS, t.muted_foreground).truncate()),
+                        )
+                        .child(campaign_button(t, &format!("review-verdict-{}", p.campaign_id), "Review", Variant::Outline).on_press(ask(req))),
+                );
+            }
+            body
+        }
+        Load::Failed(_) => kit::note(t, "Weekly growth brief could not be loaded."),
+        _ => skeleton(t, 2),
+    };
+    kit::panel(
+        t,
+        "cp-weekly-brief",
+        "Action Queue",
+        Some("1-click bundles to ship and campaigns ready for a verdict".into()),
+        None,
+        0.0,
+        body,
+    )
+}
+
+fn tracking_script_button(s: &App, t: &Theme) -> Option<El> {
+    let snip = s.weekly_brief.ready().map(|b| b.attribution_snippet.clone()).filter(|x| !x.is_empty())?;
+    Some(campaign_button(t, "copy-attr-snippet", "Copy tracking script", Variant::Outline).h(32.0).on_press(move |s: &mut App| {
+        let _ = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(snip.as_bytes());
+                }
+                child.wait()
+            });
+        s.notice = Some("Copied 1-line attribution script to clipboard.".into());
+    }))
+}
+
+fn experiment_ledger_panel(s: &App, t: &Theme) -> El {
+    let body = match &s.experiment_ledger {
+        Load::Ready(ledger) if ledger.total_decided == 0 => kit::note(
+            t,
+            "No decided experiments yet. Ship a campaign, measure GA4 + Stripe outcomes, and record a verdict to build your compounding playbook.",
+        ),
+        Load::Ready(ledger) => {
+            let rate = ledger
+                .win_rate
+                .map(|r| format!("{:.0}% keep rate", r * 100.0))
+                .unwrap_or_else(|| "No decisive verdicts yet".into());
+            let mut list = col().w_full().gap(10.0).child(
+                label(
+                    format!(
+                        "{} decided: {} keep, {} change, {} stop, {} inconclusive · {}",
+                        ledger.total_decided, ledger.kept, ledger.changed, ledger.stopped, ledger.inconclusive, rate
+                    ),
+                    type_::XS_MEDIUM,
+                    t.muted_foreground,
+                ),
+            );
+            for e in ledger.experiments.iter().take(5) {
+                let (ink, soft) = verdict_tone(t, &e.verdict);
+                let mut metrics: Vec<String> = Vec::new();
+                if let Some(sess) = e.evidence.ga4_sessions {
+                    metrics.push(format!("{sess} GA4 sessions"));
+                }
+                if let Some(ev) = e.evidence.ga4_key_events {
+                    metrics.push(format!("{ev} key events"));
+                }
+                if let Some(attr) = e.evidence.stripe_attributed_orders.filter(|&n| n > 0) {
+                    if let Some(rev) = &e.evidence.stripe_attributed_revenue {
+                        metrics.push(format!("{attr} tagged Stripe orders ({rev})"));
+                    } else {
+                        metrics.push(format!("{attr} tagged Stripe orders"));
+                    }
+                } else if let Some(ord) = e.evidence.stripe_current_orders {
+                    let prev = e.evidence.stripe_previous_orders.unwrap_or(0);
+                    metrics.push(format!("{ord} Stripe orders (prev {prev})"));
+                }
+                if metrics.is_empty() && e.evidence.views > 0 {
+                    metrics.push(format!("{} views, {} inquiries", e.evidence.views, e.evidence.inquiries));
+                }
+                let id = e.campaign_id.clone();
+                let mut detail_col = col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .center_y()
+                            .child(label(e.title.clone(), type_::SM_MEDIUM, t.foreground).truncate())
+                            .child(label(format!("{} · {}", e.channel, short(&e.decided_at)), type_::XS11, t.muted_foreground)),
+                    )
+                    .child(label(e.summary.clone(), type_::XS, t.muted_foreground).truncate());
+                if !metrics.is_empty() {
+                    detail_col = detail_col.child(label(metrics.join(" · "), type_::XS11.features("'tnum' 1"), t.foreground).truncate());
+                }
+                if !e.next_change.is_empty() {
+                    detail_col = detail_col.child(label(format!("Next: {}", e.next_change), type_::XS11, t.muted_foreground).truncate());
+                }
+                list = list.child(
+                    row()
+                        .key(format!("ledger-{}", e.review_id))
+                        .w_full()
+                        .py(8.0)
+                        .gap(10.0)
+                        .items_start()
+                        .role("button")
+                        .label(e.title.clone())
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .hover(t.hover_tint)
+                        .motion(CONTROL)
+                        .on_press(move |s: &mut App| s.open_campaign(&id))
+                        .child(status_chip(t, decision_name(&e.verdict), ink, soft))
+                        .child(detail_col),
+                );
+            }
+            list
+        }
+        Load::Failed(_) => kit::note(t, "Experiment ledger could not be loaded."),
+        _ => skeleton(t, 2),
+    };
+    kit::panel(
+        t,
+        "cp-experiment-ledger",
+        "Experiment Ledger",
+        Some("Verified campaign verdicts, GA4 + Stripe evidence, and compounding next bets".into()),
+        None,
+        0.0,
+        body,
+    )
+}
+
 pub fn view(s: &App, t: &Theme) -> El {
     let list = match &s.campaigns {
         Load::Ready(list) => list,
@@ -109,6 +309,8 @@ pub fn view(s: &App, t: &Theme) -> El {
                 "Start with a brief: define the goal, audience, offer and decision window. Then prepare, distribute, monitor and learn.",
                 Some(campaign_button(t, "new-campaign", "Create campaign brief", Variant::Primary).on_press(|s: &mut App| s.edit_campaign(None))),
             ))
+            .child(weekly_brief_panel(s, t))
+            .child(experiment_ledger_panel(s, t))
             // Posts need no campaign: the calendar shows even before the first brief.
             .child(super::calendar::panel(s, t));
     }
@@ -305,29 +507,69 @@ pub fn view(s: &App, t: &Theme) -> El {
     }
     let queue_card = kit::panel(t, "cp-queue", "Needs attention", Some(format!("{qn} items across open campaigns")), None, 260.0, if qn == 0 { kit::note(t, "Nothing is blocked, late or waiting on a review.") } else { q });
 
-    // What closed campaigns taught.
+    // Clean 3-tab daily-driver layout: Today (Action Queue + Campaigns), Schedule (Calendar), Playbook (Experiment Ledger).
     let learned: Vec<&Campaign> = list.iter().filter(|c| c.status == "CLOSED" && !c.learning.trim().is_empty()).take(4).collect();
-    let mut c = col().w_full().gap(16.0).child(row().w_full().gap(16.0).items_start().flex_wrap().child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t))).child(plan_button(t))).child(strip).child(super::calendar::panel(s, t)).child(portfolio).child(kit::responsive_cols(s, vec![stage_card, channel_card, queue_card]));
-    if !learned.is_empty() {
-        let mut l = col().w_full().gap(14.0);
-        for (k, cp) in learned.iter().enumerate() {
-            l = l.child(
-                col()
-                    .key(format!("cp-learn-{k}"))
-                    .w_full()
-                    .gap(4.0)
-                    .child(row().w_full().gap(8.0).center_y().child(label(cp.title.clone(), type_::SM_MEDIUM, t.foreground).truncate().grow(1.0).min_w(0.0)).child(status_chip(t, decision_name(&cp.decision), t.muted_foreground, t.accent)))
-                    .child(label(cp.learning.clone(), type_::SM_13, t.muted_foreground).wrap())
-                    .children((!cp.next_move.is_empty()).then(|| label(format!("Next: {}", cp.next_move), type_::XS, t.foreground).wrap())),
-            );
+    let active_tab = s.campaign_tab;
+    let mode_tabs = kit::text_tabs(
+        t,
+        "cp-mode-tabs",
+        vec![
+            ("Today".to_string(), active_tab == 0, Box::new(|s: &mut App| s.campaign_tab = 0) as Box<dyn Fn(&mut App)>),
+            ("Schedule".to_string(), active_tab == 1, Box::new(|s: &mut App| s.campaign_tab = 1) as Box<dyn Fn(&mut App)>),
+            ("Playbook".to_string(), active_tab == 2, Box::new(|s: &mut App| s.campaign_tab = 2) as Box<dyn Fn(&mut App)>),
+        ],
+    );
+    let _ = (strip, stage_card, channel_card, queue_card);
+    let actions = row()
+        .gap(8.0)
+        .center_y()
+        .flex_wrap()
+        .children(tracking_script_button(s, t))
+        .child(plan_button(t));
+    let mut c = col()
+        .w_full()
+        .gap(16.0)
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .items_start()
+                .flex_wrap()
+                .child(col().grow(1.0).min_w(200.0_f32.min(kit::analytics_width(s))).child(header(t)))
+                .child(actions),
+        )
+        .child(mode_tabs);
+    match active_tab {
+        1 => {
+            c = c.child(super::calendar::panel(s, t));
         }
-        c = c.child(kit::panel(t, "cp-learning", "What closed campaigns taught", Some("Recorded by your team; read it as context, not proof".into()), None, 0.0, l));
+        2 => {
+            c = c.child(experiment_ledger_panel(s, t));
+            if !learned.is_empty() {
+                let mut l = col().w_full().gap(14.0);
+                for (k, cp) in learned.iter().enumerate() {
+                    l = l.child(
+                        col()
+                            .key(format!("cp-learn-{k}"))
+                            .w_full()
+                            .gap(4.0)
+                            .child(row().w_full().gap(8.0).center_y().child(label(cp.title.clone(), type_::SM_MEDIUM, t.foreground).truncate().grow(1.0).min_w(0.0)).child(status_chip(t, decision_name(&cp.decision), t.muted_foreground, t.accent)))
+                            .child(label(cp.learning.clone(), type_::SM_13, t.muted_foreground).wrap())
+                            .children((!cp.next_move.is_empty()).then(|| label(format!("Next: {}", cp.next_move), type_::XS, t.foreground).wrap())),
+                    );
+                }
+                c = c.child(kit::panel(t, "cp-learning", "Closed campaign notes", None, None, 0.0, l));
+            }
+        }
+        _ => {
+            c = c.child(weekly_brief_panel(s, t)).child(portfolio);
+        }
     }
-    c.child(label("Readiness checks the plan, not the work: it does not prove anything was published, sent or caused a result.", type_::XS, t.muted_foreground).wrap())
+    c
 }
 
 fn header(t: &Theme) -> El {
-    page_header(t, "Campaigns", "A goal, an audience, an offer. Prepare the work, reach people, measure and decide.")
+    page_header(t, "Campaigns", "Ship bundles in one click, track real outcomes, and compound on what converts.")
 }
 
 fn plan_button(t: &Theme) -> El {

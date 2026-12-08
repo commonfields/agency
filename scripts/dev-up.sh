@@ -74,7 +74,7 @@ detach() {
 # consuming queued provider calls or dispatching unrelated work.
 setup_pid_file="/tmp/openrecord-setup-worker.pid"
 setup_pid="$(cat "$setup_pid_file" 2>/dev/null || true)"
-if [ -z "$setup_pid" ] || ! ps -p "$setup_pid" -o command= 2>/dev/null | grep -q '[s]rc/setup-only.ts'; then
+if { [ -z "$setup_pid" ] || ! ps -p "$setup_pid" -o command= 2>/dev/null | grep -q '[s]rc/setup-only.ts'; } && ! pgrep -f '[s]rc/setup-only.ts' >/dev/null 2>&1; then
   echo "starting setup worker (logs: /tmp/opencode-setup-worker.log)"
   DATABASE_URL="$DATABASE_URL" detach /tmp/opencode-setup-worker.log pnpm --filter @openrecord/worker exec tsx src/setup-only.ts
   echo "$!" > "$setup_pid_file"
@@ -175,7 +175,7 @@ if ! api_keeper_alive && ! lsof -iTCP:3001 -sTCP:LISTEN >/dev/null 2>&1; then
   PORT=3001 APP_BASE_URL="http://localhost:3000" OPENRECORD_LOCAL_BRIDGE=1 AGENT_REQUEST_WORKER_ENABLED=false \
     detach /dev/null bash -c 'while :; do
       echo "[keeper] $(date "+%F %T") starting API"
-      pnpm --filter @openrecord/api dev
+      AGENT_REQUEST_WORKER_ENABLED=false pnpm --filter @openrecord/api dev
       echo "[keeper] $(date "+%F %T") API exited with status $?; starting it again in 5s"
       sleep 5
     done >> /tmp/opencode-api.log 2>&1' openrecord-api-keeper

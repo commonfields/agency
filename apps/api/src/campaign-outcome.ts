@@ -30,8 +30,8 @@ const scoped = (accountId: string, businessId: string) => Effect.gen(function*()
 })
 
 export const campaignOutcomeDeclarations: ReadonlyArray<ToolDeclaration> = [
-  { name: "record_campaign_measurement", description: "Bind one WEBSITE deliverable of the current campaign run to an operator-approved growth opportunity of the campaign's goal and that opportunity's latest predeclared measurement plan. Do this before the deliverable's WordPress change is approved: binding after delivery was decided is refused, so measurement is never chosen after seeing results. Read read_growth_opportunities and the plan first. Repeating the same binding reuses it; a different binding for an already bound deliverable is refused, never replaced (an operator may dissolve it). Several deliverables may share one plan. Grants no approval and measures nothing by itself.", parametersJsonSchema: JSONSchema.make(BindInput) },
-  { name: "read_campaign_outcome", description: "Read each WEBSITE deliverable of a campaign's latest run along its chain: measurement binding, exact linked WordPress change, operator approval, verified publication, plan timing and, once the observation window has passed, the descriptive before/after reading of the goal metric. States: NOT_BOUND, AWAITING_DELIVERY, AWAITING_APPROVAL, APPROVED_VALUES_CHANGED, DELIVERY_UNVERIFIED, AWAITING_OBSERVATION_WINDOW, OBSERVED. OBSERVED is a measurement-quality reading, never lift, attribution or success; say 'unproven' when the reading cannot support a conclusion. Read-only.", parametersJsonSchema: JSONSchema.make(OutcomeInput) },
+  { name: "record_campaign_measurement", description: "Bind one WEBSITE deliverable of the current campaign run to an operator-approved growth opportunity of the campaign's goal and that opportunity's latest predeclared measurement plan. Do this before the deliverable's WordPress or GitHub change is approved: binding after delivery was decided is refused, so measurement is never chosen after seeing results. Read read_growth_opportunities and the plan first. Repeating the same binding reuses it; a different binding for an already bound deliverable is refused, never replaced (an operator may dissolve it). Several deliverables may share one plan. Grants no approval and measures nothing by itself.", parametersJsonSchema: JSONSchema.make(BindInput) },
+  { name: "read_campaign_outcome", description: "Read each WEBSITE deliverable of a campaign's latest run along its chain: measurement binding, exact linked WordPress or GitHub change, operator approval, verified publication/merge, live check, plan timing and, once the observation window has passed, the descriptive before/after reading of the goal metric. States: NOT_BOUND, AWAITING_DELIVERY, AWAITING_APPROVAL, APPROVED_VALUES_CHANGED, DELIVERY_UNVERIFIED, AWAITING_OBSERVATION_WINDOW, OBSERVED. OBSERVED is a measurement-quality reading, never lift, attribution or success; say 'unproven' when the reading cannot support a conclusion. Read-only.", parametersJsonSchema: JSONSchema.make(OutcomeInput) },
 ]
 
 export const bindCampaignMeasurement = (ctx: ToolContext, raw: unknown, actor: "ASSISTANT" | "OPERATOR" = "ASSISTANT") => Effect.gen(function*() {
@@ -89,9 +89,14 @@ interface ChainRow {
   readonly bound_at: Date | null; readonly bound_by_actor: string | null; readonly dissolved_bindings: number
   readonly change_id: string | null; readonly prepared_digest: string | null; readonly digest_now: string | null; readonly change_status: string | null
   readonly decided_at: Date | null; readonly published_at: Date | null; readonly live_observed: boolean | null
+  readonly gh_operation_id: string | null; readonly gh_prepared_patch: string | null; readonly gh_patch_now: string | null
+  readonly gh_state: string | null; readonly gh_decided_at: Date | null; readonly gh_verified_at: Date | null; readonly gh_live_observed: boolean | null
   readonly declared_at: Date | null; readonly baseline_start: string | null; readonly baseline_end: string | null
-  readonly observation_start: string | null; readonly observation_end: string | null; readonly today: string | null; readonly delivery_day: string | null
+  readonly observation_start: string | null; readonly observation_end: string | null; readonly today: string | null
+  readonly delivery_day: string | null; readonly gh_delivery_day: string | null
 }
+
+const GITHUB_IN_FLIGHT = new Set(["AUTHORIZED", "DISPATCHING", "AWAITING_MERGE", "RECONCILING"])
 
 export const readCampaignOutcome = (accountId: string, businessId: string, raw: unknown) => Effect.gen(function*() {
   const input = yield* Schema.decodeUnknown(OutcomeInput, { onExcessProperty: "error" })(raw)
@@ -110,37 +115,62 @@ export const readCampaignOutcome = (accountId: string, businessId: string, raw: 
       (SELECT count(*)::int FROM marketing_campaign_measurement_bindings x WHERE x.run_id=${run["id"]} AND x.task_id=t.task_id AND x.dissolved_at IS NOT NULL) AS dissolved_bindings,
       d.wordpress_change_id AS change_id, d.prepared_digest, wordpress_prepared_digest(w.after_values) AS digest_now, w.status AS change_status,
       w.decided_at, w.published_at, (w.live_check->>'observed')::boolean AS live_observed,
+      gd.github_operation_id AS gh_operation_id, gd.prepared_patch_sha256 AS gh_prepared_patch, go.patch_sha256 AS gh_patch_now,
+      CASE WHEN go.id IS NULL THEN NULL ELSE growth_execution_state(go.id) END AS gh_state,
+      (SELECT e.created_at FROM growth_execution_events e WHERE e.operation_id=go.id AND e.state='AUTHORIZED' ORDER BY e.revision DESC LIMIT 1) AS gh_decided_at,
+      (SELECT e.created_at FROM growth_execution_events e WHERE e.operation_id=go.id AND e.state='VERIFIED' ORDER BY e.revision DESC LIMIT 1) AS gh_verified_at,
+      (SELECT (c.result = 'CHANGE_OBSERVED') FROM growth_execution_live_checks c WHERE c.operation_id=go.id ORDER BY c.checked_at DESC, c.id DESC LIMIT 1) AS gh_live_observed,
       p.declared_at, p.baseline_start::text, p.baseline_end::text, p.observation_start::text, p.observation_end::text,
-      (now() AT TIME ZONE md.reporting_time_zone)::date::text AS today, (w.published_at AT TIME ZONE md.reporting_time_zone)::date::text AS delivery_day
+      (now() AT TIME ZONE md.reporting_time_zone)::date::text AS today,
+      (w.published_at AT TIME ZONE md.reporting_time_zone)::date::text AS delivery_day,
+      ((SELECT e.created_at FROM growth_execution_events e WHERE e.operation_id=go.id AND e.state='VERIFIED' ORDER BY e.revision DESC LIMIT 1) AT TIME ZONE md.reporting_time_zone)::date::text AS gh_delivery_day
     FROM unnest(${`{${tasks.map(t => t.id).join(",")}}`}::uuid[]) AS t(task_id)
     LEFT JOIN marketing_campaign_measurement_bindings b ON b.run_id=${run["id"]} AND b.task_id=t.task_id AND b.business_id=${businessId} AND b.dissolved_at IS NULL
     LEFT JOIN growth_measurement_plans p ON p.id=b.plan_id AND p.business_id=b.business_id
     LEFT JOIN growth_metric_definitions md ON md.id=p.metric_definition_id AND md.business_id=p.business_id
     LEFT JOIN marketing_campaign_deliveries d ON d.run_id=${run["id"]} AND d.task_id=t.task_id AND d.business_id=${businessId}
-    LEFT JOIN wordpress_changes w ON w.id=d.wordpress_change_id AND w.business_id=d.business_id` : []
+    LEFT JOIN wordpress_changes w ON w.id=d.wordpress_change_id AND w.business_id=d.business_id
+    LEFT JOIN marketing_campaign_github_deliveries gd ON gd.run_id=${run["id"]} AND gd.task_id=t.task_id AND gd.business_id=${businessId}
+    LEFT JOIN growth_execution_operations go ON go.id=gd.github_operation_id AND go.business_id=gd.business_id` : []
   const evaluations = yield* Effect.serviceOption(GrowthEvaluationRepository)
   const deliverables = []
   for (const task of tasks) {
     const r = rows.find(x => x.task_id === task.id)!
     const iso = (d: Date | null) => d ? new Date(d).toISOString() : null
     const binding = r.binding_id ? { id: r.binding_id, opportunityId: r.opportunity_id, planId: r.plan_id, boundAt: iso(r.bound_at), boundBy: r.bound_by_actor } : null
-    const delivery = r.change_id ? { wordpressChangeId: r.change_id, status: r.change_status, decidedAt: iso(r.decided_at), publishedAt: iso(r.published_at),
-      liveObserved: r.live_observed, valuesPinned: r.prepared_digest !== null, valuesUnchanged: r.prepared_digest !== null && r.prepared_digest === r.digest_now } : null
-    const predeclared = r.declared_at && r.published_at && r.bound_at && r.decided_at
-      ? new Date(r.declared_at) < new Date(r.published_at) && new Date(r.bound_at) <= new Date(r.decided_at) : null
+    const isGithub = !r.change_id && Boolean(r.gh_operation_id)
+    const delivery = r.change_id ? { adapter: "wordpress" as const, wordpressChangeId: r.change_id, status: r.change_status, decidedAt: iso(r.decided_at), publishedAt: iso(r.published_at),
+      liveObserved: r.live_observed, valuesPinned: r.prepared_digest !== null, valuesUnchanged: r.prepared_digest !== null && r.prepared_digest === r.digest_now }
+      : r.gh_operation_id ? { adapter: "github" as const, githubOperationId: r.gh_operation_id, status: r.gh_state, decidedAt: iso(r.gh_decided_at), publishedAt: iso(r.gh_verified_at),
+      liveObserved: r.gh_live_observed, valuesPinned: r.gh_prepared_patch !== null, valuesUnchanged: r.gh_prepared_patch !== null && r.gh_prepared_patch === r.gh_patch_now }
+      : null
+    const effectiveDecidedAt = isGithub ? r.gh_decided_at : r.decided_at
+    const effectivePublishedAt = isGithub ? r.gh_verified_at : r.published_at
+    const effectiveDeliveryDay = isGithub ? r.gh_delivery_day : r.delivery_day
+    const predeclared = r.declared_at && effectivePublishedAt && r.bound_at && effectiveDecidedAt
+      ? new Date(r.declared_at) < new Date(effectivePublishedAt) && new Date(r.bound_at) <= new Date(effectiveDecidedAt) : null
     const windows = r.baseline_start ? { baselineStart: r.baseline_start, baselineEnd: r.baseline_end, observationStart: r.observation_start, observationEnd: r.observation_end } : null
     // Delivery should fall after the baseline and no later than the observation start, or the windows do not straddle it.
-    const aligned = r.delivery_day && r.baseline_end && r.observation_start ? r.delivery_day > r.baseline_end && r.delivery_day <= r.observation_start : null
+    const aligned = effectiveDeliveryDay && r.baseline_end && r.observation_start ? effectiveDeliveryDay > r.baseline_end && effectiveDeliveryDay <= r.observation_start : null
     const [state, reason]: [CampaignOutcomeState, string] = !binding ? ["NOT_BOUND", "NO_MEASUREMENT_BINDING"]
       : !delivery ? ["AWAITING_DELIVERY", "NO_DELIVERY_LINK"]
       : !delivery.valuesPinned ? ["DELIVERY_UNVERIFIED", "LEGACY_LINK_WITHOUT_PINNED_VALUES"]
       : !delivery.valuesUnchanged ? ["APPROVED_VALUES_CHANGED", "LINKED_VALUES_DIFFER_FROM_PINNED"]
-      : delivery.status === "PROPOSED" ? ["AWAITING_APPROVAL", "OPERATOR_DECISION_PENDING"]
-      : delivery.status === "PUBLISHING" ? ["AWAITING_DELIVERY", "PUBLISHING"]
-      : delivery.status !== "PUBLISHED" ? ["DELIVERY_UNVERIFIED", `CHANGE_${delivery.status}`]
-      : delivery.liveObserved !== true ? ["DELIVERY_UNVERIFIED", "LIVE_CHECK_NOT_OBSERVED"]
-      : r.today !== null && r.observation_end !== null && r.today <= r.observation_end ? ["AWAITING_OBSERVATION_WINDOW", "OBSERVATION_WINDOW_OPEN"]
-      : ["OBSERVED", "OBSERVATION_WINDOW_CLOSED"]
+      : isGithub ? (
+        delivery.status === "PREPARED" ? ["AWAITING_APPROVAL", "OPERATOR_DECISION_PENDING"]
+        : delivery.status && GITHUB_IN_FLIGHT.has(delivery.status) ? ["AWAITING_DELIVERY", delivery.status]
+        : delivery.status !== "VERIFIED" ? ["DELIVERY_UNVERIFIED", `CHANGE_${delivery.status}`]
+        : delivery.liveObserved !== true ? ["DELIVERY_UNVERIFIED", "LIVE_CHECK_NOT_OBSERVED"]
+        : r.today !== null && r.observation_end !== null && r.today <= r.observation_end ? ["AWAITING_OBSERVATION_WINDOW", "OBSERVATION_WINDOW_OPEN"]
+        : ["OBSERVED", "OBSERVATION_WINDOW_CLOSED"]
+      ) : (
+        delivery.status === "PROPOSED" ? ["AWAITING_APPROVAL", "OPERATOR_DECISION_PENDING"]
+        : delivery.status === "PUBLISHING" ? ["AWAITING_DELIVERY", "PUBLISHING"]
+        : delivery.status !== "PUBLISHED" ? ["DELIVERY_UNVERIFIED", `CHANGE_${delivery.status}`]
+        : delivery.liveObserved !== true ? ["DELIVERY_UNVERIFIED", "LIVE_CHECK_NOT_OBSERVED"]
+        : r.today !== null && r.observation_end !== null && r.today <= r.observation_end ? ["AWAITING_OBSERVATION_WINDOW", "OBSERVATION_WINDOW_OPEN"]
+        : ["OBSERVED", "OBSERVATION_WINDOW_CLOSED"]
+      )
     let reading: unknown = null
     if (state === "OBSERVED" && r.opportunity_id && Option.isSome(evaluations)) {
       reading = yield* evaluations.value.evaluate(accountId, businessId, r.opportunity_id).pipe(
@@ -151,12 +181,12 @@ export const readCampaignOutcome = (accountId: string, businessId: string, raw: 
         Effect.orElseSucceed(() => ({ status: "UNAVAILABLE", note: "The evaluation could not be read. Do not claim an outcome." })))
     }
     deliverables.push({ taskId: task.id, title: task.title, state, reason, binding, dissolvedBindings: r.dissolved_bindings, delivery, windows,
-      timing: { planPredeclared: predeclared, deliveryDay: r.delivery_day, windowsStraddleDelivery: aligned }, reading })
+      timing: { planPredeclared: predeclared, deliveryDay: effectiveDeliveryDay, windowsStraddleDelivery: aligned }, reading })
   }
   return { summary: `${deliverables.length} website deliverables read`, citations: [], data: {
     campaignId: input.campaignId, run: { id: run["id"], campaignRevision: Number(run["campaign_revision"]), stale: Number(run["revision"]) !== Number(run["campaign_revision"]), cancelled: Boolean(run["cancelled_at"]) },
     deliverables,
-    note: "Each state is derived from records: the binding, the pinned WordPress change, the operator's approval, the adapter's publication and live check, and the predeclared plan. OBSERVED carries a descriptive before/after reading only; it never establishes lift, attribution or success, and windowsStraddleDelivery false or planPredeclared false weakens it further. Unproven is a valid conclusion. Keep, revert or extend decisions remain the operator's.",
+    note: "Each state is derived from records: the binding, the pinned WordPress or GitHub change, the operator's approval, the adapter's publication/merge and live check, and the predeclared plan. OBSERVED carries a descriptive before/after reading only; it never establishes lift, attribution or success, and windowsStraddleDelivery false or planPredeclared false weakens it further. Unproven is a valid conclusion. Keep, revert or extend decisions remain the operator's.",
   } }
 })
 
