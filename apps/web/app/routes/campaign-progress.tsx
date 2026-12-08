@@ -4,7 +4,7 @@
 // results. Nothing here is a form; changes go through the agent.
 import { useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { ChevronDownIcon, ChevronRightIcon, CopyIcon, RocketIcon, SparklesIcon } from "lucide-react"
+import { CalendarIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, RocketIcon, SparklesIcon } from "lucide-react"
 import { toast } from "sonner"
 import type { Campaign, GrowthOpportunity } from "@openrecord/contracts"
 import { Badge } from "@/components/ui/badge"
@@ -28,11 +28,16 @@ const fromIdeaPrompt = (o: GrowthOpportunity) => `/campaign Plan a campaign for 
 export function CampaignsPage() {
   const { id = "" } = useParams()
   const [params] = useSearchParams()
-  const [tab, setTab] = useState<"today" | "playbook">("today")
+  const [tab, setTab] = useState<"today" | "schedule" | "playbook">("today")
   const [approvingId, setApprovingId] = useState<string | null>(null)
+  const [weekOffset, setWeekOffset] = useState(0)
+  const [approvingWeek, setApprovingWeek] = useState(false)
   const query = useApi(campaignsKey(id), () => Campaigns.list(id), { pollMs: 15000 })
   const brief = useApi(`weekly-brief:${id}`, () => Campaigns.weeklyBrief(id), { pollMs: 30000 })
   const ledger = useApi(`experiment-ledger:${id}`, () => Campaigns.experimentLedger(id), { pollMs: 60000 })
+  const weekFrom = new Date(Date.now() + weekOffset * 7 * 86_400_000).toISOString().slice(0, 10) + "T00:00:00Z"
+  const weekTo = new Date(Date.now() + (weekOffset + 1) * 7 * 86_400_000).toISOString().slice(0, 10) + "T23:59:59Z"
+  const cal = useApi(`calendar:${id}:${weekOffset}`, () => Campaigns.calendar(id, weekFrom, weekTo), { pollMs: 30000 })
   const list = query.data?.campaigns ?? []
   const selectedId = params.get("campaign")
   const selected = list.find(c => c.id === selectedId)
@@ -84,9 +89,10 @@ export function CampaignsPage() {
         : selectedId ? !query.error ? <Panel className="p-6 text-sm text-muted-foreground">This campaign is unavailable. <Link to={base} className="underline">See all campaigns</Link></Panel> : null
         : (
           <div className="space-y-5">
-            <Tabs value={tab} onValueChange={v => setTab(v as "today" | "playbook")}>
+            <Tabs value={tab} onValueChange={v => setTab(v as "today" | "schedule" | "playbook")}>
               <TabsList>
                 <TabsTrigger value="today">Today</TabsTrigger>
+                <TabsTrigger value="schedule">Schedule</TabsTrigger>
                 <TabsTrigger value="playbook">Playbook{ledger.data?.summary.totalDecided ? ` (${ledger.data.summary.totalDecided})` : ""}</TabsTrigger>
               </TabsList>
             </Tabs>
@@ -95,6 +101,61 @@ export function CampaignsPage() {
                 {brief.data ? <ActionQueuePanel businessId={id} brief={brief.data} approvingId={approvingId} onApprove={approveBundle} /> : null}
                 {list.length ? <CampaignList businessId={id} campaigns={list} /> : !query.error ? <NoCampaigns businessId={id} /> : null}
               </div>
+            ) : tab === "schedule" ? (
+              <Panel className="space-y-4 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="flex items-center gap-2 text-sm font-medium"><CalendarIcon className="size-4" />Content schedule</h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">{weekFrom.slice(0, 10)} to {weekTo.slice(0, 10)}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setWeekOffset(w => w - 1)}>Prev</Button>
+                    <Button size="sm" variant="outline" onClick={() => setWeekOffset(0)}>This week</Button>
+                    <Button size="sm" variant="outline" onClick={() => setWeekOffset(w => w + 1)}>Next</Button>
+                    {(() => {
+                      const pendingIds = (cal.data?.items ?? []).filter(i => i.status === "PROPOSED").map(i => i.id)
+                      return pendingIds.length > 0 ? (
+                        <Button size="sm" disabled={approvingWeek} onClick={async () => {
+                          setApprovingWeek(true)
+                          try {
+                            const r = await Campaigns.approvePlanned(id, pendingIds)
+                            toast.success(`Scheduled ${r.approved.length} item${r.approved.length === 1 ? "" : "s"}`)
+                            await cal.reload()
+                          } catch { toast.error("Could not approve week") } finally { setApprovingWeek(false) }
+                        }}>{approvingWeek ? "Approving…" : `Approve the week (${pendingIds.length})`}</Button>
+                      ) : null
+                    })()}
+                  </div>
+                </div>
+                {cal.loading && !cal.data ? <Skeleton className="h-32 rounded-lg" /> : (
+                  <div className="space-y-3">
+                    {(cal.data?.items.length ?? 0) === 0 && (cal.data?.campaignItems.length ?? 0) === 0 ? (
+                      <p className="text-xs text-muted-foreground">Nothing scheduled in this window. Ask the agent to schedule posts or deliverables.</p>
+                    ) : (
+                      <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
+                        {(cal.data?.items ?? []).map(item => (
+                          <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-foreground">{item.summary || `${item.provider} ${item.kind}`}</p>
+                              <p className="text-muted-foreground">{item.scheduledFor ? item.scheduledFor.replace("T", " ").slice(0, 16) + " UTC" : "Unscheduled"}</p>
+                            </div>
+                            <Badge variant={item.status === "DONE" || item.status === "SCHEDULED" ? "supported" : "secondary"}>{item.status}</Badge>
+                          </li>
+                        ))}
+                        {(cal.data?.campaignItems ?? []).map((ci, idx) => (
+                          <li key={`${ci.campaignId}-${idx}`} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="truncate font-medium text-foreground">{ci.title} · {ci.campaignTitle}</p>
+                              <p className="text-muted-foreground">{ci.date}</p>
+                            </div>
+                            <Badge variant="outline">{ci.kind}</Badge>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </Panel>
             ) : (
               <PlaybookPanel businessId={id} ledger={ledger.data} loading={ledger.loading} />
             )}

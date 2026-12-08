@@ -361,12 +361,15 @@ function SidebarBody() {
               </div> : null}
               <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
               {!collapsed ? (
-                <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/issues`)}>
+                <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`) || pathname.startsWith(`${base}/workflows`)}>
                   <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
                     <ChevronRightIcon className="size-3.5 transition-transform [[open]>summary>&]:rotate-90" />
                     More tools
                   </summary>
                   <div className="mt-0.5 space-y-0.5">
+                    <SidebarLink to={`${base}/prospects`} icon={<UserRoundIcon />} label="Prospects" />
+                    <SidebarLink to={`${base}/ai-search`} icon={<SearchIcon />} label="AI visibility" />
+                    <SidebarLink to={`${base}/workflows`} icon={<GaugeIcon />} label="Workflows" />
                     <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
                     <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
                   </div>

@@ -21,6 +21,9 @@ import { RootRedirect, StartPage } from "./routes/start"
 import { WorkPage } from "./routes/work"
 import { CampaignsPage } from "./routes/campaign-progress"
 import { LibraryPage } from "./routes/library"
+import { ProspectsPage } from "./routes/prospects"
+import { AiSearchPage } from "./routes/ai-search"
+import { WorkflowsPage } from "./routes/workflows"
 import { AssayPage } from "./routes/assay"
 import { ChecksPage } from "./routes/checks"
 import { DiscoveryPage } from "./routes/discovery"
@@ -95,6 +98,9 @@ function App() {
               <Route path="work" element={<WorkPage />} />
               <Route path="campaigns" element={<CampaignsPage />} />
               <Route path="library" element={<LibraryPage />} />
+              <Route path="prospects" element={<ProspectsPage />} />
+              <Route path="ai-search" element={<AiSearchPage />} />
+              <Route path="workflows" element={<WorkflowsPage />} />
               <Route path="results" element={<ResultsPage />} />
               <Route path="results/:section" element={<ResultsPage />} />
               <Route path="overview" element={<Overview />} />
