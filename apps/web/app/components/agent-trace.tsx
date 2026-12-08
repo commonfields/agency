@@ -1,5 +1,5 @@
 // What the agent is doing, and what it did, as a work log — matching desktop's
-// `live_trace`, `thinking_glyph`, `working_glyph`, `shimmer`, and `run_trace`.
+// `live_trace`, `thinking_glyph`, `working_glyph`, `shimmer`, `step_tone`, and `run_trace`.
 import { useEffect, useState, type ReactNode } from "react"
 import { ChevronRightIcon, XIcon } from "lucide-react"
 import type { AgentActivity, AgentRunEvent } from "@/lib/api"
@@ -8,20 +8,15 @@ import { cn } from "@/lib/utils"
 
 export type Progress = {
   readonly phase: "thinking" | "working" | "checking"
-  /** The tool running now, as a present-tense label. */
   readonly current: string | null
-  /** The tool running now, by name, for its icon. */
   readonly currentTool?: string | null
-  /** The model's reasoning in the step under way, as it streams. */
   readonly thought: string
-  /** Finished steps, oldest first: reasoning and tool results. */
   readonly trace: ReadonlyArray<AgentActivity>
   readonly startedAt: number
 }
 export const initialProgress = (): Progress => ({ phase: "thinking", current: null, currentTool: null, thought: "", trace: [], startedAt: Date.now() })
 
 const str = (v: unknown) => (typeof v === "string" ? v : "")
-/** Folds journal events into the live trace. */
 export function progressOf(events: ReadonlyArray<AgentRunEvent>, current: Progress): Progress {
   let p = current
   for (const e of events) {
@@ -53,7 +48,6 @@ export function progressOf(events: ReadonlyArray<AgentRunEvent>, current: Progre
   return p
 }
 
-/** "12s", "1m 05s". */
 export const elapsed = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000))
   const m = Math.floor(s / 60)
@@ -62,32 +56,18 @@ export const elapsed = (ms: number) => {
 
 export { toolIcon } from "@/lib/agent-tool-icon"
 
-function useReducedMotion() {
-  const [reduce, setReduce] = useState(false)
-  useEffect(() => {
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const check = () => setReduce(mq.matches || document.documentElement.hasAttribute("data-reduce-motion"))
-    check()
-    mq.addEventListener("change", check)
-    return () => mq.removeEventListener("change", check)
-  }, [])
-  return reduce
-}
-
-function useClock(live: boolean, stepMs = 50) {
+function useNow(live: boolean) {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!live) return
-    const id = window.setInterval(() => setNow(Date.now()), stepMs)
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(id)
-  }, [live, stepMs])
+  }, [live])
   return now
 }
 
-/** Desktop's `thinking_glyph`: two soft glass rings orbiting on opposite phases with a lavender halo and glint. */
+/** Desktop's `thinking_glyph`: GPU-smooth 60fps CSS orbiting glass rings + breathing halo + glint. */
 export function ThinkingGlyph({ live = true }: { live?: boolean }) {
-  const reduce = useReducedMotion()
-  const now = useClock(live && !reduce, 60)
   if (!live) {
     return (
       <span aria-hidden className="inline-flex size-4 items-center justify-center text-sm leading-none text-muted-foreground">
@@ -95,105 +75,110 @@ export function ThinkingGlyph({ live = true }: { live?: boolean }) {
       </span>
     )
   }
-  const secs = reduce ? 0 : (now % 60000) / 1000
-  const c = 10
-  const ring = 11
-  const orbit = (phase: number) => {
-    const a = secs * 1.7 + phase
-    return { x: c + 2.6 * Math.cos(a) - ring / 2, y: c + 2.6 * Math.sin(a * 0.9) - ring / 2 }
-  }
-  const a = orbit(0)
-  const b = orbit(Math.PI)
-  const glintX = (a.x + b.x) / 2 + ring / 2 - 1.5
-  const glintY = (a.y + b.y) / 2 + ring / 2 - 1.5
-
   return (
     <span aria-hidden className="relative inline-flex size-5 shrink-0 items-center justify-center">
-      <span
-        className="absolute inset-0 rounded-full bg-[#7d6bd6]/15 dark:bg-[#b9a8ff]/20"
-        style={reduce ? undefined : { animation: "status-pulse 2.6s ease-in-out infinite" }}
-      />
-      <span
-        className="absolute rounded-full border border-foreground/70 bg-foreground/15 dark:border-white/70 dark:bg-white/15"
-        style={{ width: ring, height: ring, left: a.x, top: a.y }}
-      />
-      <span
-        className="absolute rounded-full border border-foreground/55 bg-foreground/10 dark:border-white/55 dark:bg-white/10"
-        style={{ width: ring, height: ring, left: b.x, top: b.y }}
-      />
-      <span
-        className="absolute size-[3px] rounded-full bg-foreground/95 dark:bg-white/95"
-        style={{ left: glintX, top: glintY }}
-      />
+      <span className="think-halo absolute inset-0 rounded-full bg-[#7d6bd6]/15 dark:bg-[#b9a8ff]/20" />
+      <span className="think-ring-a absolute size-[11px] rounded-full border border-foreground/70 bg-foreground/15 dark:border-white/70 dark:bg-white/15" />
+      <span className="think-ring-b absolute size-[11px] rounded-full border border-foreground/55 bg-foreground/10 dark:border-white/55 dark:bg-white/10" />
+      <span className="think-glint absolute size-[3px] rounded-full bg-foreground/95 dark:bg-white/95" />
     </span>
   )
 }
 
-/** Desktop's `working_glyph`: 6-spoke rotating neuron with violet and blue pulsing nodes. */
-const SPOKE_ANGLES = [0, 1.08, 2.04, 3.19, 4.18, 5.26]
-const SPOKE_BASES = [6.2, 7.6, 5.8, 7.9, 6.4, 7.2]
-const SPOKE_SPEEDS = [1.9, 2.5, 2.1, 1.7, 2.8, 2.2]
-const SPOKE_TONES = ["#4a2fb0", "#3b4fd8", "#2f1e7a", "#3d6ef0", "#7c8cf8", "#8f7ff0"]
+/** Desktop's `working_glyph`: GPU-smooth 60fps CSS rotating 6-spoke neuron with pulsing violet/blue nodes. */
+const SPOKES = [
+  { angle: 0, len: 6.4, r: 1.45, color: "#4a2fb0", darkColor: "#a594f9", delay: "0s" },
+  { angle: 62, len: 7.6, r: 1.15, color: "#3b4fd8", darkColor: "#7c8cf8", delay: "0.14s" },
+  { angle: 117, len: 5.9, r: 1.45, color: "#2f1e7a", darkColor: "#8f7ff0", delay: "0.28s" },
+  { angle: 183, len: 7.8, r: 1.15, color: "#3d6ef0", darkColor: "#6f9bff", delay: "0.42s" },
+  { angle: 240, len: 6.5, r: 1.45, color: "#4a2fb0", darkColor: "#a594f9", delay: "0.56s" },
+  { angle: 302, len: 7.2, r: 1.15, color: "#3b4fd8", darkColor: "#7c8cf8", delay: "0.70s" },
+]
 
 export function WorkingGlyph() {
-  const reduce = useReducedMotion()
-  const now = useClock(!reduce, 60)
-  const secs = reduce ? 0 : (now % 60000) / 1000
-  const c = 10
-
   return (
     <span aria-hidden className="relative inline-flex size-5 shrink-0 items-center justify-center">
-      <svg width="20" height="20" viewBox="0 0 20 20" style={{ transform: `rotate(${secs * 32}deg)` }}>
-        {SPOKE_ANGLES.map((angle, i) => {
-          const base = SPOKE_BASES[i]!
-          const speed = SPOKE_SPEEDS[i]!
-          const len = base * (1 + 0.22 * Math.sin(secs * speed + i))
-          const x2 = c + Math.cos(angle) * len
-          const y2 = c + Math.sin(angle) * len
-          const r = i % 2 === 0 ? 1.45 : 1.15
-          const op = reduce ? 0.9 : 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(secs * 4.2 + i * 0.8))
+      <svg width="20" height="20" viewBox="0 0 20 20" className="work-neuron">
+        {SPOKES.map((sp, i) => {
+          const rad = (sp.angle * Math.PI) / 180
+          const x2 = 10 + Math.cos(rad) * sp.len
+          const y2 = 10 + Math.sin(rad) * sp.len
           return (
             <g key={i}>
-              <line x1={c} y1={c} x2={x2} y2={y2} stroke="currentColor" strokeOpacity="0.45" strokeWidth="0.8" />
-              <circle cx={x2} cy={y2} r={r} fill={SPOKE_TONES[i]} fillOpacity={op} />
+              <line x1="10" y1="10" x2={x2} y2={y2} stroke="currentColor" strokeOpacity="0.45" strokeWidth="0.85" />
+              <circle
+                cx={x2}
+                cy={y2}
+                r={sp.r}
+                fill={sp.darkColor}
+                className="work-node"
+                style={{ animationDelay: sp.delay }}
+              />
             </g>
           )
         })}
-        <circle cx={c} cy={c} r="1.35" fill="currentColor" fillOpacity="0.82" />
+        <circle cx="10" cy="10" r="1.35" fill="currentColor" fillOpacity="0.82" />
       </svg>
     </span>
   )
 }
 
-/** Desktop's `shimmer`: smooth wave opacity shimmer across characters. */
-function ShimmerText({ text }: { text: string }) {
-  const reduce = useReducedMotion()
-  if (reduce) return <span className="text-sm font-medium text-foreground/82">{text}</span>
-  return <span className="thinking text-sm font-medium">{text}</span>
+/** Matches Desktop's `step_tone` palette: blue (web/files), teal (analytics), amber (goals/campaigns), violet (research/helpers), rose (drafts), green (facts/checks). */
+function stepToneClass(tool: string, text: string): string {
+  const s = `${tool} ${text}`.toLowerCase()
+  if (/research|telescope|radar|helper|agent|question|prompt|visibility|citation/.test(s)) return "text-[#7d5bbf] dark:text-[#9a7fc0]"
+  if (/analytic|metric|chart|gauge|search_console|ga4|traffic|acquisition|realtime|competitor/.test(s)) return "text-[#2b8a8f] dark:text-[#4f9ea0]"
+  if (/goal|campaign|brief|schedule|calendar|plan|positioning/.test(s)) return "text-[#b7832f] dark:text-[#c09358]"
+  if (/draft|edit|change|write|update|wordpress|github|diff|pr/.test(s)) return "text-[#b85b72] dark:text-[#bd7d8c]"
+  if (/fact|check|verify|approve|claim|truth/.test(s)) return "text-[#5d8a4a] dark:text-[#7fa36c]"
+  return "text-[#4f6fe0] dark:text-[#6c84c4]"
 }
 
-function LogRow({ icon, children, wrap, node = false, className }: { icon: ReactNode; children: ReactNode; wrap?: boolean; node?: boolean; className?: string | undefined }) {
+/** One line on the rail: segments stop 4px short of each icon so no line runs through an icon. */
+function LogRow({
+  icon,
+  children,
+  wrap,
+  first,
+  last,
+  className,
+}: {
+  icon: ReactNode
+  children: ReactNode
+  wrap?: boolean
+  first: boolean
+  last: boolean
+  className?: string | undefined
+}) {
   return (
     <li className={cn("relative flex min-h-7 min-w-0 gap-2 py-0.5 text-sm leading-relaxed text-muted-foreground", wrap ? "items-start" : "items-center", className)}>
-      <span className={cn("relative z-10 flex size-6 shrink-0 items-center justify-center", node && "rounded-full bg-background text-foreground/70 shadow-(--control-shadow)")}>{icon}</span>
+      {!first ? <span aria-hidden className="pointer-events-none absolute top-0 left-[11.5px] h-1 w-px bg-border" /> : null}
+      {!last ? <span aria-hidden className="pointer-events-none absolute top-6 bottom-0 left-[11.5px] w-px bg-border" /> : null}
+      <span className="relative z-10 flex size-6 shrink-0 items-center justify-center">{icon}</span>
       <span className={cn("min-w-0 flex-1", wrap ? "pt-0.5" : "truncate")}>{children}</span>
     </li>
   )
 }
 
-const RAIL = "relative flex min-w-0 flex-col before:absolute before:top-3 before:bottom-3 before:left-[11.5px] before:w-px before:bg-border"
-
-function Step({ item, animate = false }: { item: AgentActivity; animate?: boolean }) {
+function Step({ item, first, last, animate = false }: { item: AgentActivity; first: boolean; last: boolean; animate?: boolean }) {
   if (item.kind === "thought")
     return (
-      <LogRow icon={<ThinkingGlyph live={false} />} wrap className={animate ? "step-in" : undefined}>
+      <LogRow icon={<ThinkingGlyph live={false} />} wrap first={first} last={last} className={animate ? "step-in" : undefined}>
         <span className="line-clamp-4 whitespace-pre-wrap text-muted-foreground/80 italic">{item.text}</span>
       </LogRow>
     )
   const Icon = toolIcon(item.tool, item.text)
   return (
     <LogRow
-      icon={item.failed ? <XIcon className="size-3 text-wrong" aria-label="Not completed" /> : <Icon className="size-3 shrink-0 text-(--chart-primary)" aria-hidden />}
+      first={first}
+      last={last}
+      icon={
+        item.failed ? (
+          <XIcon className="size-3 text-wrong" aria-label="Not completed" />
+        ) : (
+          <Icon className={cn("size-3 shrink-0", stepToneClass(item.tool, item.text))} aria-hidden />
+        )
+      }
       className={animate ? "step-in" : undefined}
     >
       <span className={item.failed ? "text-wrong/80" : "text-foreground/80"}>{item.text}</span>
@@ -205,7 +190,7 @@ const lastLine = (text: string) => text.trim().split("\n").filter(Boolean).at(-1
 
 /** The work log of a turn still running, matching desktop's `live_trace`. */
 export function LiveTrace({ progress }: { progress: Progress }) {
-  const now = useClock(true, 1000)
+  const now = useNow(true)
   const [stepsOpen, setStepsOpen] = useState(false)
   const ms = Math.max(0, now - progress.startedAt)
   const working = progress.phase !== "thinking"
@@ -216,7 +201,7 @@ export function LiveTrace({ progress }: { progress: Progress }) {
   const showSub = !doing && Boolean(liveSub) && liveSub !== "Thinking" && liveSub !== "Working"
 
   return (
-    <div className="w-full space-y-1 pt-1" role="status" aria-live="polite">
+    <div className="w-full space-y-1.5 pt-1" role="status" aria-live="polite">
       {progress.trace.length > 0 ? (
         <div>
           <button
@@ -231,9 +216,9 @@ export function LiveTrace({ progress }: { progress: Progress }) {
             <ChevronRightIcon className={cn("size-3.5 shrink-0 opacity-60 transition-transform group-hover/steps:opacity-100", stepsOpen && "rotate-90")} />
           </button>
           {stepsOpen ? (
-            <ul className={cn(RAIL, "mt-1 max-h-60 overflow-y-auto pb-1")} aria-label="Steps so far">
+            <ul className="mt-1 flex min-w-0 flex-col pb-1" aria-label="Steps so far">
               {progress.trace.map((item, i) => (
-                <Step key={i} item={item} animate />
+                <Step key={i} item={item} first={i === 0} last={i === progress.trace.length - 1} animate />
               ))}
             </ul>
           ) : null}
@@ -242,7 +227,7 @@ export function LiveTrace({ progress }: { progress: Progress }) {
 
       <div className="flex h-6 items-center gap-1.5">
         {working ? <WorkingGlyph /> : <ThinkingGlyph live />}
-        <ShimmerText text={headlineText} />
+        <span className="thinking text-sm font-medium">{headlineText}</span>
         {ms >= 10_000 ? (
           <span className="text-sm tabular-nums text-muted-foreground">{elapsed(Math.floor(ms / 10_000) * 10_000)}</span>
         ) : null}
@@ -296,9 +281,9 @@ export function RunTrace({ activity, durationMs }: { activity: ReadonlyArray<Age
       {mounted ? (
         <div className="fold" data-open={open} aria-hidden={!open} inert={!open}>
           <div>
-            <ul className={cn(RAIL, "mt-1 max-h-72 overflow-y-auto border-b border-border/60 pb-2")} aria-label="What the agent did">
+            <ul className="mt-1 flex max-h-72 min-w-0 flex-col overflow-y-auto border-b border-border/60 pb-2" aria-label="What the agent did">
               {activity.map((item, i) => (
-                <Step key={i} item={item} />
+                <Step key={i} item={item} first={i === 0} last={i === activity.length - 1} />
               ))}
             </ul>
           </div>

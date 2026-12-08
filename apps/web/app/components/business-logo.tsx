@@ -50,7 +50,7 @@ export function BusinessLogo({
     return (
       <span
         className={cn(
-          "inline-flex shrink-0 items-center justify-center overflow-hidden bg-white shadow-[0_1px_2px_rgba(0,0,0,0.12),0_0_0_1px_rgba(0,0,0,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.4),0_0_0_1px_rgba(255,255,255,0.12)]",
+          "inline-flex shrink-0 items-center justify-center overflow-hidden bg-transparent ring-1 ring-black/8 dark:ring-white/10",
           className,
         )}
         style={{ width: size, height: size, borderRadius: radius }}
@@ -62,7 +62,7 @@ export function BusinessLogo({
           height={size}
           loading="lazy"
           referrerPolicy="no-referrer"
-          className="size-full object-contain p-[1px]"
+          className="size-full object-cover"
           onError={() => setIndex((prev) => prev + 1)}
         />
       </span>

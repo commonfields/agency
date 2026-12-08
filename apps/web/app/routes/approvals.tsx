@@ -16,6 +16,8 @@ import { useApi } from "@/lib/use-api"
 import { cn } from "@/lib/utils"
 import { AskAgentButton } from "@/components/workspace-agent"
 import { decisionLabel } from "@/lib/decisions"
+import { BusinessLogo } from "@/components/business-logo"
+import { useWorkspace } from "@/lib/workspace"
 import { Stagger, StaggerItem } from "@/components/motion"
 
 type InboxItem = { id: string; business: string; businessId?: string; conversationId?: string; kind: string; title: string; summary: string; time: string; detail: ReactNode }
@@ -84,27 +86,116 @@ export function issueInboxItem(businessId: string, issue: IssueWithEvidence, bus
 }
 
 function DecisionInbox({ items }: { items: InboxItem[] }) {
+  const { businesses } = useWorkspace()
   const [selectedId, setSelectedId] = useState(items[0]?.id)
-  const selected = items.find(item => item.id === selectedId) ?? items[0]
+  const selectedIndex = Math.max(0, items.findIndex((item) => item.id === selectedId))
+  const selected = items[selectedIndex] ?? items[0]
   if (!selected) return null
+  const behind = Math.min(2, Math.max(0, items.length - 1))
+  const biz = selected.businessId ? businesses.find((b) => b.id === selected.businessId) : null
+
   return (
-    <div className="grid min-h-0 min-w-0 flex-1 gap-4 grid-rows-[minmax(8rem,35%)_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
-      <Panel className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3"><h2 className="text-sm font-medium">Inbox</h2><span className="text-xs text-muted-foreground">{items.length} waiting</span></div>
-        <Stagger as="div" label="Decisions" className="min-h-0 flex-1 overflow-y-auto p-1.5">
-          {items.map(item => (
-            <StaggerItem as="div" key={item.id}><button aria-label={item.title} type="button" aria-pressed={item.id === selected.id} onClick={() => setSelectedId(item.id)} className={cn("w-full rounded-lg px-3 py-3 text-left transition-[background-color,box-shadow] hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", item.id === selected.id && "bg-accent shadow-(--control-shadow)")}>
-              <span className="flex items-center justify-between gap-2 text-[0.6875rem] text-muted-foreground"><span className="truncate font-medium">{item.business} · {item.kind}</span><span className="shrink-0">{item.time}</span></span>
-              <span className="mt-1 block line-clamp-2 text-sm font-medium">{item.title}</span>
-              <span className="mt-1 block line-clamp-2 text-xs text-muted-foreground">{item.summary}</span>
-            </button></StaggerItem>
-          ))}
-        </Stagger>
-      </Panel>
-      <section aria-label="Decision details" className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-card shadow-(--card-shadow)">
-        <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 px-4 py-3"><div className="min-w-0 flex-1"><p className="text-xs text-muted-foreground">{selected.business} · {selected.kind} · {selected.time}</p><h2 className="mt-1 text-sm font-medium">{selected.title}</h2><p className="mt-1 text-xs text-muted-foreground">{selected.summary}</p></div></div>
-        {selected.businessId && selected.conversationId ? <DecisionConversation key={selected.id} businessId={selected.businessId} businessName={selected.business} conversationId={selected.conversationId} detail={selected.detail} /> : <div className="flex min-h-0 flex-1 flex-col"><div className="min-h-0 flex-1 overflow-y-auto p-4">{selected.detail}</div><p className="shrink-0 px-4 pb-4 text-xs text-muted-foreground">The originating conversation is unavailable for this item.</p></div>}
-      </section>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[720px] flex-col px-2 pt-8 pb-12 sm:px-4">
+        <div className="flex items-center justify-between px-1.5 pb-3">
+          <h2 className="text-sm font-medium text-foreground">Only you can decide</h2>
+        </div>
+
+        {/* Desktop stacked decision tray */}
+        <div className="relative" style={{ paddingBottom: behind * 12 }}>
+          {behind >= 2 ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-9 top-14 bottom-0 rounded-[24px] border border-border bg-accent/55"
+            />
+          ) : null}
+          {behind >= 1 ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-4.5 top-10 rounded-[24px] border border-border bg-accent/80"
+              style={{ bottom: (behind - 1) * 12 }}
+            />
+          ) : null}
+
+          <section
+            aria-label="Decision details"
+            className="relative z-10 overflow-hidden rounded-[26px] border border-border bg-accent p-[7px]"
+          >
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              {biz ? (
+                <BusinessLogo name={biz.name} websiteUrl={biz.websiteUrl} iconUrl={biz.iconUrl} size={22} />
+              ) : (
+                <span className="flex size-[22px] shrink-0 items-center justify-center text-foreground">
+                  <InboxIcon className="size-4" />
+                </span>
+              )}
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <h3 className="line-clamp-2 min-w-0 text-[15px] font-semibold leading-5 text-foreground">
+                  {selected.title}
+                </h3>
+                <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-review-soft px-2 text-xs text-review">
+                  {selected.kind}
+                </span>
+              </div>
+              <span className="shrink-0 text-[13px] tabular-nums text-muted-foreground">
+                {selectedIndex + 1} of {items.length}
+              </span>
+            </div>
+
+            <div className="overflow-hidden rounded-[19px] bg-control shadow-(--control-shadow)">
+              {selected.businessId && selected.conversationId ? (
+                <DecisionConversation
+                  key={selected.id}
+                  businessId={selected.businessId}
+                  businessName={selected.business}
+                  conversationId={selected.conversationId}
+                  detail={selected.detail}
+                />
+              ) : (
+                <div className="p-4 sm:p-5">{selected.detail}</div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Also waiting */}
+        {items.length > 1 ? (
+          <div className="pt-8">
+            <div className="px-1.5 pb-3">
+              <h2 className="text-sm font-medium text-foreground">Also waiting</h2>
+            </div>
+            <Stagger as="div" label="Decisions" className="flex flex-col gap-2">
+              {items.map((item, idx) => {
+                if (idx === selectedIndex) return null
+                const rowBiz = item.businessId ? businesses.find((b) => b.id === item.businessId) : null
+                return (
+                  <StaggerItem as="div" key={item.id}>
+                    <button
+                      aria-label={item.title}
+                      type="button"
+                      onClick={() => setSelectedId(item.id)}
+                      className={cn(
+                        "flex w-full items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      )}
+                    >
+                      {rowBiz ? (
+                        <BusinessLogo name={rowBiz.name} websiteUrl={rowBiz.websiteUrl} iconUrl={rowBiz.iconUrl} size={20} />
+                      ) : (
+                        <InboxIcon className="size-4 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">{item.title}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{item.business} · {item.kind}</span>
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{item.time}</span>
+                    </button>
+                  </StaggerItem>
+                )
+              })}
+            </Stagger>
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 }

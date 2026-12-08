@@ -9,19 +9,16 @@ import {
   BriefcaseIcon,
   LibraryIcon,
   PlugIcon,
-  Building2Icon,
   CheckIcon,
   InboxIcon,
   CircleAlertIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
-  KeyboardIcon,
   ListFilterIcon,
-  LogOutIcon,
   MessagesSquareIcon,
   PanelLeftIcon,
+  PanelRightIcon,
   SearchIcon,
-  SettingsIcon,
   SparklesIcon,
   UserRoundIcon,
   HomeIcon,
@@ -30,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { BusinessLogo } from "@/components/business-logo"
 import { BusinessPickerDialog } from "@/components/business-picker-dialog"
+import { SidePanel } from "@/components/side-panel"
 import { NewChatDialog } from "@/components/new-chat-dialog"
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette"
 import { HeaderSlotContext } from "@/components/page"
@@ -48,7 +46,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useSettings } from "@/components/settings-dialog"
 import { rememberedEmail, usePreferences } from "@/lib/preferences"
-import { Agent, Auth, DECISIONS_CHANGED, Decisions } from "@/lib/api"
+import { Agent, DECISIONS_CHANGED, Decisions } from "@/lib/api"
 import { toast } from "sonner"
 import { relativeTime } from "@/lib/format"
 import { ChatActivityProvider, chatPath, notifyAgentChats, useAgentChats, useArchivedChats, type MergedChat } from "@/lib/agent-chats"
@@ -121,11 +119,6 @@ function readWidth(): number {
 // menu — share one look: a wide rounded float. SIDEBAR_MENU_CONTENT sizes and
 // shapes the panel; SIDEBAR_MENU_ITEM is handed to each item so hover works
 // like the "Start a new chat" rows: bg-accent plus the control shadow.
-const SIDEBAR_MENU_CONTENT =
-  "w-(--radix-dropdown-menu-trigger-width) min-w-64 rounded-xl p-1.5 shadow-(--float-shadow-strong)"
-const SIDEBAR_MENU_ITEM =
-  "h-10 rounded-[8px] px-3 text-sm transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) focus:bg-accent focus:text-sidebar-accent-foreground"
-
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [width, setWidth] = useState(readWidth)
@@ -133,6 +126,9 @@ export function AppShell() {
   const [aside, setAside] = useState<HTMLElement | null>(null)
   const dragOrigin = useRef({ x: 0, width: 0 })
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [sidebarPeek, setSidebarPeek] = useState(false)
+  const [sideOpen, setSideOpen] = useState(false)
+  const [sideWide, setSideWide] = useState(false)
   const [minimal, setMinimal] = useState(false)
   const [workspace, setWorkspace] = useState(false)
   const [wide, setWide] = useState(false)
@@ -196,7 +192,8 @@ export function AppShell() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key.toLowerCase() === "b" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
-        toggleSidebarRef.current()
+        if (e.altKey) setSideOpen((v) => !v)
+        else toggleSidebarRef.current()
       }
     }
     window.addEventListener("keydown", onKey)
@@ -214,7 +211,27 @@ export function AppShell() {
     <OverlaySlotContext.Provider value={overlaySlot}>
     <HeaderSlotContext.Provider value={headerSlot}>
     <CommandPaletteProvider>
-    <div className={cn("flex h-svh overflow-hidden bg-sidebar", dragging && "cursor-col-resize select-none")}>
+    <div className={cn("relative flex h-svh overflow-hidden bg-sidebar", dragging && "cursor-col-resize select-none")}>
+      {sidebarCollapsed ? (
+        <>
+          <div
+            onMouseEnter={() => setSidebarPeek(true)}
+            className="fixed inset-y-0 left-0 z-40 hidden w-2.5 md:block"
+            aria-hidden
+          />
+          {sidebarPeek ? (
+            <div
+              onMouseLeave={() => setSidebarPeek(false)}
+              style={{ width }}
+              className="fixed inset-y-2 left-2 z-50 hidden flex-col overflow-hidden rounded-[12px] border border-border bg-sidebar text-sidebar-foreground shadow-2xl md:flex"
+            >
+              <SidebarStateContext.Provider value={{ collapsed: false, inSheet: false }}>
+                <SidebarBody onToggleSidebar={() => { setSidebarPeek(false); toggleSidebar() }} />
+              </SidebarStateContext.Provider>
+            </div>
+          ) : null}
+        </>
+      ) : null}
       <aside
         data-collapsed={sidebarCollapsed}
         ref={setAside}
@@ -259,9 +276,9 @@ export function AppShell() {
           A page's pane (the agent chat) shares the canvas, left of the panel. */}
       <div className="@container flex min-w-0 flex-1">
       <div ref={setPaneSlot} className="contents" />
-      <div className={cn("relative flex min-w-0 flex-1 flex-col p-2 md:pl-0", pane && "max-lg:hidden")}>
-        <div ref={setOverlaySlot} className="pointer-events-none absolute inset-0 z-30 flex justify-end p-2 md:pl-0 [&>*]:pointer-events-auto" />
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] bg-background shadow-(--panel-shadow)">
+      <div className={cn("relative flex min-w-0 flex-1 flex-col p-2.5 md:pl-0", (pane && "max-lg:hidden"), sideOpen && sideWide && "hidden lg:hidden")}>
+        <div ref={setOverlaySlot} className="pointer-events-none absolute inset-0 z-30 flex justify-end p-2.5 md:pl-0 [&>*]:pointer-events-auto" />
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-background shadow-(--control-shadow)">
         <header className="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-5">
           <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <PanelLeftIcon />
@@ -289,6 +306,23 @@ export function AppShell() {
             </>
           )}
           <div ref={setHeaderSlot} className="ml-auto flex shrink-0 items-center gap-2 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:px-2.5 [&_[data-slot=button]]:text-xs [&_[data-slot=button]_svg]:size-3.5" />
+          {!sideOpen ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="hidden lg:inline-flex"
+                  onClick={() => setSideOpen(true)}
+                  aria-label="Open panel (⌥⌘B)"
+                >
+                  <PanelRightIcon className="size-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Open panel (⌥⌘B)</TooltipContent>
+            </Tooltip>
+          ) : null}
         </header>
         <main className={cn("relative min-h-0 flex-1", workspace ? "overflow-hidden" : "overflow-y-auto")}>
           {/* Pages cross-fade as you move between them; the chat inside a page does not animate in. */}
@@ -298,6 +332,12 @@ export function AppShell() {
         </main>
         </div>
       </div>
+      <SidePanel
+        open={sideOpen}
+        wide={sideWide}
+        onToggleWide={() => setSideWide((v) => !v)}
+        onClose={() => { setSideOpen(false); setSideWide(false) }}
+      />
       </div>
     </div>
     </CommandPaletteProvider>
@@ -324,9 +364,12 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
 
   return (
     <>
-      <div className={cn("flex shrink-0 flex-col gap-2 pt-2", collapsed ? "items-center px-1.5" : "px-2")}>
+      <div className={cn("flex shrink-0 items-center gap-1 pt-2", collapsed ? "flex-col px-1.5" : "px-2")}>
+        <div className={cn("min-w-0", !collapsed && "flex-1")}>
+          {general ? <div className="px-2 py-2 text-sm text-muted-foreground">{collapsed ? <MessagesSquareIcon className="size-4" /> : "General chat"}</div> : <BusinessSwitcher />}
+        </div>
         {!collapsed ? (
-          <div className="flex h-8 w-full items-center justify-end gap-0.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             <SearchButton onOpen={open} />
             {onToggleSidebar ? (
               <Tooltip>
@@ -339,8 +382,9 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
               </Tooltip>
             ) : null}
           </div>
-        ) : null}
-        {general ? <div className="px-2 py-2 text-sm text-muted-foreground">{collapsed ? <MessagesSquareIcon className="size-4" /> : "General chat"}</div> : <BusinessSwitcher />}
+        ) : (
+          <SearchButton onOpen={open} />
+        )}
       </div>
 
       <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4", collapsed ? "px-1.5" : "px-2")}>
@@ -421,14 +465,13 @@ const CHATS_SHOWN = 6
 // title over where it is and when it last moved (or that it is working), and
 // the logos of the providers that answered on the right. On hover the row
 // makes room beside the logos for its archive button.
-export function ChatItem({ c, active }: { c: MergedChat; active: boolean }) {
-  // Every provider that answered here, the one answering now last.
+export function ChatItem({ c, active, grouped = false }: { c: MergedChat; active: boolean; grouped?: boolean }) {
   const providers = [...new Set([...(c.providers ?? []), ...(c.providerTag ? [c.providerTag] : [])])]
   const now = c.providerTag ?? providers.at(-1)
   const shown = [...providers.filter(p => p !== now), ...(now ? [now] : [])].slice(-3)
   return (
     <span className="flex w-full min-w-0 items-center gap-2.5">
-      <ChatAvatar name={c.businessId === null ? null : c.businessName} businessId={c.businessId} />
+      {grouped ? null : <ChatAvatar name={c.businessId === null ? null : c.businessName} businessId={c.businessId} />}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn("truncate text-[0.8125rem] leading-5", active && "font-medium")}>{c.title || "New chat"}</span>
         {c.working ? (
@@ -438,7 +481,7 @@ export function ChatItem({ c, active }: { c: MergedChat; active: boolean }) {
           </span>
         ) : (
           <span className="truncate text-[0.6875rem] leading-4 text-muted-foreground">
-            {c.businessName}, {c.draft ? "not saved" : relativeTime(c.updatedAt)}
+            {grouped ? (c.draft ? "not saved" : relativeTime(c.updatedAt)) : `${c.businessName}, ${c.draft ? "not saved" : relativeTime(c.updatedAt)}`}
           </span>
         )}
       </span>
@@ -537,7 +580,7 @@ function useArchive() {
   }
 }
 
-function ChatRow({ c, active, archived }: { c: MergedChat; active: boolean; archived: boolean }) {
+function ChatRow({ c, active, archived, grouped = false }: { c: MergedChat; active: boolean; archived: boolean; grouped?: boolean }) {
   const archive = useArchive()
   const label = archived ? "Restore chat" : "Archive chat"
   return (
@@ -547,11 +590,12 @@ function ChatRow({ c, active, archived }: { c: MergedChat; active: boolean; arch
         aria-current={active ? "page" : undefined}
         title={`${c.title || "Untitled chat"}, ${c.businessName}`}
         className={cn(
-          "flex rounded-lg px-2 py-1.5 outline-none transition-[background-color,padding] duration-200 group-hover/chat:pr-9 group-focus-within/chat:pr-9 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          "flex rounded-lg py-1.5 pr-2 outline-none transition-[background-color,padding] duration-200 group-hover/chat:pr-9 group-focus-within/chat:pr-9 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          grouped ? "pl-[26px]" : "pl-2",
           active && "bg-sidebar-accent text-sidebar-accent-foreground shadow-(--control-shadow)",
         )}
       >
-        <ChatItem c={c} active={active} />
+        <ChatItem c={c} active={active} grouped={grouped} />
       </Link>
       <Tooltip>
         <TooltipTrigger asChild>
@@ -577,7 +621,39 @@ function ChatHistory({ archived, filter, onLeaveArchive }: { archived: boolean; 
   // out of the list and every count the header shows.
   const list = (filter != null ? (chats ?? []).filter(c => c.businessId === filter) : chats) ?? null
   const location = useLocation()
+  const { businesses } = useWorkspace()
   const [all, setAll] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
+  const [expandedLists, setExpandedLists] = useState<Record<string, boolean>>({})
+  const grouped = !archived && filter === null
+
+  const groups = useMemo(() => {
+    if (!grouped || !list) return []
+    const buckets = new Map<string, MergedChat[]>()
+    for (const c of list) {
+      const k = c.businessId ?? "_general"
+      const arr = buckets.get(k) ?? []
+      arr.push(c)
+      buckets.set(k, arr)
+    }
+    const out: Array<{ key: string; name: string; businessId: string | null; chats: MergedChat[] }> = []
+    for (const b of businesses) {
+      const arr = buckets.get(b.id)
+      if (arr?.length) {
+        out.push({ key: b.id, name: b.name, businessId: b.id, chats: arr })
+        buckets.delete(b.id)
+      }
+    }
+    const gen = buckets.get("_general")
+    if (gen?.length) {
+      out.push({ key: "_general", name: "General chat", businessId: null, chats: gen })
+      buckets.delete("_general")
+    }
+    for (const [k, arr] of buckets.entries()) {
+      out.push({ key: k, name: arr[0]?.businessName || k, businessId: k === "_general" ? null : k, chats: arr })
+    }
+    return out
+  }, [grouped, list, businesses])
   const here = (path: string) => {
     const [pathname, search] = path.split("?")
     return location.pathname === pathname && new URLSearchParams(location.search).get("chat") === new URLSearchParams(search).get("chat")
@@ -617,18 +693,61 @@ function ChatHistory({ archived, filter, onLeaveArchive }: { archived: boolean; 
   const shown = all || archived ? list ?? [] : (list ?? []).slice(0, CHATS_SHOWN)
   return (
     <div className="flex flex-col">
-      <div className="flex items-center gap-1 px-2 pb-1.5">
-        {archived ? (
+      {archived ? (
+        <div className="flex items-center gap-1 px-2 pb-1.5">
           <button type="button" onClick={onLeaveArchive} aria-label="Back to chats" className="-ml-1 flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground">
             <ArrowLeftIcon className="size-3.5" />
           </button>
-        ) : null}
-        <span className="text-sm font-medium text-muted-foreground">{archived ? "Archived" : "Chats"}</span>
-        {list?.length ? <span className="ml-auto text-[0.6875rem] tabular-nums text-muted-foreground">{list.length}</span> : null}
-      </div>
+          <span className="text-xs font-medium text-muted-foreground">Archived</span>
+          {list?.length ? <span className="ml-auto text-[0.6875rem] tabular-nums text-muted-foreground">{list.length}</span> : null}
+        </div>
+      ) : null}
       <div className="flex flex-col gap-0.5">
         {list === null ? null : list.length === 0 ? (
           <p className="px-2 py-1 text-[0.8125rem] leading-relaxed text-muted-foreground">{empty}</p>
+        ) : grouped ? (
+          groups.map((g) => {
+            const isFolded = Boolean(collapsedGroups[g.key])
+            const isListExpanded = Boolean(expandedLists[g.key])
+            const biz = g.businessId ? businesses.find((b) => b.id === g.businessId) : null
+            const working = g.chats.some((c) => c.working)
+            const visibleChats = isListExpanded ? g.chats : g.chats.slice(0, 5)
+            return (
+              <div key={g.key} className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
+                  className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/70 hover:text-foreground"
+                >
+                  <ChevronRightIcon className={cn("size-3 shrink-0 transition-transform", !isFolded && "rotate-90")} />
+                  {biz ? (
+                    <BusinessLogo name={biz.name} websiteUrl={biz.websiteUrl} iconUrl={biz.iconUrl} size={16} />
+                  ) : (
+                    <MessagesSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-foreground/85">{g.name}</span>
+                  {working ? <span className="size-1.5 shrink-0 rounded-full bg-sky-500" /> : null}
+                  <span className="text-[11px] tabular-nums text-muted-foreground/75">{g.chats.length}</span>
+                </button>
+                {!isFolded ? (
+                  <div className="flex flex-col gap-0.5">
+                    {visibleChats.map((c) => (
+                      <ChatRow key={c.id} c={c} active={here(chatPath(c))} archived={archived} grouped />
+                    ))}
+                    {g.chats.length > 5 ? (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLists((prev) => ({ ...prev, [g.key]: !prev[g.key] }))}
+                        className="rounded-md py-1 pl-[26px] pr-2 text-left text-[0.8125rem] text-muted-foreground hover:text-foreground"
+                      >
+                        {isListExpanded ? "Show fewer" : `Show all ${g.chats.length}`}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            )
+          })
         ) : (
           <>
             {shown.map((c) => <ChatRow key={c.id} c={c} active={here(chatPath(c))} archived={archived} />)}
@@ -769,85 +888,23 @@ function BusinessSwitcher() {
 }
 
 function AccountMenu() {
-  const { collapsed } = useContext(SidebarStateContext)
   const { openSettings } = useSettings()
-  const nav = useNavigate()
   const email = rememberedEmail()
-  const name = email ? email.split("@")[0] ?? email : "Your account"
-
-  // The account sphere: a fitted 3D ball per theme, no initials — the name
-  // sits beside it.
-  const avatar = (size: string) => (
-    <span aria-hidden className={cn("avatar-sphere flex shrink-0 items-center justify-center rounded-full", size)} />
-  )
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
+    <Tooltip>
+      <TooltipTrigger asChild>
         <button
-          className={cn(
-            "flex items-center gap-2 rounded-md text-left text-base outline-none transition-[background-color,box-shadow] hover:bg-accent hover:text-accent-foreground hover:shadow-(--control-shadow) focus-visible:ring-[3px] focus-visible:ring-ring data-[state=open]:bg-accent data-[state=open]:text-accent-foreground data-[state=open]:shadow-(--control-shadow)",
-            collapsed ? "h-14 w-9 justify-center" : "min-h-16 w-full px-2.5 py-4",
-          )}
-          aria-label="Account menu"
+          type="button"
+          onClick={() => openSettings("general")}
+          aria-label="Settings"
+          className="flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,box-shadow] hover:bg-sidebar-accent hover:shadow-(--control-shadow) focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {avatar("size-6")}
-          {collapsed ? null : (
-            <>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-base font-medium text-foreground">{name}</span>
-              </span>
-              <ChevronsUpDownIcon className="size-4 text-muted-foreground" />
-            </>
-          )}
+          <span aria-hidden className="avatar-sphere flex size-5 shrink-0 items-center justify-center rounded-full" />
         </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        side={collapsed ? "right" : "top"}
-        sideOffset={8}
-        className={cn("w-(--radix-dropdown-menu-trigger-width) min-w-64", SIDEBAR_MENU_CONTENT)}
-      >
-        <div className="flex items-center gap-3 px-2.5 py-2.5">
-          {avatar("size-9")}
-          <div className="min-w-0">
-            <div className="truncate text-xs font-medium">{name}</div>
-            <div className="truncate text-xs text-muted-foreground">{email ?? "Signed in"}</div>
-          </div>
-        </div>
-        <DropdownMenuSeparator className="my-1.5" />
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => openSettings("general")}>
-          <SettingsIcon />
-          Settings
-        </DropdownMenuItem>
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => openSettings("account")}>
-          <UserRoundIcon />
-          Account
-        </DropdownMenuItem>
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => openSettings("shortcuts")}>
-          <KeyboardIcon />
-          Keyboard shortcuts
-        </DropdownMenuItem>
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => nav("/usage")}>
-          <GaugeIcon />
-          Usage
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className="my-1.5" />
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => nav("/businesses")}>
-          <Building2Icon />
-          Businesses
-        </DropdownMenuItem>
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => nav("/clients")}>
-          <BriefcaseIcon />
-          Clients and products
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className="my-1.5" />
-        <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => void Auth.signout().finally(() => nav("/signin"))}>
-          <LogOutIcon />
-          Sign out
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </TooltipTrigger>
+      <TooltipContent side="right">{email ? `Settings (${email})` : "Settings"}</TooltipContent>
+    </Tooltip>
   )
 }
 

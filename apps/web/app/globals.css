@@ -504,3 +504,43 @@ html.theme-switching *::after {
   pointer-events: none;
   color: var(--muted-foreground);
 }
+
+/* Desktop ThinkingGlyph & WorkingGlyph: GPU-accelerated smooth 60fps animations */
+@keyframes think-halo-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+@keyframes think-orbit-a {
+  0% { transform: translate(2.6px, 0px); }
+  25% { transform: translate(0px, 2.3px); }
+  50% { transform: translate(-2.6px, 0px); }
+  75% { transform: translate(0px, -2.3px); }
+  100% { transform: translate(2.6px, 0px); }
+}
+@keyframes think-orbit-b {
+  0% { transform: translate(-2.6px, 0px); }
+  25% { transform: translate(0px, -2.3px); }
+  50% { transform: translate(2.6px, 0px); }
+  75% { transform: translate(0px, 2.3px); }
+  100% { transform: translate(-2.6px, 0px); }
+}
+@keyframes think-glint-pulse {
+  0%, 100% { opacity: 0.4; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes work-neuron-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes work-node-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .think-halo { animation: think-halo-pulse 2.6s ease-in-out infinite; will-change: opacity, transform; }
+  .think-ring-a { animation: think-orbit-a 3.6s linear infinite; will-change: transform; }
+  .think-ring-b { animation: think-orbit-b 3.6s linear infinite; will-change: transform; }
+  .think-glint { animation: think-glint-pulse 1.4s ease-in-out infinite; will-change: opacity, transform; }
+  .work-neuron { animation: work-neuron-spin 11s linear infinite; will-change: transform; }
+  .work-node { animation: work-node-pulse 1.3s ease-in-out infinite; will-change: opacity; }
+}

@@ -7,6 +7,8 @@ import { EmptyState } from "@/components/page"
 import { usePreferences } from "@/lib/preferences"
 import { useWorkspace } from "@/lib/workspace"
 import { WorkspaceAgentProvider } from "@/components/workspace-agent"
+import { OVERVIEW_SECTIONS, overviewSection } from "@/lib/overview-navigation"
+import { cn } from "@/lib/utils"
 import { Today } from "./today"
 
 export function BusinessLayout() {
@@ -51,5 +53,31 @@ export function AgentPage() {
 }
 
 export function ResultsPage() {
-  return <Today />
+  const { id = "", section } = useParams()
+  const active = overviewSection(section)
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <div role="tablist" aria-label="Analytics section" className="flex flex-wrap items-center gap-1 pb-1">
+        {OVERVIEW_SECTIONS.map((sec) => {
+          const on = active.key === sec.key
+          const to = sec.key === "summary" ? `/businesses/${id}/results` : `/businesses/${id}/results/${sec.key}`
+          return (
+            <Link
+              key={sec.key}
+              to={to}
+              role="tab"
+              aria-selected={on}
+              className={cn(
+                "inline-flex h-6 items-center rounded-[6px] px-2 text-xs transition-colors",
+                on ? "bg-foreground/[0.06] font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04] hover:text-foreground",
+              )}
+            >
+              {sec.label}
+            </Link>
+          )
+        })}
+      </div>
+      <Today />
+    </div>
+  )
 }

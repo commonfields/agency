@@ -1462,7 +1462,7 @@ function Composer({
         className="relative flex min-h-[46px] cursor-text items-end gap-2 rounded-[26px] border border-border bg-card p-1.5 shadow-(--control-shadow)"
       >
         {menuOpen ? (
-          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 overflow-hidden rounded-[10px] bg-popover p-1 text-left shadow-(--float-shadow-strong)">
+          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 max-h-72 overflow-y-auto rounded-[12px] border border-border bg-popover p-1.5 text-left shadow-(--float-shadow-strong)">
             {matches.map((c, i) => (
               <li key={c.kind === "command" ? c.key : `p:${c.playbook.name}`} role="option" aria-selected={i === menuIndex}>
                 <button
@@ -1470,9 +1470,19 @@ function Composer({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => choose(c)}
                   onMouseEnter={() => setMenuIndex(i)}
-                  className={cn("flex w-full rounded-md px-2.5 py-1.5 text-left text-xs outline-none transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground", i === menuIndex && "bg-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}
+                  className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-xs outline-none transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground", i === menuIndex && "bg-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}
                 >
-                  <span className="truncate font-medium">{c.kind === "command" ? c.key : c.playbook.name}</span>
+                  {c.kind === "command" ? (
+                    <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-3.5">{c.icon}</span>
+                  ) : (
+                    <BookmarkPlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-foreground">{c.kind === "command" ? `/${c.key}` : c.playbook.name}</span>
+                    {c.kind === "command" ? (
+                      <span className="block truncate text-[11px] text-muted-foreground">{c.description}</span>
+                    ) : null}
+                  </span>
                 </button>
               </li>
             ))}
