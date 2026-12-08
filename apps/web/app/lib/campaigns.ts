@@ -1,8 +1,72 @@
 import type { Campaign } from "@openrecord/contracts"
 import { api } from "@/lib/api"
 
+export interface WeeklyCampaignPulse {
+  readonly campaignId: string
+  readonly title: string
+  readonly status: string
+  readonly bucket: "READY_FOR_VERDICT" | "READY_TO_SHIP" | "COLLECTING_DATA"
+  readonly pendingBundleCount: number
+  readonly views: number
+  readonly conversions: number
+  readonly stripeTaggedOrders: number
+  readonly suggestedVerdict: "KEEP" | "CHANGE" | "STOP" | "INCONCLUSIVE" | null
+  readonly note: string
+}
+
+export interface WeeklyGrowthBrief {
+  readonly businessId: string
+  readonly generatedAt: string
+  readonly headline: string
+  readonly attributionSnippet: string
+  readonly readyForVerdict: ReadonlyArray<WeeklyCampaignPulse>
+  readonly readyToShip: ReadonlyArray<WeeklyCampaignPulse>
+  readonly collectingData: ReadonlyArray<WeeklyCampaignPulse>
+  readonly queuedNextExperiments: ReadonlyArray<{ readonly fromCampaign: string; readonly verdict: string; readonly hypothesis: string; readonly change: string }>
+}
+
+export interface ExperimentLedgerEntry {
+  readonly reviewId: string
+  readonly campaignId: string
+  readonly title: string
+  readonly channel: string
+  readonly verdict: "KEEP" | "CHANGE" | "STOP" | "INCONCLUSIVE"
+  readonly summary: string
+  readonly nextExperiment: { readonly hypothesis: string; readonly change: string }
+  readonly decidedAt: string
+  readonly evidence: {
+    readonly views: number
+    readonly inquiries: number
+    readonly ga4Sessions: number | null
+    readonly ga4KeyEvents: number | null
+    readonly stripeCurrentOrders: number | null
+    readonly stripePreviousOrders: number | null
+    readonly stripeAttributedOrders: number | null
+    readonly stripeAttributedRevenue: string | null
+  }
+}
+
+export interface ExperimentLedger {
+  readonly summary: {
+    readonly totalDecided: number
+    readonly kept: number
+    readonly changed: number
+    readonly stopped: number
+    readonly inconclusive: number
+    readonly winRate: number | null
+  }
+  readonly experiments: ReadonlyArray<ExperimentLedgerEntry>
+}
+
 export const Campaigns = {
   list: (businessId: string) => api<{ campaigns: Campaign[] }>(`/api/businesses/${encodeURIComponent(businessId)}/campaigns`),
+  weeklyBrief: (businessId: string) => api<WeeklyGrowthBrief>(`/api/businesses/${encodeURIComponent(businessId)}/weekly-growth-brief`),
+  experimentLedger: (businessId: string) => api<ExperimentLedger>(`/api/businesses/${encodeURIComponent(businessId)}/experiment-ledger`),
+  approveBundle: (businessId: string, campaignId: string) =>
+    api<{ approved: Array<{ kind: string; id: string }>; skipped: Array<{ kind: string; id: string; reason: string }> }>(
+      `/api/businesses/${encodeURIComponent(businessId)}/campaigns/${encodeURIComponent(campaignId)}/bundle/approve`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
 }
 export const campaignsKey = (businessId: string) => `campaigns:${businessId}`
 

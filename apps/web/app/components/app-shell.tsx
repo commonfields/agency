@@ -354,14 +354,24 @@ function SidebarBody() {
           <SidebarGroup label="Workspace">
             <SidebarLink to={base ? `${base}/inbox` : "/approvals"} icon={<InboxIcon />} label="Inbox" count={waiting} />
             {base ? <>
+              <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
               <SidebarLink to={`${base}/results`} icon={<ChartColumnIcon />} label="Overview" end />
               {!collapsed && pathname.startsWith(`${base}/results`) ? <div className="ml-6 space-y-0.5 border-l border-border/70 pl-3" aria-label="Overview sections">
                 {OVERVIEW_SECTIONS.filter(section => section.key !== "summary").map(section => <OverviewLink key={section.key} to={`${base}/results/${section.key}`} label={section.label} />)}
               </div> : null}
-              <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
-              <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
-              <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
               <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
+              {!collapsed ? (
+                <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/issues`)}>
+                  <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+                    <ChevronRightIcon className="size-3.5 transition-transform [[open]>summary>&]:rotate-90" />
+                    More tools
+                  </summary>
+                  <div className="mt-0.5 space-y-0.5">
+                    <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
+                    <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
+                  </div>
+                </details>
+              ) : null}
             </> : null}
           </SidebarGroup>
         </>}

@@ -4,15 +4,17 @@
 // results. Nothing here is a form; changes go through the agent.
 import { useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { ChevronDownIcon, ChevronRightIcon, SparklesIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon, CopyIcon, RocketIcon, SparklesIcon } from "lucide-react"
+import { toast } from "sonner"
 import type { Campaign, GrowthOpportunity } from "@openrecord/contracts"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PageHeader, Panel, PanelHeader, StepFlow } from "@/components/page"
 import { CampaignDeliverables } from "@/components/campaign-runs"
-import { CAMPAIGN_STAGES, Campaigns, campaignAttention, campaignStage, campaignsKey, deliverableSummary } from "@/lib/campaigns"
+import { CAMPAIGN_STAGES, Campaigns, campaignAttention, campaignStage, campaignsKey, deliverableSummary, type ExperimentLedger, type WeeklyGrowthBrief } from "@/lib/campaigns"
 import { Growth } from "@/lib/growth"
 import { askAgentPath } from "@/lib/nav"
 import { useApi } from "@/lib/use-api"
@@ -26,7 +28,11 @@ const fromIdeaPrompt = (o: GrowthOpportunity) => `/campaign Plan a campaign for 
 export function CampaignsPage() {
   const { id = "" } = useParams()
   const [params] = useSearchParams()
+  const [tab, setTab] = useState<"today" | "playbook">("today")
+  const [approvingId, setApprovingId] = useState<string | null>(null)
   const query = useApi(campaignsKey(id), () => Campaigns.list(id), { pollMs: 15000 })
+  const brief = useApi(`weekly-brief:${id}`, () => Campaigns.weeklyBrief(id), { pollMs: 30000 })
+  const ledger = useApi(`experiment-ledger:${id}`, () => Campaigns.experimentLedger(id), { pollMs: 60000 })
   const list = query.data?.campaigns ?? []
   const selectedId = params.get("campaign")
   const selected = list.find(c => c.id === selectedId)
@@ -35,12 +41,38 @@ export function CampaignsPage() {
     <Button asChild variant="ghost" size="sm"><Link to={`${base}?campaign=${selected.id}`}>Back to campaign</Link></Button>
     <CampaignManualEditor key={selected.id} initialCampaign={selected} />
   </div>
+  const copySnippet = () => {
+    const snippet = brief.data?.attributionSnippet
+    if (!snippet) return
+    void navigator.clipboard.writeText(snippet).then(() => toast.success("Copied 1-line attribution script"))
+  }
+  const approveBundle = async (campaignId: string) => {
+    setApprovingId(campaignId)
+    try {
+      const res = await Campaigns.approveBundle(id, campaignId)
+      toast.success(res.skipped.length ? `Approved ${res.approved.length}, skipped ${res.skipped.length}` : `Approved & shipped ${res.approved.length} deliverable${res.approved.length === 1 ? "" : "s"}`)
+      await Promise.all([brief.reload(), query.reload()])
+    } catch {
+      toast.error("Could not approve bundle")
+    } finally {
+      setApprovingId(null)
+    }
+  }
   return (
     <div className="rise-in w-full space-y-5 pb-8">
       <PageHeader title={selected ? selected.brief.title : "Campaigns"}
         {...(selectedId ? { back: { to: base, label: "Campaigns" } } : {})}
-        description={selected ? selected.brief.goal || "Goal not set yet." : "A campaign is one push toward your goal. The agent plans it, prepares the work and checks the results. You approve anything that goes out."}
-        {...(selectedId || !list.length ? {} : { actions: <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Plan a campaign</Link></Button> })} />
+        description={selected ? selected.brief.goal || "Goal not set yet." : "Ship bundles in one click, track real outcomes, and compound on what converts."}
+        {...(selectedId ? {} : {
+          actions: (
+            <div className="flex flex-wrap items-center gap-2">
+              {brief.data?.attributionSnippet ? (
+                <Button size="sm" variant="outline" onClick={copySnippet}><CopyIcon className="mr-1.5 size-3.5" />Copy tracking script</Button>
+              ) : null}
+              <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Plan a campaign</Link></Button>
+            </div>
+          ),
+        })} />
       {query.error ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">Campaigns could not load. {query.data ? "Showing the last loaded version." : ""}</p>
@@ -50,9 +82,130 @@ export function CampaignsPage() {
       {query.loading && !query.data ? <Skeleton className="h-48 rounded-xl" />
         : selected ? <CampaignProgress businessId={id} campaign={selected} />
         : selectedId ? !query.error ? <Panel className="p-6 text-sm text-muted-foreground">This campaign is unavailable. <Link to={base} className="underline">See all campaigns</Link></Panel> : null
-        : list.length ? <CampaignList businessId={id} campaigns={list} />
-        : !query.error ? <NoCampaigns businessId={id} /> : null}
+        : (
+          <div className="space-y-5">
+            <Tabs value={tab} onValueChange={v => setTab(v as "today" | "playbook")}>
+              <TabsList>
+                <TabsTrigger value="today">Today</TabsTrigger>
+                <TabsTrigger value="playbook">Playbook{ledger.data?.summary.totalDecided ? ` (${ledger.data.summary.totalDecided})` : ""}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            {tab === "today" ? (
+              <div className="space-y-5">
+                {brief.data ? <ActionQueuePanel businessId={id} brief={brief.data} approvingId={approvingId} onApprove={approveBundle} /> : null}
+                {list.length ? <CampaignList businessId={id} campaigns={list} /> : !query.error ? <NoCampaigns businessId={id} /> : null}
+              </div>
+            ) : (
+              <PlaybookPanel businessId={id} ledger={ledger.data} loading={ledger.loading} />
+            )}
+          </div>
+        )}
     </div>
+  )
+}
+
+function ActionQueuePanel({
+  businessId,
+  brief,
+  approvingId,
+  onApprove,
+}: {
+  businessId: string
+  brief: WeeklyGrowthBrief
+  approvingId: string | null
+  onApprove: (campaignId: string) => Promise<void>
+}) {
+  return (
+    <Panel className="space-y-4 p-5">
+      <div>
+        <h2 className="text-sm font-medium">Action Queue</h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">{brief.headline}</p>
+      </div>
+      {brief.readyToShip.length > 0 ? (
+        <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+          {brief.readyToShip.map(p => (
+            <div key={p.campaignId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{p.title}</p>
+                <p className="text-xs text-muted-foreground">{p.note}</p>
+              </div>
+              <Button size="sm" disabled={approvingId !== null} onClick={() => void onApprove(p.campaignId)}>
+                <RocketIcon className="mr-1.5 size-3.5" />
+                {approvingId === p.campaignId ? "Approving…" : `Approve & Ship (${p.pendingBundleCount})`}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {brief.readyForVerdict.length > 0 ? (
+        <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+          {brief.readyForVerdict.map(p => (
+            <div key={p.campaignId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Badge variant={p.suggestedVerdict === "KEEP" ? "supported" : p.suggestedVerdict === "STOP" ? "wrong" : "secondary"}>{p.suggestedVerdict ?? "REVIEW"}</Badge>
+                  <p className="truncate text-sm font-medium">{p.title}</p>
+                </div>
+                <p className="mt-0.5 text-xs text-muted-foreground">{p.note}</p>
+              </div>
+              <Button asChild size="sm" variant="outline">
+                <Link to={askAgentPath(businessId, `/campaign-review ${p.title}`)}>Review</Link>
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </Panel>
+  )
+}
+
+function PlaybookPanel({ businessId, ledger, loading }: { businessId: string; ledger: ExperimentLedger | null | undefined; loading: boolean }) {
+  if (loading && !ledger) return <Skeleton className="h-40 rounded-xl" />
+  if (!ledger || ledger.summary.totalDecided === 0) {
+    return (
+      <Panel className="space-y-2 p-6">
+        <h2 className="text-sm font-medium">Experiment Ledger</h2>
+        <p className="text-xs text-muted-foreground">No decided experiments yet. Ship a campaign, track real GA4 + Stripe outcomes, and record a verdict to build your compounding playbook.</p>
+      </Panel>
+    )
+  }
+  const s = ledger.summary
+  const rate = s.winRate === null ? "n/a" : `${Math.round(s.winRate * 100)}% keep rate`
+  return (
+    <Panel className="overflow-hidden">
+      <PanelHeader
+        title="Experiment Ledger"
+        description={`${s.totalDecided} decided (${s.kept} keep, ${s.changed} change, ${s.stopped} stop, ${s.inconclusive} inconclusive) · ${rate}`}
+      />
+      <ul className="divide-y divide-border/60">
+        {ledger.experiments.map(e => {
+          const metrics: string[] = []
+          if (e.evidence.ga4Sessions !== null) metrics.push(`${e.evidence.ga4Sessions} GA4 sessions`)
+          if (e.evidence.ga4KeyEvents !== null) metrics.push(`${e.evidence.ga4KeyEvents} key events`)
+          if (e.evidence.stripeAttributedOrders && e.evidence.stripeAttributedOrders > 0) {
+            metrics.push(`${e.evidence.stripeAttributedOrders} tagged Stripe orders${e.evidence.stripeAttributedRevenue ? ` (${e.evidence.stripeAttributedRevenue})` : ""}`)
+          } else if (e.evidence.stripeCurrentOrders !== null) {
+            metrics.push(`${e.evidence.stripeCurrentOrders} Stripe orders (prev ${e.evidence.stripePreviousOrders ?? 0})`)
+          } else if (e.evidence.views > 0) {
+            metrics.push(`${e.evidence.views} views, ${e.evidence.inquiries} inquiries`)
+          }
+          return (
+            <li key={e.reviewId} className="px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Badge variant={e.verdict === "KEEP" ? "supported" : e.verdict === "STOP" ? "wrong" : "secondary"}>{e.verdict}</Badge>
+                  <Link to={`/businesses/${businessId}/campaigns?campaign=${e.campaignId}`} className="text-sm font-medium hover:underline">{e.title}</Link>
+                  <span className="text-xs text-muted-foreground">{e.channel} · {e.decidedAt.slice(0, 10)}</span>
+                </div>
+              </div>
+              <p className="mt-1.5 text-xs text-muted-foreground">{e.summary}</p>
+              {metrics.length ? <p className="mt-1 text-xs font-medium">{metrics.join(" · ")}</p> : null}
+              {e.nextExperiment.change ? <p className="mt-1 text-xs text-muted-foreground">Next: {e.nextExperiment.change}</p> : null}
+            </li>
+          )
+        })}
+      </ul>
+    </Panel>
   )
 }
 

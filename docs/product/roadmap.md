@@ -1,8 +1,8 @@
 # Roadmap (current; max 3 active milestones)
 
-Updated 2026-11-30. Product and UI work happens in the macOS app
-(`apps/desktop`, Rust + Rune). The web app (`apps/web`) keeps working against
-the same API but gets no new UI unless asked for by name.
+Updated 2026-12-08. Product and UI work happens in the web app (`apps/web`,
+React + Vite). The Rust/Rune desktop app (`apps/desktop`) and `apps/mobile`
+were retired so the repo stays lean and builds in seconds.
 
 Product contract: [campaign-wedge-v1.md](campaign-wedge-v1.md).
 
