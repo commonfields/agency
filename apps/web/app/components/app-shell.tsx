@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
+import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { Link, Outlet, useLocation, useMatch, useNavigate } from "react-router"
 import {
   GaugeIcon,
@@ -27,8 +27,9 @@ import {
 import { Button } from "@/components/ui/button"
 import { BusinessLogo } from "@/components/business-logo"
 import { BusinessPickerDialog } from "@/components/business-picker-dialog"
-import { SidePanel } from "@/components/side-panel"
 import { NewChatDialog } from "@/components/new-chat-dialog"
+
+const SidePanel = lazy(() => import("@/components/side-panel").then((m) => ({ default: m.SidePanel })))
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette"
 import { HeaderSlotContext } from "@/components/page"
 import { sectionTitles } from "@/lib/nav"
@@ -332,12 +333,16 @@ export function AppShell() {
         </main>
         </div>
       </div>
-      <SidePanel
-        open={sideOpen}
-        wide={sideWide}
-        onToggleWide={() => setSideWide((v) => !v)}
-        onClose={() => { setSideOpen(false); setSideWide(false) }}
-      />
+      {sideOpen ? (
+        <Suspense fallback={null}>
+          <SidePanel
+            open={sideOpen}
+            wide={sideWide}
+            onToggleWide={() => setSideWide((v) => !v)}
+            onClose={() => { setSideOpen(false); setSideWide(false) }}
+          />
+        </Suspense>
+      ) : null}
       </div>
     </div>
     </CommandPaletteProvider>
