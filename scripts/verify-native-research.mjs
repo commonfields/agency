@@ -12,7 +12,7 @@ const steps = [
   ["pnpm",["--filter","@openrecord/fs-containment","test"]],
   ["scripts/test-db.sh",["pnpm","--filter","@openrecord/api","exec","vitest","run","src/research/endpoints/metering.integration.test.ts","src/research/research.integration.test.ts"]],
 ]
-// Desktop app removed; web-only repo.
+if (process.argv.includes("--desktop")) steps.push(["cargo",["test","--locked","--manifest-path","apps/desktop/Cargo.toml","channel_setup"]])
 for (const [program,args] of steps) {
   process.stdout.write(`\nRunning ${program} ${args.join(" ")}\n`)
   const result = spawnSync(program,args,{ cwd: root,env: process.env,stdio: "inherit",shell: false })
