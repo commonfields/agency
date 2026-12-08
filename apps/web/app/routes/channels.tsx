@@ -21,6 +21,7 @@ import { WordPressSetup } from "@/components/wordpress"
 import { AiAnswerTracking } from "@/components/ai-answer-tracking"
 import { AiTrafficUpload } from "@/components/ai-traffic"
 import { ResearchConnections } from "@/components/research-connections"
+import { ServiceStatusPanel } from "@/components/service-status-panel"
 import { AgentAccess, LiveTrafficFeed, ToolServers } from "@/components/agent-access"
 import { ADS_CALLBACK_COPY, Ads, adsError } from "@/lib/ads"
 import { Revenue } from "@/lib/revenue"
@@ -216,6 +217,7 @@ export function ChannelsPage() {
         </TabsContent>
 
         <TabsContent value="tools" className="space-y-3">
+          <ServiceStatusPanel />
           <div className="py-2">
             <h2 className="text-base font-medium">What would you like to set up?</h2>
             <p className="mt-1 max-w-prose text-sm text-muted-foreground">These are optional. Start with the accounts tab to measure your results. Open a task below only when you need it.</p>

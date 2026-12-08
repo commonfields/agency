@@ -23,7 +23,10 @@ import {
   PlusIcon,
   SearchIcon,
   SettingsIcon,
+  SparklesIcon,
   UserRoundIcon,
+  HomeIcon,
+  FilmIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NewChatDialog } from "@/components/new-chat-dialog"
@@ -322,7 +325,6 @@ function SidebarBody() {
   const base = activeBusiness ? `/businesses/${activeBusiness.id}` : null
   const { preferences } = usePreferences()
   const attention = overview && preferences.showIssueCount ? Number(overview.needs_attention) + Number(overview.unreviewed) : 0
-  const agent = useAgentView()
   const pathname = useLocation().pathname
   const general = pathname === "/agent"
   const waiting = useWaitingCount(pathname, activeBusiness?.id ?? null)
@@ -338,50 +340,66 @@ function SidebarBody() {
         <div className={cn("flex w-full items-center justify-between", collapsed && "flex-col gap-1")}>
           <SearchButton onOpen={open} />
           <div className={cn("flex items-center gap-0.5", collapsed && "flex-col gap-1")}>
-            {agent ? (
-              <>
-                <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} />
-                <ArchiveToggle on={archived} onToggle={() => setArchived(v => !v)} />
-              </>
-            ) : null}
+            <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} />
+            <ArchiveToggle on={archived} onToggle={() => setArchived(v => !v)} />
             <NewChatDialog />
           </div>
         </div>
       </div>
 
       <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4", collapsed ? "px-1.5" : "px-2")}>
-        {agent ? <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} /> : <>
-          <SidebarGroup label="Workspace">
-            <SidebarLink to={base ? `${base}/inbox` : "/approvals"} icon={<InboxIcon />} label="Inbox" count={waiting} />
-            {base ? <>
-              <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
-              <SidebarLink to={`${base}/results`} icon={<ChartColumnIcon />} label="Overview" end />
-              {!collapsed && pathname.startsWith(`${base}/results`) ? <div className="ml-6 space-y-0.5 border-l border-border/70 pl-3" aria-label="Overview sections">
-                {OVERVIEW_SECTIONS.filter(section => section.key !== "summary").map(section => <OverviewLink key={section.key} to={`${base}/results/${section.key}`} label={section.label} />)}
-              </div> : null}
-              <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
-              {!collapsed ? (
-                <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`) || pathname.startsWith(`${base}/workflows`)}>
-                  <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
-                    <ChevronRightIcon className="size-3.5 transition-transform [[open]>summary>&]:rotate-90" />
-                    More tools
-                  </summary>
-                  <div className="mt-0.5 space-y-0.5">
-                    <SidebarLink to={`${base}/prospects`} icon={<UserRoundIcon />} label="Prospects" />
-                    <SidebarLink to={`${base}/ai-search`} icon={<SearchIcon />} label="AI visibility" />
-                    <SidebarLink to={`${base}/workflows`} icon={<GaugeIcon />} label="Workflows" />
-                    <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
-                    <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
-                  </div>
-                </details>
-              ) : null}
-            </> : null}
-          </SidebarGroup>
-        </>}
+        <SidebarGroup label="Workspace">
+          <SidebarLink to={base ? `${base}/agent` : "/agent"} icon={<HomeIcon />} label="Home" end />
+          {base ? <>
+            <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
+            <SidebarLink to={`${base}/results`} icon={<ChartColumnIcon />} label="Overview" end />
+            {!collapsed && pathname.startsWith(`${base}/results`) ? <div className="ml-6 space-y-0.5 border-l border-border/70 pl-3" aria-label="Overview sections">
+              {OVERVIEW_SECTIONS.filter(section => section.key !== "summary").map(section => <OverviewLink key={section.key} to={`${base}/results/${section.key}`} label={section.label} />)}
+            </div> : null}
+            <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
+            {!collapsed ? (
+              <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/ugc`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`) || pathname.startsWith(`${base}/workflows`)}>
+                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+                  <ChevronRightIcon className="size-3.5 transition-transform [[open]>summary>&]:rotate-90" />
+                  More tools
+                </summary>
+                <div className="mt-0.5 space-y-0.5">
+                  <SidebarLink to={`${base}/prospects`} icon={<UserRoundIcon />} label="Prospects" />
+                  <SidebarLink to={`${base}/ugc`} icon={<FilmIcon />} label="Creator Ads" />
+                  <SidebarLink to={`${base}/ai-search`} icon={<SparklesIcon />} label="AI visibility" />
+                  <SidebarLink to={`${base}/workflows`} icon={<GaugeIcon />} label="Workflows" />
+                  <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
+                  <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
+                </div>
+              </details>
+            ) : null}
+          </> : null}
+        </SidebarGroup>
+        <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} />
       </nav>
 
-      <div className={cn("shrink-0 py-2", collapsed ? "px-1.5" : "px-2")}>
+      <div className={cn("flex shrink-0 items-center justify-between gap-1 py-2", collapsed ? "flex-col px-1.5" : "px-2")}>
         <AccountMenu />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Link
+              to={base ? `${base}/inbox` : "/approvals"}
+              aria-label={waiting > 0 ? `Inbox, ${waiting} waiting` : "Inbox"}
+              className={cn(
+                "relative flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground",
+                (pathname.endsWith("/inbox") || pathname === "/approvals") && "bg-sidebar-accent text-foreground",
+              )}
+            >
+              <InboxIcon className="size-4" />
+              {waiting > 0 ? (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-white">
+                  {waiting > 99 ? "99+" : waiting}
+                </span>
+              ) : null}
+            </Link>
+          </TooltipTrigger>
+          <TooltipContent side="right">Inbox{waiting > 0 ? ` (${waiting})` : ""}</TooltipContent>
+        </Tooltip>
       </div>
     </>
   )

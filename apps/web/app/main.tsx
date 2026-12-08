@@ -22,6 +22,7 @@ import { WorkPage } from "./routes/work"
 import { CampaignsPage } from "./routes/campaign-progress"
 import { LibraryPage } from "./routes/library"
 import { ProspectsPage } from "./routes/prospects"
+import { UgcPage } from "./routes/ugc"
 import { AiSearchPage } from "./routes/ai-search"
 import { WorkflowsPage } from "./routes/workflows"
 import { AssayPage } from "./routes/assay"
@@ -99,6 +100,7 @@ function App() {
               <Route path="campaigns" element={<CampaignsPage />} />
               <Route path="library" element={<LibraryPage />} />
               <Route path="prospects" element={<ProspectsPage />} />
+              <Route path="ugc" element={<UgcPage />} />
               <Route path="ai-search" element={<AiSearchPage />} />
               <Route path="workflows" element={<WorkflowsPage />} />
               <Route path="results" element={<ResultsPage />} />

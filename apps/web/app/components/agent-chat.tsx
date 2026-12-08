@@ -2,7 +2,7 @@ import { linkedPrompt } from "@/lib/prompt-links"
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TransitionEvent } from "react"
 import { modelBrand, ProviderLogo } from "@/components/provider-logo"
 import { toast } from "sonner"
-import { ArrowUpIcon, BookmarkPlusIcon, CheckIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
+import { ArrowUpIcon, AtSignIcon, BookmarkPlusIcon, CheckIcon, DownloadIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
 import type { HarnessReasoningEffort } from "@openrecord/contracts"
 import { Button } from "@/components/ui/button"
 import { createPortal } from "react-dom"
@@ -15,7 +15,7 @@ import { Link, useNavigate, useSearchParams } from "react-router"
 import { ChatMarkdown } from "@/components/chat-markdown"
 import { ACCEPT, MAX_FILE_CHARS, MAX_FILES, MAX_TOTAL_CHARS, addAttachments, readAttachment } from "@/lib/attachments"
 import { LiveTrace, RunTrace, initialProgress, progressOf, type Progress } from "@/components/agent-trace"
-import { Agent, ApiError, Providers, Questions, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
+import { Agent, ApiError, Providers, Questions, api, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
 import type { GrowthOpportunity } from "@openrecord/contracts"
 import { InitiativeDecision } from "@/components/setup-flow"
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/composer-editor"
@@ -51,6 +51,7 @@ type Message = { id: string; role: "user" | "agent"; text: string; attachments?:
   tasks?: AgentTaskRef[]; origin?: AgentMessageOrigin
   // Finished pieces this reply wrote or changed.
   artifacts?: ArtifactRef[]
+  generatedFiles?: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>
   // A pending reply's live trace, and a finished reply's folded one.
   progress?: Progress; activity?: AgentActivity[]; durationMs?: number
   // Arrived in this session (not loaded from history): it gets an entrance.
@@ -233,9 +234,11 @@ export function useAgentSession(businessId: string | null, enabled = true, conve
       notifyAgentChats()
       if (!isCurrent()) return
       setConversationId(r.conversationId); setRevision(r.revision)
+      const generatedFiles = (r as unknown as { generatedFiles?: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }> }).generatedFiles
       setMessages(m => [...m.slice(0, -1), { id: uid(), role: "agent", fresh: true, text: r.reply, tools: r.toolCalls, citations: r.citations, provider: r.provider, ...(r.requestedModel ? { model: r.requestedModel } : {}),
         ...(r.runId ? { run: { id: r.runId, status: "COMPLETED" as const, ...(r.outcome ? { outcome: r.outcome } : {}), gaps: r.gaps ?? [] } } : {}),
         ...(r.decisions?.length ? { decisions: r.decisions } : {}), ...(r.tasks?.length ? { tasks: r.tasks } : {}), ...(r.artifacts?.length ? { artifacts: r.artifacts } : {}),
+        ...(generatedFiles?.length ? { generatedFiles } : {}),
         ...(r.activity?.length ? { activity: r.activity } : {}), ...(r.durationMs !== undefined ? { durationMs: r.durationMs } : {}), ...(r.context ? { context: r.context } : {}) }])
       refreshProposals()
       if (r.decisions?.length) notifyDecisionsChanged()
@@ -652,6 +655,22 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                       {m.citations?.length && !m.pending ? <div className={m.fresh ? "step-in [animation-delay:400ms]" : undefined}><AnswerResources businessId={session.businessId} citations={m.citations} /></div> : null}
                       {m.tasks?.length && m.origin?.kind !== "result" ? <MessageTasks session={session} tasks={m.tasks} statuses={statuses} /> : null}
                       {m.artifacts?.length && session.businessId !== null && !m.pending ? <div className={m.fresh ? "step-in [animation-delay:450ms]" : undefined}><ArtifactCards businessId={session.businessId} refs={m.artifacts} autoOpen={m.fresh === true} /></div> : null}
+                      {m.generatedFiles?.length && !m.pending ? (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {m.generatedFiles.map(f => (
+                            <a
+                              key={f.id}
+                              href={`/api/agent/files/${encodeURIComponent(f.id)}/download`}
+                              download={f.filename}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs font-medium shadow-(--control-shadow) transition-colors hover:bg-accent"
+                            >
+                              <DownloadIcon className="size-3.5 text-muted-foreground" />
+                              <span className="truncate max-w-[220px]">{f.filename}</span>
+                              <span className="text-muted-foreground">({Math.max(1, Math.round(f.sizeBytes / 1024))} KB)</span>
+                            </a>
+                          ))}
+                        </div>
+                      ) : null}
                       {m.decisions?.length ? <div className={m.fresh ? "step-in [animation-delay:550ms]" : undefined}><MessageDecisions session={session} businessName={businessName} refs={m.decisions} /></div> : null}
                     </div>
                   )}
@@ -1444,6 +1463,9 @@ function Composer({
         />
 
         <div className="flex shrink-0 self-end items-center gap-1">
+          {session?.businessId ? (
+            <ComposerReferenceButton businessId={session.businessId} onPick={label => setText(prev => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}@${label} `)} />
+          ) : null}
           {preferences.voiceInput && !inFlight ? (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1630,4 +1652,36 @@ function AcquisitionProposal({ businessId, proposal, onDone }: { businessId: str
     <div className="flex gap-2"><Button size="sm" disabled={working || !plan || cost === null || cost === undefined || !!plan.missingRequirements.length} onClick={() => void decide(true)}>Approve estimated USD {cost?.toFixed(2) ?? "unknown"} and queue</Button><RejectWithReason disabled={working} onReject={reason => decide(false, reason)} /></div>
     {error ? <p role="alert">{error}</p> : null}
   </section>
+}
+
+function ComposerReferenceButton({ businessId, onPick }: { businessId: string; onPick: (label: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<Array<{ id: string; kind: string; title: string }>>([])
+  const load = async () => {
+    try {
+      const res = await api<{ items?: Array<{ id: string; kind: string; title: string }> }>(`/api/agent/references?businessId=${encodeURIComponent(businessId)}&limit=12`)
+      setItems(res.items ?? [])
+    } catch {
+      setItems([])
+    }
+  }
+  return (
+    <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) void load() }}>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" className="size-8 rounded-md text-muted-foreground hover:text-foreground" aria-label="Reference a chat, campaign, or page">
+          <AtSignIcon className="size-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        {items.length === 0 ? (
+          <DropdownMenuItem disabled>No references found</DropdownMenuItem>
+        ) : items.map(item => (
+          <DropdownMenuItem key={`${item.kind}:${item.id}`} onSelect={() => onPick(item.title)}>
+            <span className="truncate text-xs font-medium">{item.title}</span>
+            <span className="ml-auto text-[10px] uppercase text-muted-foreground">{item.kind}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
