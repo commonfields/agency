@@ -2,9 +2,12 @@ import { linkedPrompt } from "@/lib/prompt-links"
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TransitionEvent } from "react"
 import { modelBrand, ProviderLogo } from "@/components/provider-logo"
 import { toast } from "sonner"
-import { ArrowUpIcon, AtSignIcon, BookmarkPlusIcon, CheckIcon, DownloadIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
+import { AtSignIcon, BookmarkPlusIcon, CheckIcon, CornerDownLeftIcon, DownloadIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
 import type { HarnessReasoningEffort } from "@openrecord/contracts"
 import { Button } from "@/components/ui/button"
+import { BusinessLogo } from "@/components/business-logo"
+import { BusinessPickerDialog } from "@/components/business-picker-dialog"
+import { useWorkspace } from "@/lib/workspace"
 import { createPortal } from "react-dom"
 import { useChrome, useOverlaySlot, usePaneSlot } from "@/components/app-shell"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -32,7 +35,6 @@ import { RejectWithReason, recordDecision } from "@/components/decision-reason"
 import { SavePlaybookDialog, playbookMatches, playbookText, usePlaybooks, type Playbook } from "@/components/playbooks"
 import { modelOptions, selectionLabel, selectionValue, useAgentSelection, useHarnessCatalog } from "@/lib/harness"
 import { AgentModelPicker } from "@/components/agent-model-picker"
-import { NewChatDialog } from "@/components/new-chat-dialog"
 import { WordPressChangeById } from "@/components/wordpress"
 import { AccountActionById } from "@/components/account-action"
 import { AgentFollowups } from "@/components/agent-followups"
@@ -1099,17 +1101,67 @@ function composerPlaceholder(session: AgentSession, fallback: string): string {
 // The business or client chosen when the chat started, shown in the composer
 // tray's left side while the model sits on the right.
 export function AgentContextChip({ context }: { context: AgentChatContext }) {
-  const icon = <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+  const { businesses, activeBusiness } = useWorkspace()
+  const biz = context.kind === "business"
+    ? (businesses.find((b) => b.name === context.name) ?? activeBusiness)
+    : null
+  const icon = biz ? (
+    <BusinessLogo name={biz.name} websiteUrl={biz.websiteUrl} iconUrl={biz.iconUrl} size={14} />
+  ) : (
+    <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+  )
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span aria-label={`Chatting about ${context.name}`} className="inline-flex max-w-56 min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <span aria-label={`Chatting about ${context.name}`} className="inline-flex max-w-56 min-w-0 items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
           {icon}
           <span className="truncate">{context.name}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent>Chatting about {context.name}</TooltipContent>
     </Tooltip>
+  )
+}
+
+function WaveformBars() {
+  return (
+    <span aria-hidden className="inline-flex items-center gap-[2px]">
+      <span className="h-2 w-[2px] rounded-full bg-current" />
+      <span className="h-3.5 w-[2px] rounded-full bg-current" />
+      <span className="h-2.5 w-[2px] rounded-full bg-current" />
+      <span className="h-3 w-[2px] rounded-full bg-current" />
+    </span>
+  )
+}
+
+function ComposerBusinessContextButton({ context, disabled }: { context: AgentChatContext; disabled: boolean }) {
+  const { businesses, activeBusiness } = useWorkspace()
+  const nav = useNavigate()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title={`Change the business or client — now chatting about ${context.name}`}
+        aria-label={`Change the business or client — now chatting about ${context.name}`}
+        className="max-w-56 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        disabled={disabled}
+      >
+        <AgentContextChip context={context} />
+      </button>
+      <BusinessPickerDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        businesses={businesses}
+        activeBusinessId={context.kind === "business" ? (activeBusiness?.id ?? null) : null}
+        mode="chat"
+        onSelectBusiness={(b) => nav(`/businesses/${b.id}/agent`)}
+        onSelectGeneral={() => nav("/agent")}
+        onManageBusinesses={() => nav("/clients")}
+        onAddBusiness={() => nav("/start")}
+      />
+    </>
   )
 }
 
@@ -1407,10 +1459,10 @@ function Composer({
           // The whole box behaves like the input: clicking padding focuses it.
           if (e.target === e.currentTarget) textRef.current?.focus()
         }}
-        className="relative flex min-h-12 cursor-text items-end gap-3 rounded-[10px] bg-card px-3 py-2 shadow-(--control-shadow)"
+        className="relative flex min-h-[46px] cursor-text items-end gap-2 rounded-[26px] border border-border bg-card p-1.5 shadow-(--control-shadow)"
       >
         {menuOpen ? (
-          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 overflow-hidden rounded-[10px] bg-card shadow-(--card-shadow) bg-popover p-1 text-left shadow-(--float-shadow-strong)">
+          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 overflow-hidden rounded-[10px] bg-popover p-1 text-left shadow-(--float-shadow-strong)">
             {matches.map((c, i) => (
               <li key={c.kind === "command" ? c.key : `p:${c.playbook.name}`} role="option" aria-selected={i === menuIndex}>
                 <button
@@ -1428,8 +1480,8 @@ function Composer({
         ) : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" className="size-8 shrink-0 self-end rounded-md text-muted-foreground hover:text-foreground" aria-label="Chat actions" disabled={inFlight && !queueing}>
-              <PlusIcon className="size-5" />
+            <Button type="button" variant="ghost" size="icon-sm" className="size-[34px] shrink-0 self-end rounded-full text-muted-foreground hover:bg-accent hover:text-foreground hover:shadow-(--control-shadow)" aria-label="Chat actions" disabled={inFlight && !queueing}>
+              <PlusIcon className="size-[18px]" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" sideOffset={12}>
@@ -1448,92 +1500,92 @@ function Composer({
         <label htmlFor="agent-input" className="sr-only">
           Message the agent
         </label>
-        <ComposerEditor
-          id="agent-input"
-          ref={textRef}
-          autoFocus={autoFocus}
-          value={text}
-          onChange={setText}
-          disabled={disabled && !onCommand && !queueing}
-          ariaExpanded={onCommand ? menuOpen : undefined}
-          {...(onCommand ? { ariaAutocomplete: "list" as const } : {})}
-          onPaste={paste}
-          onKeyDown={keyDown}
-          placeholder={listening ? "Listening" : placeholder}
-        />
+        <div className="min-w-0 flex-1 self-center px-0.5">
+          <ComposerEditor
+            id="agent-input"
+            ref={textRef}
+            autoFocus={autoFocus}
+            value={text}
+            onChange={setText}
+            disabled={disabled && !onCommand && !queueing}
+            ariaExpanded={onCommand ? menuOpen : undefined}
+            {...(onCommand ? { ariaAutocomplete: "list" as const } : {})}
+            onPaste={paste}
+            onKeyDown={keyDown}
+            placeholder={listening ? "Listening" : placeholder}
+          />
+        </div>
 
         <div className="flex shrink-0 self-end items-center gap-1">
           {session?.businessId ? (
             <ComposerReferenceButton businessId={session.businessId} onPick={label => setText(prev => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}@${label} `)} />
           ) : null}
-          {preferences.voiceInput && !inFlight ? (
+          {inFlight && text.trim().length > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon-sm"
-                  className={cn("size-8 rounded-md text-muted-foreground hover:text-foreground", listening && "bg-wrong-soft text-wrong hover:bg-wrong-soft hover:text-wrong")}
-                  onClick={toggleMic} aria-label={listening ? "Stop voice input" : "Start voice input"} aria-pressed={listening}>
-                  {listening ? <SquareIcon className="size-4 fill-current" /> : <MicIcon className="size-5" />}
-                </Button>
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Send follow-up"
+                  className="flex size-[34px] items-center justify-center rounded-full bg-foreground/10 text-foreground/85 transition-colors hover:bg-foreground/16 disabled:opacity-50"
+                >
+                  <CornerDownLeftIcon className="size-[15px]" />
+                </button>
               </TooltipTrigger>
-              <TooltipContent>{listening ? "Stop voice input" : "Voice input"}</TooltipContent>
+              <TooltipContent>Send the follow-up. It goes to the agent when this step finishes.</TooltipContent>
             </Tooltip>
-          ) : null}
-          {queueing && text.trim().length > 0 ? (
+          ) : inFlight && session ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="submit" size="icon-sm" variant="secondary" className="size-8 rounded-full" disabled={!canSend} aria-label="Queue message">
-                  <ArrowUpIcon />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Queue it. It sends when the agent finishes.</TooltipContent>
-            </Tooltip>
-          ) : null}
-          {inFlight && session ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
+                <button
                   type="button"
-                  size="icon-sm"
-                  className="size-8 rounded-full bg-primary text-primary-foreground shadow-none hover:bg-primary/90"
                   onClick={session.stopTurn}
                   aria-label="Stop the agent"
+                  className="flex size-[34px] items-center justify-center rounded-full bg-foreground/10 text-foreground/85 transition-colors hover:bg-foreground/16"
                 >
                   <span aria-hidden className="size-2.5 rounded-[2px] bg-current" />
-                </Button>
+                </button>
               </TooltipTrigger>
               <TooltipContent>Stop the agent</TooltipContent>
             </Tooltip>
           ) : text.trim().length > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="flex">
-                  <Button
-                    type="submit"
-                    size="icon-sm"
-                    className="size-8 rounded-full shadow-none bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary disabled:text-primary-foreground disabled:opacity-50"
-                    disabled={!canSend}
-                    aria-label="Send message"
-                  >
-                    <ArrowUpIcon />
-                  </Button>
-                </span>
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Send message"
+                  className="flex size-[34px] items-center justify-center rounded-full text-foreground/85 transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) disabled:opacity-50"
+                >
+                  <CornerDownLeftIcon className="size-4" />
+                </button>
               </TooltipTrigger>
               <TooltipContent>{preferences.enterToSend ? "Send (Enter). Shift Enter adds a new line." : `Send (${modKey} Enter). Enter adds a new line.`}</TooltipContent>
+            </Tooltip>
+          ) : preferences.voiceInput ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  aria-label={listening ? "Stop voice input" : "Start voice input"}
+                  aria-pressed={listening}
+                  className={cn(
+                    "flex size-[34px] items-center justify-center rounded-full text-foreground/85 transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow)",
+                    listening && "bg-wrong-soft text-wrong hover:bg-wrong-soft hover:text-wrong",
+                  )}
+                >
+                  {listening ? <SquareIcon className="size-3.5 fill-current" /> : <WaveformBars />}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{listening ? "Stop voice input" : "Voice input"}</TooltipContent>
             </Tooltip>
           ) : null}
         </div>
       </div>
       <div role="toolbar" aria-label="Chat options" className="flex min-h-6 flex-wrap items-center justify-between gap-x-4 gap-y-0.5 px-3 py-0 text-sm">
         {listening ? <span role="status" className="text-wrong">Listening</span> : null}
-        {context ? (
-          <NewChatDialog
-            trigger={
-              <button type="button" title={`Change the business or client — now chatting about ${context.name}`} aria-label={`Change the business or client — now chatting about ${context.name}`} className="max-w-56 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={inFlight}>
-                <AgentContextChip context={context} />
-              </button>
-            }
-          />
-        ) : null}
+        {context ? <ComposerBusinessContextButton context={context} disabled={inFlight} /> : null}
         {session ? <div className="ml-auto flex flex-wrap items-center gap-3">
           {session.ready && session.businessId !== null && session.conversationId && !(session.sessionInfo && session.sessionInfo.depth > 0) ? <AgentFollowups
             key={`${session.businessId}:${session.conversationId}`} businessId={session.businessId} conversationId={session.conversationId}

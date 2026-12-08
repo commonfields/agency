@@ -23,7 +23,8 @@ import { useSettings } from "@/components/settings-dialog"
 import { IssueStateBadge } from "@/components/status"
 import { Facts, Issues, type IssueState } from "@/lib/api"
 import { groupClaims } from "@/lib/issues"
-import { initial, markColor, sentenceCase } from "@/lib/format"
+import { BusinessLogo } from "@/components/business-logo"
+import { sentenceCase } from "@/lib/format"
 import { useApi } from "@/lib/use-api"
 import { cn } from "@/lib/utils"
 import { useWorkspace } from "@/lib/workspace"
@@ -148,8 +149,8 @@ function MenuSurface({ onClose }: { onClose: () => void }) {
         id: `business:${b.id}`,
         group: "Switch business",
         label: b.name,
-        icon: <span className={`mark-shine flex size-4 items-center justify-center rounded text-[0.5625rem] font-semibold ${markColor(b.name).bg} ${markColor(b.name).text}`}>{initial(b.name)}</span>,
-        run: go(`/businesses/${b.id}/agent`),
+        icon: <BusinessLogo name={b.name} websiteUrl={b.websiteUrl} iconUrl={b.iconUrl} size={16} />,
+        run: go(`/businesses/${b.id}/home`),
       })
     }
     if (bid) {

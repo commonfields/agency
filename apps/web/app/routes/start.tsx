@@ -7,7 +7,7 @@ export function RootRedirect() {
   const { businesses, businessesLoading, activeBusiness } = useWorkspace()
   if (businessesLoading) return null
   const target = activeBusiness ?? businesses[0]
-  return <Navigate to={target ? `/businesses/${target.id}/agent` : "/start"} replace />
+  return <Navigate to={target ? `/businesses/${target.id}/home` : "/start"} replace />
 }
 
 export function StartPage() {

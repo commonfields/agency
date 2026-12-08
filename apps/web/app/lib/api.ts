@@ -25,7 +25,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-export type Business = { id: string; name: string }
+export type Business = {
+  id: string
+  name: string
+  sample?: boolean
+  websiteUrl?: string | null
+  iconUrl?: string | null
+}
 
 export type Fact = {
   id: string

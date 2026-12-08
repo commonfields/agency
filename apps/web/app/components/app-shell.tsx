@@ -20,7 +20,6 @@ import {
   LogOutIcon,
   MessagesSquareIcon,
   PanelLeftIcon,
-  PlusIcon,
   SearchIcon,
   SettingsIcon,
   SparklesIcon,
@@ -29,6 +28,8 @@ import {
   FilmIcon,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { BusinessLogo } from "@/components/business-logo"
+import { BusinessPickerDialog } from "@/components/business-picker-dialog"
 import { NewChatDialog } from "@/components/new-chat-dialog"
 import { CommandPaletteProvider, useCommandPalette } from "@/components/command-palette"
 import { HeaderSlotContext } from "@/components/page"
@@ -44,13 +45,12 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useSettings } from "@/components/settings-dialog"
 import { rememberedEmail, usePreferences } from "@/lib/preferences"
 import { Agent, Auth, DECISIONS_CHANGED, Decisions } from "@/lib/api"
 import { toast } from "sonner"
-import { initial, markColor, relativeTime } from "@/lib/format"
+import { relativeTime } from "@/lib/format"
 import { ChatActivityProvider, chatPath, notifyAgentChats, useAgentChats, useArchivedChats, type MergedChat } from "@/lib/agent-chats"
 import { ProviderLogo } from "@/components/provider-logo"
 import { cn } from "@/lib/utils"
@@ -226,7 +226,7 @@ export function AppShell() {
         )}
       >
         <SidebarStateContext.Provider value={{ collapsed: sidebarCollapsed, inSheet: false }}>
-          <SidebarBody />
+          <SidebarBody onToggleSidebar={toggleSidebar} />
         </SidebarStateContext.Provider>
         {/* Drag to resize; double-click restores the default width */}
         {sidebarCollapsed ? null : (
@@ -266,24 +266,25 @@ export function AppShell() {
           <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <PanelLeftIcon />
           </Button>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="hidden md:inline-flex"
-                onClick={toggleSidebar}
-                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-              >
-                <PanelLeftIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Toggle sidebar (Ctrl B)</TooltipContent>
-          </Tooltip>
-          <ViewTabs />
+          {sidebarCollapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="hidden md:inline-flex"
+                  onClick={toggleSidebar}
+                  aria-label="Expand sidebar"
+                >
+                  <PanelLeftIcon />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Expand sidebar (⌘B)</TooltipContent>
+            </Tooltip>
+          ) : null}
           {minimal ? null : (
             <>
-              <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
+              {sidebarCollapsed ? <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" /> : null}
               <Breadcrumbs />
             </>
           )}
@@ -308,17 +309,7 @@ export function AppShell() {
   )
 }
 
-function useAgentView() {
-  const { activeBusiness } = useWorkspace()
-  const location = useLocation()
-  const { preferences } = usePreferences()
-  const base = activeBusiness ? `/businesses/${activeBusiness.id}` : null
-  const onOverview = base !== null && location.pathname === `${base}/overview`
-  const view = onOverview ? (new URLSearchParams(location.search).get("view") ?? preferences.landingView) : "today"
-  return location.pathname === "/agent" || (base !== null && location.pathname === `${base}/agent`) || (onOverview && view === "agent")
-}
-
-function SidebarBody() {
+function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
   const { collapsed } = useContext(SidebarStateContext)
   const { activeBusiness, overview, businesses } = useWorkspace()
   const { open } = useCommandPalette()
@@ -328,28 +319,33 @@ function SidebarBody() {
   const pathname = useLocation().pathname
   const general = pathname === "/agent"
   const waiting = useWaitingCount(pathname, activeBusiness?.id ?? null)
-  // The chat history shows archived chats instead while this is on, and the
-  // filter narrows both to one business.
   const [archived, setArchived] = useState(false)
   const [chatFilter, setChatFilter] = useState<string | null>(null)
 
   return (
     <>
       <div className={cn("flex shrink-0 flex-col gap-2 pt-2", collapsed ? "items-center px-1.5" : "px-2")}>
-        {general ? <div className="px-2 py-2 text-sm text-muted-foreground">{collapsed ? <MessagesSquareIcon className="size-4" /> : "General chat"}</div> : <BusinessSwitcher />}
-        <div className={cn("flex w-full items-center justify-between", collapsed && "flex-col gap-1")}>
-          <SearchButton onOpen={open} />
-          <div className={cn("flex items-center gap-0.5", collapsed && "flex-col gap-1")}>
-            <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} />
-            <ArchiveToggle on={archived} onToggle={() => setArchived(v => !v)} />
-            <NewChatDialog />
+        {!collapsed ? (
+          <div className="flex h-8 w-full items-center justify-end gap-0.5">
+            <SearchButton onOpen={open} />
+            {onToggleSidebar ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button type="button" variant="ghost" size="icon-sm" onClick={onToggleSidebar} aria-label="Collapse sidebar (⌘B)" className="hover:shadow-(--control-shadow)">
+                    <PanelLeftIcon className="size-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Collapse sidebar (⌘B)</TooltipContent>
+              </Tooltip>
+            ) : null}
           </div>
-        </div>
+        ) : null}
+        {general ? <div className="px-2 py-2 text-sm text-muted-foreground">{collapsed ? <MessagesSquareIcon className="size-4" /> : "General chat"}</div> : <BusinessSwitcher />}
       </div>
 
       <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto py-4", collapsed ? "px-1.5" : "px-2")}>
-        <SidebarGroup label="Workspace">
-          <SidebarLink to={base ? `${base}/agent` : "/agent"} icon={<HomeIcon />} label="Home" end />
+        <div className="flex flex-col gap-px">
+          <SidebarLink to={base ? `${base}/home` : "/agent"} icon={<HomeIcon />} label="Home" end />
           {base ? <>
             <SidebarLink to={`${base}/campaigns`} icon={<BriefcaseIcon />} label="Campaigns" />
             <SidebarLink to={`${base}/results`} icon={<ChartColumnIcon />} label="Overview" end />
@@ -359,23 +355,35 @@ function SidebarBody() {
             <SidebarLink to={`${base}/channels`} icon={<PlugIcon />} label="Channels" />
             {!collapsed ? (
               <details className="pt-1" open={pathname.startsWith(`${base}/library`) || pathname.startsWith(`${base}/ugc`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`) || pathname.startsWith(`${base}/workflows`)}>
-                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
-                  <ChevronRightIcon className="size-3.5 transition-transform [[open]>summary>&]:rotate-90" />
+                <summary className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground">
+                  <ChevronRightIcon className="size-3 transition-transform [[open]>summary>&]:rotate-90" />
                   More tools
                 </summary>
-                <div className="mt-0.5 space-y-0.5">
+                <div className="mt-0.5 space-y-px">
+                  <SidebarLink to={`${base}/ai-search`} icon={<SparklesIcon />} label="AI Reach" count={attention} />
+                  <SidebarLink to={`${base}/ugc`} icon={<FilmIcon />} label="Library" />
                   <SidebarLink to={`${base}/prospects`} icon={<UserRoundIcon />} label="Prospects" />
-                  <SidebarLink to={`${base}/ugc`} icon={<FilmIcon />} label="Creator Ads" />
-                  <SidebarLink to={`${base}/ai-search`} icon={<SparklesIcon />} label="AI visibility" />
                   <SidebarLink to={`${base}/workflows`} icon={<GaugeIcon />} label="Workflows" />
-                  <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Library" />
-                  <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" count={attention} />
+                  <SidebarLink to={`${base}/library`} icon={<LibraryIcon />} label="Files & Facts" />
+                  <SidebarLink to={`${base}/issues`} icon={<CircleAlertIcon />} label="AI answers" />
                 </div>
               </details>
             ) : null}
           </> : null}
-        </SidebarGroup>
-        <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} />
+        </div>
+        <div className="flex flex-col gap-1">
+          {!collapsed ? (
+            <div className="flex items-center justify-between px-2 pb-0.5">
+              <span className="text-xs font-medium text-muted-foreground">Chats</span>
+              <div className="flex items-center gap-0.5">
+                <ChatFilterButton businesses={businesses} filter={chatFilter} onChange={setChatFilter} />
+                <ArchiveToggle on={archived} onToggle={() => setArchived(v => !v)} />
+                <NewChatDialog />
+              </div>
+            </div>
+          ) : null}
+          <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} />
+        </div>
       </nav>
 
       <div className={cn("flex shrink-0 items-center justify-between gap-1 py-2", collapsed ? "flex-col px-1.5" : "px-2")}>
@@ -420,7 +428,7 @@ export function ChatItem({ c, active }: { c: MergedChat; active: boolean }) {
   const shown = [...providers.filter(p => p !== now), ...(now ? [now] : [])].slice(-3)
   return (
     <span className="flex w-full min-w-0 items-center gap-2.5">
-      <ChatAvatar name={c.businessId === null ? null : c.businessName} />
+      <ChatAvatar name={c.businessId === null ? null : c.businessName} businessId={c.businessId} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn("truncate text-[0.8125rem] leading-5", active && "font-medium")}>{c.title || "New chat"}</span>
         {c.working ? (
@@ -450,10 +458,12 @@ export function ChatItem({ c, active }: { c: MergedChat; active: boolean }) {
 
 // The business's mark, or a chat glyph for a general chat, sized for a
 // two-line row.
-function ChatAvatar({ name }: { name: string | null }) {
-  if (name) return <BusinessMark name={name} className="size-7 rounded-lg text-[0.6875rem]" />
+function ChatAvatar({ name, businessId }: { name: string | null; businessId: string | null }) {
+  const { businesses } = useWorkspace()
+  const biz = businessId ? businesses.find((b) => b.id === businessId) : null
+  if (name) return <BusinessLogo name={name} websiteUrl={biz?.websiteUrl} iconUrl={biz?.iconUrl} size={24} />
   return (
-    <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-sidebar-accent text-muted-foreground">
+    <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-sidebar-accent text-muted-foreground">
       <MessagesSquareIcon className="size-3.5" />
     </span>
   )
@@ -478,7 +488,7 @@ function ArchiveToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) 
 // filter is on. Businesses are read straight from the workspace, so the
 // menu mirrors the switcher.
 function ChatFilterButton({ businesses, filter, onChange }: {
-  businesses: ReadonlyArray<{ id: string; name: string }>
+  businesses: ReadonlyArray<{ id: string; name: string; websiteUrl?: string | null; iconUrl?: string | null }>
   filter: string | null
   onChange: (id: string | null) => void
 }) {
@@ -506,7 +516,7 @@ function ChatFilterButton({ businesses, filter, onChange }: {
         {businesses.length ? <DropdownMenuSeparator /> : null}
         {businesses.map(b => (
           <DropdownMenuItem key={b.id} className="rounded-md" onSelect={() => onChange(b.id)}>
-            <BusinessMark name={b.name} className="size-6 text-xs" />
+            <BusinessLogo name={b.name} websiteUrl={b.websiteUrl} iconUrl={b.iconUrl} size={18} />
             <span className="min-w-0 truncate">{b.name}</span>
             {filter === b.id ? <CheckIcon className="ml-auto text-foreground" /> : null}
           </DropdownMenuItem>
@@ -649,16 +659,6 @@ function useWaitingCount(pathname: string, businessId: string | null) {
   return count
 }
 
-function SidebarGroup({ label, children }: { label: string; children: ReactNode }) {
-  const { collapsed } = useContext(SidebarStateContext)
-  return (
-    <div className="flex flex-col">
-      {collapsed ? null : <div className="px-2 pb-1 text-sm font-medium text-muted-foreground">{label}</div>}
-      <div className="flex flex-col gap-px">{children}</div>
-    </div>
-  )
-}
-
 function SearchButton({ onOpen }: { onOpen: () => void }) {
   return (
     <Tooltip>
@@ -670,33 +670,6 @@ function SearchButton({ onOpen }: { onOpen: () => void }) {
       </TooltipTrigger>
       <TooltipContent side="right">Find (F)</TooltipContent>
     </Tooltip>
-  )
-}
-
-// Header tabs share the route-derived view with the sidebar content.
-function ViewTabs() {
-  const { activeBusiness } = useWorkspace()
-  const general = useLocation().pathname === "/agent"
-  const nav = useNavigate()
-  const agent = useAgentView()
-  const view = agent ? "agent" : "today"
-  if (!activeBusiness || general) return null
-  const base = `/businesses/${activeBusiness.id}`
-  const trigger = "h-full min-h-0 self-stretch rounded-[5px] px-2.5 text-xs text-muted-foreground hover:text-foreground data-[state=active]:bg-control data-[state=active]:text-foreground data-[state=active]:shadow-(--control-shadow)"
-  return (
-    <Tabs
-      className="shrink-0"
-      value={view}
-      onValueChange={(v) => {
-        if (v === view) return
-        nav(v === "agent" ? `${base}/agent` : `${base}/inbox`)
-      }}
-    >
-      <TabsList aria-label="Workspace view" className="grid h-7 w-auto grid-cols-2 items-stretch gap-0.5 rounded-[7px] bg-sidebar p-0.5 shadow-(--track-inner)">
-        <TabsTrigger value="agent" className={trigger}>Agent</TabsTrigger>
-        <TabsTrigger value="today" className={trigger}>Workspace</TabsTrigger>
-      </TabsList>
-    </Tabs>
   )
 }
 
@@ -715,8 +688,8 @@ function SidebarLink({ to, icon, label, count, end }: { to: string; icon: ReactN
       to={to}
       aria-current={isActive ? "page" : undefined}
       className={cn(
-        "group/link relative flex h-9 items-center gap-2 rounded-md text-base outline-none transition-[background-color,box-shadow] hover:bg-sidebar-accent/70 hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5 [&_svg]:shrink-0",
-        collapsed ? "w-9 justify-center" : "px-2",
+        "group/link relative flex h-[34px] items-center gap-2.5 rounded-[7px] text-sm outline-none transition-[background-color,box-shadow] hover:bg-sidebar-accent/70 hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-4 [&_svg]:shrink-0",
+        collapsed ? "w-9 justify-center" : "px-2.5",
         isActive
           ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-(--control-shadow) [&_svg]:text-primary-ink"
           : "[&_svg]:text-muted-foreground",
@@ -744,68 +717,53 @@ function SidebarLink({ to, icon, label, count, end }: { to: string; icon: ReactN
   )
 }
 
-function BusinessMark({ name, className }: { name: string | null; className?: string }) {
-  const color = name ? markColor(name) : { bg: "bg-primary", text: "text-primary-foreground" }
-  return (
-    <span
-      className={cn(
-        "mark-shine flex size-6 shrink-0 items-center justify-center rounded-md text-xs font-semibold",
-        color.bg,
-        color.text,
-        className,
-      )}
-    >
-      {name ? initial(name) : <Building2Icon className="size-4" />}
-    </span>
-  )
-}
-
 function BusinessSwitcher() {
   const { collapsed } = useContext(SidebarStateContext)
   const { businesses, activeBusiness } = useWorkspace()
   const nav = useNavigate()
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            className={cn(
-              "flex items-center gap-2 rounded-md text-left outline-none transition-[background-color,box-shadow] hover:bg-accent hover:text-accent-foreground hover:shadow-(--control-shadow) focus-visible:ring-[3px] focus-visible:ring-ring data-[state=open]:bg-accent data-[state=open]:text-accent-foreground data-[state=open]:shadow-(--control-shadow)",
-              collapsed ? "size-9 justify-center" : "min-h-11 w-full px-1.5 py-1",
-            )}
-            aria-label="Switch business"
-          >
-            <BusinessMark name={activeBusiness?.name ?? null} className="size-7 text-xs" />
-            {collapsed ? null : (
-              <>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-foreground">{activeBusiness?.name ?? "OpenRecord"}</span>
-                  <span className="block truncate text-[0.625rem] text-muted-foreground">
-                    {activeBusiness ? "Business" : "Choose a business"}
-                  </span>
-                </span>
-                <ChevronsUpDownIcon className="size-4 text-muted-foreground" />
-              </>
-            )}
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" side={collapsed ? "right" : "bottom"} sideOffset={8} className={SIDEBAR_MENU_CONTENT}>
-          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Businesses</DropdownMenuLabel>
-          {businesses.map((b) => (
-            <DropdownMenuItem key={b.id} className={SIDEBAR_MENU_ITEM} onSelect={() => nav(`/businesses/${b.id}/agent`)}>
-              <BusinessMark name={b.name} className="size-6 text-xs" />
-              <span className="truncate">{b.name}</span>
-              {activeBusiness?.id === b.id ? <CheckIcon className="ml-auto text-foreground" /> : null}
-            </DropdownMenuItem>
-          ))}
-          {businesses.length > 0 ? <DropdownMenuSeparator /> : null}
-          <DropdownMenuItem className={SIDEBAR_MENU_ITEM} onSelect={() => nav("/start")}>
-            <PlusIcon />
-            New business
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <button
+        type="button"
+        onClick={() => setPickerOpen(true)}
+        aria-expanded={pickerOpen}
+        className={cn(
+          "flex items-center gap-2 rounded-[6px] text-left outline-none transition-[background-color,box-shadow] hover:bg-accent/70 focus-visible:ring-[3px] focus-visible:ring-ring",
+          collapsed ? "size-9 justify-center" : "h-11 w-full px-2.5",
+          pickerOpen && "bg-accent shadow-(--control-shadow)",
+        )}
+        aria-label="Switch business"
+      >
+        <BusinessLogo
+          name={activeBusiness?.name ?? null}
+          websiteUrl={activeBusiness?.websiteUrl}
+          iconUrl={activeBusiness?.iconUrl}
+          size={collapsed ? 22 : 24}
+        />
+        {collapsed ? null : (
+          <>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium text-foreground">{activeBusiness?.name ?? "OpenRecord"}</span>
+              <span className="block truncate text-[11px] text-muted-foreground">
+                {activeBusiness ? "Business" : "Choose a business"}
+              </span>
+            </span>
+            <ChevronsUpDownIcon className="size-4 shrink-0 text-muted-foreground" />
+          </>
+        )}
+      </button>
+      <BusinessPickerDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        businesses={businesses}
+        activeBusinessId={activeBusiness?.id ?? null}
+        mode="workspace"
+        onSelectBusiness={(b) => nav(`/businesses/${b.id}/home`)}
+        onManageBusinesses={() => nav("/clients")}
+        onAddBusiness={() => nav("/start")}
+      />
     </>
   )
 }

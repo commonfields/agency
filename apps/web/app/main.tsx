@@ -15,6 +15,7 @@ import { RequireAuth } from "@/lib/session"
 import { WorkspaceProvider } from "@/lib/workspace"
 import { SignIn, SignUp } from "./routes/auth"
 import { Home } from "./routes/home"
+import { BusinessHomePage } from "./routes/business-home"
 import { AgentPage, BusinessLayout, Overview, ResultsPage } from "./routes/business"
 import { ChannelsPage } from "./routes/channels"
 import { RootRedirect, StartPage } from "./routes/start"
@@ -92,7 +93,8 @@ function App() {
             <Route path="/clients/:id/discovery/report" element={<ClientDiscoveryReportPage />} />
             <Route path="/businesses" element={<Home />} />
             <Route path="/businesses/:id" element={<BusinessLayout />}>
-              <Route index element={<Navigate to="agent" replace />} />
+              <Route index element={<Navigate to="home" replace />} />
+              <Route path="home" element={<BusinessHomePage />} />
               <Route path="agent" element={<AgentPage />} />
               <Route path="channels" element={<ChannelsPage />} />
               <Route path="inbox" element={<BusinessInboxPage />} />
