@@ -21,7 +21,7 @@ const LAZY_WRITE_SCHEMA_BYTES = 600
 /** Tools nearly every chat needs keep their real schema on the card, whatever its size. */
 const ALWAYS_INLINE = new Set(["leave_blank", "read_artifact"])
 const READS = new Set(CAPABILITY_MANIFESTS.filter(m => m.sideEffect === "none").map(m => m.id))
-const CARD_SENTENCE_CHARS = 200
+const CARD_SENTENCE_CHARS = 140
 const MAX_DETAILS = 6
 
 const NEAR_MISS = new Map(CAPABILITY_MANIFESTS.map(m => [m.id, m.whenNotToUse]))

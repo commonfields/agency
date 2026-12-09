@@ -164,7 +164,7 @@ export const readCampaignDistribution = (ctx: Pick<ToolContext, "accountId" | "b
     JOIN marketing_campaigns c ON c.id=r.campaign_id AND c.business_id=r.business_id
     JOIN account_actions a ON a.id=d.account_action_id AND a.account_id=${ctx.accountId}
     WHERE d.business_id=${ctx.businessId} AND r.campaign_id=${campaignId} ORDER BY d.created_at DESC LIMIT 30`
-  const emailRows = yield* sql`SELECT d.task_id,d.run_id,d.tracked_url,d.artifact_binding_id,m.id,m.prospect_id,m.recipient,m.sender,m.subject,m.status,m.approved_at,m.sent_at,m.delivered_at,m.failure
+  const emailRows = yield* sql`SELECT d.task_id,d.run_id,d.tracked_url,d.artifact_binding_id,m.id,m.prospect_id,m.recipient,m.sender,m.subject,m.status,m.approved_at,m.attempted_at,m.last_checked_at,m.failure
     FROM marketing_campaign_email_deliveries d JOIN marketing_campaign_runs r ON r.id=d.run_id AND r.business_id=d.business_id
     JOIN outreach_messages m ON m.id=d.outreach_message_id AND m.business_id=d.business_id
     WHERE d.business_id=${ctx.businessId} AND r.campaign_id=${campaignId} ORDER BY d.created_at DESC LIMIT 50`
@@ -178,7 +178,8 @@ export const readCampaignDistribution = (ctx: Pick<ToolContext, "accountId" | "b
     emailDeliveries: emailRows.map(r => ({ runId: String(r["run_id"]), taskId: String(r["task_id"]), messageId: String(r["id"]),
       prospectId: String(r["prospect_id"]), bindingId: String(r["artifact_binding_id"]), recipient: String(r["recipient"]), sender: String(r["sender"]),
       subject: String(r["subject"]), status: String(r["status"]), trackedUrl: String(r["tracked_url"]), approvedAt: r["approved_at"],
-      sentAt: r["sent_at"], deliveredAt: r["delivered_at"], failure: r["failure"] })),
+      // Attempt and check times do not establish when a provider sent or delivered the email.
+      attemptedAt: r["attempted_at"], lastCheckedAt: r["last_checked_at"], sentAt: null, deliveredAt: null, failure: r["failure"] })),
     statisticsStatus: posts.status, note: "Delivery is provider read-back, not business impact. LinkedIn company pages have lifetime organic statistics; member profiles do not. Read read_campaign_results for tagged GA4 sessions, key events and Stripe revenue. Platform attribution is descriptive, never causal lift or qualified customers." }
 })
 
