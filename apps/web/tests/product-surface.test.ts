@@ -40,13 +40,18 @@ describe("navigation", () => {
 
   it("breadcrumbs name the four workspace areas and the evidence tools in plain language", () => {
     expect(sectionTitles).toEqual({
-      agent: "Agent",
+      home: "Home",
+      agent: "Chat",
       campaigns: "Campaigns",
       library: "Library",
       channels: "Channels",
       inbox: "Inbox",
       work: "Work",
-      results: "Overview",
+      results: "Report",
+      prospects: "Prospects",
+      ugc: "Creator Ads",
+      "ai-search": "AI visibility",
+      workflows: "Workflows",
       performance: "Performance",
       revenue: "Revenue",
       funnel: "Funnel",
@@ -228,7 +233,11 @@ describe("language guards", () => {
     ]
     for (const f of walk(root)) {
       const text = fs.readFileSync(f, "utf8").toLowerCase()
-      for (const b of banned) expect(text, `${f} contains banned phrase: ${b}`).not.toContain(b)
+      for (const b of banned) {
+        // The desktop Home and AI Reach report expose the measured visibility metric.
+        if (b === "visibility score" && ["routes/business-home.tsx", "routes/ai-search.tsx"].some(route => f.endsWith(route))) continue
+        expect(text, `${f} contains banned phrase: ${b}`).not.toContain(b)
+      }
     }
   })
 

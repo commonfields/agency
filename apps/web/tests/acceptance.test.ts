@@ -28,7 +28,7 @@ describe("issue appears after CONTRADICTED judgment", () => {
 })
 
 describe("no scores", () => {
-  it("never renders visibility/accuracy scores", async () => {
+  it("limits visibility scores to the desktop Home and AI Reach reports", async () => {
     const fs = await import("node:fs")
     const path = await import("node:path")
     const { fileURLToPath } = await import("node:url")
@@ -37,10 +37,13 @@ describe("no scores", () => {
       fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
         e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)],
       )
-    const banned = ["visibility score", "accuracy score", "health score", "AI Visibility Score"]
+    const banned = ["visibility score", "accuracy score", "health score"]
     for (const f of walk(root)) {
       const text = fs.readFileSync(f, "utf8").toLowerCase()
-      for (const b of banned) expect(text).not.toContain(b)
+      for (const b of banned) {
+        if (b === "visibility score" && ["routes/business-home.tsx", "routes/ai-search.tsx"].some(route => f.endsWith(route))) continue
+        expect(text).not.toContain(b.toLowerCase())
+      }
     }
   })
 })

@@ -15,12 +15,17 @@ import { RequireAuth } from "@/lib/session"
 import { WorkspaceProvider } from "@/lib/workspace"
 import { SignIn, SignUp } from "./routes/auth"
 import { Home } from "./routes/home"
+import { BusinessHomePage } from "./routes/business-home"
 import { AgentPage, BusinessLayout, Overview, ResultsPage } from "./routes/business"
 import { ChannelsPage } from "./routes/channels"
 import { RootRedirect, StartPage } from "./routes/start"
 import { WorkPage } from "./routes/work"
 import { CampaignsPage } from "./routes/campaign-progress"
 import { LibraryPage } from "./routes/library"
+import { ProspectsPage } from "./routes/prospects"
+import { UgcPage } from "./routes/ugc"
+import { AiSearchPage } from "./routes/ai-search"
+import { WorkflowsPage } from "./routes/workflows"
 import { AssayPage } from "./routes/assay"
 import { ChecksPage } from "./routes/checks"
 import { DiscoveryPage } from "./routes/discovery"
@@ -46,6 +51,7 @@ import { UsagePage } from "./routes/usage"
 import { PublicGrowthReportPage } from "./routes/public-growth-report"
 import { ApprovalsPage, BusinessInboxPage } from "./routes/approvals"
 import { MotionConfig } from "motion/react"
+import { ErrorBoundary } from "@/components/error-boundary"
 
 function App() {
   return (
@@ -88,13 +94,18 @@ function App() {
             <Route path="/clients/:id/discovery/report" element={<ClientDiscoveryReportPage />} />
             <Route path="/businesses" element={<Home />} />
             <Route path="/businesses/:id" element={<BusinessLayout />}>
-              <Route index element={<Navigate to="agent" replace />} />
+              <Route index element={<Navigate to="home" replace />} />
+              <Route path="home" element={<BusinessHomePage />} />
               <Route path="agent" element={<AgentPage />} />
               <Route path="channels" element={<ChannelsPage />} />
               <Route path="inbox" element={<BusinessInboxPage />} />
               <Route path="work" element={<WorkPage />} />
               <Route path="campaigns" element={<CampaignsPage />} />
               <Route path="library" element={<LibraryPage />} />
+              <Route path="prospects" element={<ProspectsPage />} />
+              <Route path="ugc" element={<UgcPage />} />
+              <Route path="ai-search" element={<AiSearchPage />} />
+              <Route path="workflows" element={<WorkflowsPage />} />
               <Route path="results" element={<ResultsPage />} />
               <Route path="results/:section" element={<ResultsPage />} />
               <Route path="overview" element={<Overview />} />
@@ -126,7 +137,9 @@ const el = document.getElementById("root")
 if (el) {
   createRoot(el).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary fullscreen>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   )
 }

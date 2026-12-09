@@ -58,10 +58,32 @@ export interface ExperimentLedger {
   readonly experiments: ReadonlyArray<ExperimentLedgerEntry>
 }
 
+export interface CalendarItem {
+  readonly id: string
+  readonly kind: string
+  readonly provider: string
+  readonly status: string
+  readonly summary: string
+  readonly scheduledFor: string | null
+}
+
+export interface ContentCalendar {
+  readonly items: ReadonlyArray<CalendarItem>
+  readonly campaignItems: ReadonlyArray<{ readonly campaignId: string; readonly campaignTitle: string; readonly kind: string; readonly title: string; readonly date: string }>
+  readonly unscheduled: ReadonlyArray<CalendarItem>
+}
+
 export const Campaigns = {
   list: (businessId: string) => api<{ campaigns: Campaign[] }>(`/api/businesses/${encodeURIComponent(businessId)}/campaigns`),
   weeklyBrief: (businessId: string) => api<WeeklyGrowthBrief>(`/api/businesses/${encodeURIComponent(businessId)}/weekly-growth-brief`),
   experimentLedger: (businessId: string) => api<ExperimentLedger>(`/api/businesses/${encodeURIComponent(businessId)}/experiment-ledger`),
+  calendar: (businessId: string, fromIso: string, toIso: string) =>
+    api<ContentCalendar>(`/api/businesses/${encodeURIComponent(businessId)}/calendar?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`),
+  approvePlanned: (businessId: string, actionIds: ReadonlyArray<string>) =>
+    api<{ approved: string[]; skipped: Array<{ id: string; reason: string }> }>(
+      `/api/businesses/${encodeURIComponent(businessId)}/calendar/approve`,
+      { method: "POST", body: JSON.stringify({ actionIds }) },
+    ),
   approveBundle: (businessId: string, campaignId: string) =>
     api<{ approved: Array<{ kind: string; id: string }>; skipped: Array<{ kind: string; id: string; reason: string }> }>(
       `/api/businesses/${encodeURIComponent(businessId)}/campaigns/${encodeURIComponent(campaignId)}/bundle/approve`,

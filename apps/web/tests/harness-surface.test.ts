@@ -29,9 +29,9 @@ describe("agent workspace presentation", () => {
   it("keeps restored local chat controls alongside cloud features", () => {
     const chat = agentChat()
     const menu = chat.slice(chat.indexOf('{menuOpen ? ('), chat.indexOf('<DropdownMenu>', chat.indexOf('{menuOpen ? (')))
-    expect(menu).not.toContain("c.icon")
+    expect(menu).toContain("c.icon")
     expect(menu).not.toContain("BookOpenIcon")
-    expect(menu).not.toContain("c.description")
+    expect(menu).toContain("c.description")
     expect(chat).toContain("conversationProposals(proposals, messages)")
     expect(chat).toContain("Accepted drafts · {session.keptDrafts.length} · View")
     expect(chat).toContain('aria-label="Resize agent panel"')
@@ -73,26 +73,18 @@ describe("agent workspace presentation", () => {
 
   it("separates chat history from Work navigation and keeps header tabs compact", () => {
     const shell = read("../app/components/app-shell.tsx")
-    const sidebar = shell.slice(shell.indexOf("function SidebarBody()"), shell.indexOf("const CHATS_SHOWN"))
-    expect(sidebar.includes("{agent ? <ChatHistory archived={archived} filter={chatFilter} onLeaveArchive={() => setArchived(false)} /> : <>")).toBe(true)
-    expect(sidebar.includes('label="Agent"')).toBe(false)
-    for (const label of ["Inbox", "Channels", "Overview"]) {
-      expect(sidebar.includes(`label="${label}"`)).toBe(true)
+    const sidebar = shell.slice(shell.indexOf("function SidebarBody("), shell.indexOf("// One history row"))
+    expect(sidebar).toContain('<ChatHistory archived={archived} filter={chatFilter} status={chatStatus}')
+    for (const label of ["Channels", "Report"]) {
+      expect(sidebar).toContain(`label="${label}"`)
     }
+    expect(shell).toContain('aria-label={waiting > 0 ? `Inbox, ${waiting} waiting` : "Inbox"}')
     expect(sidebar).not.toContain('label="Work"')
     for (const label of ["Clients", "All businesses"]) expect(sidebar.includes(`label="${label}"`)).toBe(false)
-    const tabs = shell.slice(shell.indexOf("function ViewTabs("), shell.indexOf("function SidebarLink("))
-    // Compact 28px tabs; the active one is a raised control, like Settings.
-    expect(tabs.includes("h-full min-h-0 self-stretch rounded-[5px]")).toBe(true)
-    expect(tabs.includes("grid h-7 w-auto")).toBe(true)
-    expect(tabs.includes("data-[state=active]:bg-control data-[state=active]:text-foreground data-[state=active]:shadow-(--control-shadow)")).toBe(true)
-    expect(tabs.includes("data-[state=active]:shadow-(--card-shadow)")).toBe(false)
-    expect(sidebar.indexOf('label="Overview"')).toBeLessThan(sidebar.indexOf('label="Channels"'))
-    expect(sidebar.includes("<ViewTabs")).toBe(false)
+    expect(sidebar.indexOf('label="Report"')).toBeLessThan(sidebar.indexOf('label="Channels"'))
     const header = shell.slice(shell.indexOf("<header"), shell.indexOf("</header>"))
-    expect(header.includes("<ViewTabs />")).toBe(true)
-    expect(header.indexOf("<ViewTabs />")).toBeLessThan(header.indexOf("<Breadcrumbs />"))
-    expect(tabs.includes("rounded-full")).toBe(false)
+    expect(header).toContain("<Breadcrumbs />")
+    expect(header).not.toContain("<ViewTabs />")
   })
 
   it("starts a separate sidebar chat without deleting the current conversation", () => {
@@ -110,34 +102,30 @@ describe("agent workspace presentation", () => {
 
   it("uses readable sidebar navigation and a plain account control", () => {
     const shell = read("../app/components/app-shell.tsx")
-    expect(shell.includes("group/link relative flex h-9 items-center gap-2 rounded-md text-base")).toBe(true)
+    expect(shell.includes("group/link relative flex h-[34px] items-center gap-2.5 rounded-[7px] text-sm")).toBe(true)
     const account = shell.slice(shell.indexOf("function AccountMenu()"))
-    const trigger = account.slice(0, account.indexOf("</DropdownMenuTrigger>"))
-    expect(trigger.includes("rounded-md text-left text-base")).toBe(true)
-    expect(trigger.includes("border-sidebar-border")).toBe(false)
-    expect(trigger.includes("shadow-(--card-shadow)")).toBe(false)
-    expect(trigger.includes("bg-card")).toBe(false)
-    expect(account.includes("min-h-16 w-full px-2.5 py-4")).toBe(true)
-    expect(account.includes('aria-label="Account menu"')).toBe(true)
+    expect(account).toContain('aria-label="Settings"')
+    expect(account).toContain('openSettings("general")')
+    expect(account).not.toContain("bg-card")
   })
 
   it("keeps the narrow composer low and multiline controls at the bottom without a scrollbar", () => {
     const chat = agentChat()
     expect(chat.includes("max-w-6xl")).toBe(false)
     expect(chat.includes('max-w-(--chat-max-width) shrink-0", compact ? "px-3 pb-1" : "px-4 pb-1 sm:px-6"')).toBe(true)
-    expect(chat.includes("rounded-[10px] bg-card px-3 py-2 shadow-(--control-shadow)")).toBe(true)
+    expect(chat.includes("rounded-[26px] border border-border bg-card p-1.5 shadow-(--control-shadow)")).toBe(true)
     expect(chat.includes("focus-within:shadow-(--card-shadow-focus)")).toBe(false)
-    expect(chat.includes("relative flex min-h-12 cursor-text")).toBe(true)
+    expect(chat.includes("relative flex min-h-[46px] cursor-text")).toBe(true)
     expect(chat.includes("cursor-text items-end")).toBe(true)
-    expect(chat.includes("items-end gap-3 rounded-[10px]")).toBe(true)
-    expect(chat.includes("size-8 shrink-0 self-end")).toBe(true)
+    expect(chat.includes("items-end gap-2 rounded-[26px]")).toBe(true)
+    expect(chat.includes("size-[34px] shrink-0 self-end")).toBe(true)
     expect(chat.includes("flex shrink-0 self-end items-center")).toBe(true)
     expect(chat.includes("overflow-y-auto")).toBe(true)
     // The field itself is the Tiptap editor, in its own file.
     const editor = read("../app/components/composer-editor.tsx")
     expect(editor.includes("[scrollbar-width:none] [&::-webkit-scrollbar]:hidden")).toBe(true)
     expect(editor.includes("max-h-48 min-h-6")).toBe(true)
-    expect(chat.includes("disabled:bg-primary disabled:text-primary-foreground disabled:opacity-50")).toBe(true)
+    expect(chat).toContain("disabled:opacity-50")
     expect(chat.includes("disabled={!canSend}")).toBe(true)
   })
 
@@ -500,10 +488,9 @@ describe("composer model selector and stop control", () => {
 
   it("shows a stop button wired to the session cancel, replacing send in flight", () => {
     const chat = agentChat()
-    const stop = chat.slice(chat.indexOf("{inFlight && session ? ("), chat.indexOf(") : text.trim().length > 0 ? ("))
-    // The same filled circle as Send, with a centered square, so the two swap in place.
-    expect(stop).toContain("size-8 rounded-full bg-primary text-primary-foreground")
-    expect(stop.includes("text-foreground "), "page text color must not override the stop icon contrast").toBe(false)
+    const stop = chat.slice(chat.indexOf('onClick={session.stopTurn}'), chat.indexOf('<TooltipContent>Stop the agent'))
+    expect(stop).toContain("rounded-full bg-foreground/10 text-foreground/85")
+    expect(stop).toContain("bg-current")
     expect(chat).toContain('aria-label="Stop the agent"')
     expect(chat).toContain("stopTurn")
     expect(chat).toContain("Agent.cancel")
@@ -537,8 +524,8 @@ describe("composer model selector and stop control", () => {
     expect(chat).not.toContain('aria-label="Delete conversation"')
     expect(chat).not.toContain('aria-label="Start a new conversation"')
     expect(chat).toContain("<LiveTrace progress=")
-    expect(read("../app/components/agent-trace.tsx")).toContain('<span className="thinking">{working ? "Working" : "Thinking"} for {elapsed(now - progress.startedAt)}</span>')
-    expect(chat).toContain("text-base leading-relaxed whitespace-pre-wrap")
+    expect(read("../app/components/agent-trace.tsx")).toContain('role="status" aria-live="polite"')
+    expect(chat).toContain("whitespace-pre-wrap")
     expect(chat).toContain("provider: r.provider")
     expect(chat).toContain("model: r.requestedModel")
     expect(chat).toContain("toDisplayMessages")

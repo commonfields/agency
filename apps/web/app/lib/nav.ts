@@ -23,13 +23,18 @@ export const workspaceNav = (base: string): WorkspaceNavItem[] => [
 // Breadcrumb names. The four workspace areas come first; the specialist
 // evidence tools keep their routes but read in plain language.
 export const sectionTitles: Record<string, string> = {
-  agent: "Agent",
+  home: "Home",
+  agent: "Chat",
   channels: "Channels",
   inbox: "Inbox",
   work: "Work",
   campaigns: "Campaigns",
   library: "Library",
-  results: "Overview",
+  prospects: "Prospects",
+  ugc: "Creator Ads",
+  "ai-search": "AI visibility",
+  workflows: "Workflows",
+  results: "Report",
   performance: "Performance",
   revenue: "Revenue",
   funnel: "Funnel",

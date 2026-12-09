@@ -1,29 +1,46 @@
-import { renderToStaticMarkup } from "react-dom/server"
-import { MemoryRouter } from "react-router"
 import { describe, expect, it } from "vitest"
-import { issueInboxItem } from "@/routes/approvals"
-import type { IssueWithEvidence } from "@/lib/api"
+import { approveCall, blocked, declineCall, parseDecision, parseDecisions } from "@/lib/decisions"
 
-const issue = (state: IssueWithEvidence["state"]): IssueWithEvidence => ({
-  claim_id: "claim", observation_id: "observation", state, claim_text: "Example claim", answer_text: "Example answer", question_prompt: "Example question",
-  verdict: null, notes: null, provider: "test", observed_model: null, collected_at: "2026-11-01T00:00:00Z", facts: [], citation_evidence: [],
-})
+const business = { id: "business", name: "Example" }
+const decision = (type: string, field: string, payload: Record<string, unknown>) => {
+  const result = parseDecision({ type, business, [field]: payload })
+  if (!result) throw new Error(`Missing decision: ${type}`)
+  return result
+}
 
-describe("AI answers in the inbox", () => {
-  it("shows an unreviewed answer without calling it wrong and links to its review", () => {
-    const item = issueInboxItem("business", issue("NEEDS_REVIEW"))
-    const markup = renderToStaticMarkup(<MemoryRouter>{item.detail}</MemoryRouter>)
-    expect(item.summary).toBe("AI answer · Needs review")
-    expect(markup).toContain("Example answer")
-    expect(markup).toContain("No sources were linked")
-    expect(markup).toContain("/observations/observation?claim=claim")
-    expect(markup).not.toContain("Marked wrong")
+describe("desktop Inbox decisions", () => {
+  it("renders campaign reviews without assuming a proposal payload", () => {
+    const d = decision("CAMPAIGN_REVIEW", "review", { id: "review", campaignTitle: "Launch", verdict: "CHANGE", summary: "Revise the offer" })
+    expect(d.title).toBe("Launch")
+    expect(d.label).toBe("Campaign review")
+    expect(d.sections.some(s => s.text === "Revise the offer")).toBe(true)
+    expect(approveCall(d, null)).toEqual(["/api/businesses/business/campaign-reviews/review/approve", {}])
+    expect(declineCall(d, null)).toEqual(["/api/businesses/business/campaign-reviews/review/reject", {}])
   })
 
-  it("links reviewed issues to their evidence", () => {
-    const item = issueInboxItem("business", issue("WRONG"))
-    const markup = renderToStaticMarkup(<MemoryRouter>{item.detail}</MemoryRouter>)
-    expect(item.summary).toBe("AI answer · Marked wrong")
-    expect(markup).toContain("/businesses/business/issues/claim")
+  it("ignores unknown and incomplete items without breaking known decisions", () => {
+    expect(parseDecisions([{ type: "FUTURE_KIND", business }, { type: "CAMPAIGN_REVIEW", business }])).toEqual([])
+  })
+
+  it("binds repository approval to the reviewed patch and revision", () => {
+    const d = decision("GITHUB_CHANGE", "change", { id: "change", state: "PREPARED", patchSha256: "reviewed-digest", revision: 7 })
+    expect(approveCall(d, null)).toEqual(["/api/growth/clients/business/connected-executions/change/approve", {
+      reviewedPatchSha256: "reviewed-digest", expectedRevision: 7, reason: "Approved in the Inbox", idempotencyKey: expect.any(String),
+    }])
+  })
+
+  it("blocks publication until the revision is current and tracking was tested", () => {
+    const d = decision("CAMPAIGN_PUBLICATION", "publication", { id: "publication", artifactVersion: 3, contentDigest: "digest", destination: "page", stale: false })
+    expect(blocked(d, null)).toContain("submit a test inquiry")
+    const ready = decision("CAMPAIGN_PUBLICATION", "publication", { id: "publication", artifactVersion: 3, contentDigest: "digest", destination: "page", stale: false, trackingTested: true })
+    expect(blocked(ready, null)).toBeNull()
+    expect(approveCall(ready, null)[1]).toEqual({ artifactVersion: 3, contentDigest: "digest", destination: "page" })
+  })
+
+  it("blocks paid measurement without a configured bound and model selection", () => {
+    const acquisition = decision("AGENT_PROPOSAL", "proposal", { id: "proposal", status: "PROPOSED", kind: "REQUEST_ACQUISITION_BATCH" })
+    expect(blocked(acquisition, null)).toContain("cost bound")
+    const check = decision("AGENT_PROPOSAL", "proposal", { id: "check", status: "PROPOSED", kind: "REQUEST_CHECK" })
+    expect(blocked(check, null)).toContain("Choose the measurement model")
   })
 })

@@ -25,7 +25,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-export type Business = { id: string; name: string }
+export type Business = {
+  id: string
+  name: string
+  sample?: boolean
+  websiteUrl?: string | null
+  iconUrl?: string | null
+}
 
 export type Fact = {
   id: string
@@ -238,6 +244,8 @@ export type AgentCitation = { kind: string; id: string; text: string }
 export type AgentAttachment = import("@openrecord/contracts").AgentAttachment
 /** How much of the chat's memory the model was sent on a turn: recent messages in full, older ones summarized. */
 export type AgentContextUse = { historyChars: number; budgetChars: number; verbatim: number; compacted: number; omitted: number }
+export type AgentPlanStep = { step: string; status: string }
+export type AgentPlan = { steps: AgentPlanStep[]; note?: string | null }
 export type AgentMessage = {
   context?: AgentContextUse
   role: "user" | "agent"
@@ -252,6 +260,10 @@ export type AgentMessage = {
   tasks?: AgentTaskRef[]
   // Finished pieces this reply wrote or changed; each renders as a card that opens the viewer.
   artifacts?: import("./artifacts").ArtifactRef[]
+  // Checklist plan followed during this turn.
+  plan?: AgentPlan
+  // Mid-turn notes sent while this turn worked.
+  notes?: string[]
   // What the run did: the model's own reasoning per step and the tools it ran.
   activity?: AgentActivity[]
   durationMs?: number
@@ -326,6 +338,11 @@ export const Agent = {
   load: (businessId: string | null, conversationId?: string) => api<{ conversation: AgentConversation | null }>(`${agentBase(businessId)}/conversation${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`),
   create: (businessId: string | null, conversationId: string) => api<{ conversation: AgentConversation }>(`${agentBase(businessId)}/conversation`, { method: "POST", body: JSON.stringify({ conversationId }) }),
   clear: (businessId: string | null, conversationId?: string) => api(`${agentBase(businessId)}/conversation${conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ""}`, { method: "DELETE" }),
+  rollback: (businessId: string | null, conversationId: string, from: number, revision: number, requestId: string) =>
+    api<{ conversation: AgentConversation; rollback?: { withdrawnProposals?: number; droppedMessages?: number } }>(
+      `${agentBase(businessId)}/conversations/${encodeURIComponent(conversationId)}/rollback`,
+      { method: "POST", body: JSON.stringify({ from, revision, requestId }) },
+    ),
   // Selection is optional: omitted (undefined, dropped by JSON.stringify)
   // means the hosted default. The server validates any selection it receives.
   send: (businessId: string | null, message: string, requestId: string, revision: number, conversationId?: string, selection?: HarnessSelection, style?: "friendly" | "concise" | "detailed", attachments?: ReadonlyArray<AgentAttachment>) =>
@@ -355,6 +372,7 @@ export type DecisionItem =
   | { type: "GROWTH_OPPORTUNITY"; business: { id: string; name: string }; createdAt: string; conversationId?: string; opportunity: GrowthOpportunity }
   | { type: "WORDPRESS_CHANGE"; business: { id: string; name: string }; createdAt: string; conversationId?: string; change: WordPressChange }
   | { type: "ACCOUNT_ACTION"; business: { id: string; name: string }; createdAt: string; conversationId?: string; action: AccountAction }
+  | { type: "MARKETING_STRATEGY" | "CAMPAIGN_REVIEW" | "CAMPAIGN_PUBLICATION" | "WEBFLOW_CHANGE" | "GITHUB_CHANGE" | "CONNECTION_REQUEST"; business: { id: string; name: string }; createdAt: string; conversationId?: string; [field: string]: unknown }
 
 /** One change to the business's own Google Business Profile or Google Ads account: prepared, approved by a person, carried out once. */
 export type AccountAction = {

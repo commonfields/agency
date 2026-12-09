@@ -3,11 +3,12 @@
 // starts as a request to the agent.
 import { useEffect, useState } from "react"
 import { Link, useParams } from "react-router"
-import { ArrowRightIcon, LibraryIcon } from "lucide-react"
+import { ArrowRightIcon, DownloadIcon, LibraryIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ArtifactFrame, ArtifactKindIcon, ArtifactViewer } from "@/components/artifact-viewer"
-import { EmptyState, PageHeader } from "@/components/page"
+import { EmptyState, PageHeader, Panel, PanelHeader } from "@/components/page"
+import { api } from "@/lib/api"
 import { ARTIFACT_KIND_LABEL, Artifacts, artifactsKey, onArtifactsChanged, type ArtifactSummary } from "@/lib/artifacts"
 import { relativeTime } from "@/lib/format"
 import { askAgentPath } from "@/lib/nav"
@@ -71,7 +72,37 @@ export function LibraryPage() {
           </div>
         </>
       )}
+      <GeneratedFilesSection businessId={id} />
       <ArtifactViewer businessId={id} artifactId={openId} open={openId !== null} onOpenChange={open => { if (!open) { setOpenId(null); void reload() } }} />
     </div>
+  )
+}
+
+function GeneratedFilesSection({ businessId }: { businessId: string }) {
+  const files = useApi(
+    `agent-files:${businessId}`,
+    () => api<{ files?: ReadonlyArray<{ id: string; filename: string; mimeType: string; sizeBytes: number; createdAt: string }> }>(`/api/agent/files?businessId=${encodeURIComponent(businessId)}`),
+  )
+  const list = files.data?.files ?? []
+  if (!list.length) return null
+  return (
+    <Panel className="overflow-hidden">
+      <PanelHeader title="Generated files" description="Downloadable CSV, JSON, Markdown, and SVG exports created by the agent" />
+      <ul className="divide-y divide-border/60">
+        {list.map(f => (
+          <li key={f.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-xs">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium">{f.filename}</p>
+              <p className="text-muted-foreground">{f.mimeType} · {Math.max(1, Math.round(f.sizeBytes / 1024))} KB</p>
+            </div>
+            <Button asChild size="sm" variant="outline">
+              <a href={`/api/agent/files/${encodeURIComponent(f.id)}/download`} download={f.filename}>
+                <DownloadIcon className="mr-1.5 size-3.5" />Download
+              </a>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   )
 }

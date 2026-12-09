@@ -47,8 +47,8 @@ export function PageHeader({
       ) : null}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0 space-y-1">
-          <h1 className="text-base leading-snug font-semibold tracking-tight text-balance">{title}</h1>
-          {description ? <div className="max-w-prose text-xs leading-relaxed text-muted-foreground">{description}</div> : null}
+          <h1 className="text-[18px] leading-[22px] font-semibold text-balance">{title}</h1>
+          {description ? <div className="max-w-[560px] text-sm text-muted-foreground">{description}</div> : null}
           {meta ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 text-xs text-muted-foreground">{meta}</div> : null}
         </div>
         {aside ? <div className="flex shrink-0 flex-wrap items-center gap-2">{aside}</div> : null}
@@ -64,9 +64,14 @@ export function SetupFrame({ bare, className, children, id }: { bare?: boolean |
   return bare ? <div id={id} className={className}>{children}</div> : <Panel id={id} className={className}>{children}</Panel>
 }
 
+/**
+ * A section on the page canvas, as the desktop's `kit::panel`: no box, no
+ * fill and no shadow, lined up with the page's text. Pages draw straight on
+ * the content panel.
+ */
 export function Panel({ className, children, id }: { className?: string; children: ReactNode; id?: string }) {
   return (
-    <section id={id} className={cn("overflow-hidden rounded-xl bg-card text-card-foreground shadow-(--card-shadow)", className)}>
+    <section id={id} className={cn("text-foreground", className, "rounded-none border-0 bg-transparent px-0 shadow-none sm:px-0 lg:px-0")}>
       {children}
     </section>
   )
@@ -87,11 +92,11 @@ export function PanelHeader({
   className?: string
 }) {
   return (
-    <div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-2 px-4 pt-3.5 pb-1", className)}>
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-2 pt-2 pb-1", className)}>
       <div className="flex min-w-0 items-start gap-2">
         {icon ? <span className="mt-0.5 text-muted-foreground [&_svg]:size-3.5">{icon}</span> : null}
         <div className="min-w-0">
-          <h2 className="text-xs leading-tight font-medium">{title}</h2>
+          <h2 className="text-sm leading-5 font-medium">{title}</h2>
           {description ? <p className="mt-0.5 text-xs text-muted-foreground">{description}</p> : null}
         </div>
       </div>

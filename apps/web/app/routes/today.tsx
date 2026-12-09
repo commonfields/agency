@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { ArrowRightIcon, BarChart3Icon, CalendarIcon, DownloadIcon, RadarIcon } from "lucide-react"
+import { ArrowRightIcon, BarChart3Icon, DownloadIcon, RadarIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
@@ -15,13 +14,12 @@ import {
   type ModelSeries,
 } from "@/components/charts"
 import { EmptyState, PageHeader, Panel, PanelHeader, ShareRow, type Stat } from "@/components/page"
+import { NeedsYouBoard, WorkBoard } from "@/components/report-boards"
 import { GoalTrend, HealthStrip, PointsDelta, accuracy, isMissing, judged, pct, useOverviewData } from "@/components/today-overview"
 import { SearchPerformancePanel } from "@/components/search-console"
 import { AdPerformancePanel, LocalProfilePanel } from "@/components/ad-accounts"
-import { WeeklyBrief } from "@/components/weekly-brief"
-import { GoalProgress } from "@/components/goal-progress"
 import { FunnelMeasurement, GoalEvents, RealtimeAvailability } from "@/components/measurement-views"
-import { OVERVIEW_SECTIONS, overviewPath, overviewSection } from "@/lib/overview-navigation"
+import { overviewSection } from "@/lib/overview-navigation"
 import { useChrome } from "@/components/app-shell"
 import { RevenuePanel } from "@/components/revenue"
 import { SetupCard } from "@/components/setup-card"
@@ -153,52 +151,36 @@ export function Today() {
 
   return (
     <div className="rise-in space-y-6 pb-4">
-      <PageHeader
-        title={section.key === "summary" ? activeBusiness?.name ?? "Overview" : section.label}
-        description={section.description}
-        actions={
-          <>
-            {["summary", "events", "answers"].includes(section.key) ? <Select value={String(days)} onValueChange={(v) => setParam("days", v)}>
-              <SelectTrigger className="h-8 w-[9.5rem] text-xs" aria-label="Time range">
-                <CalendarIcon className="size-3.5 text-muted-foreground" />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {periods.map((p) => (
-                  <SelectItem key={p} value={String(p)}>
-                    Last {p} days
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select> : null}
-            {section.key === "answers" ? <Button variant="outline" size="sm" className="h-8 text-xs" disabled={!a} onClick={() => a && downloadCsv(a, activeBusiness?.name ?? "business")}>
-              <DownloadIcon />
-              Export AI answers
-            </Button> : null}
-            {section.key === "answers" ? <Button asChild size="sm" className="h-8 text-xs">
-              <Link to={`/businesses/${id}/checks`}>
-                <RadarIcon />
-                Run a check
-              </Link>
-            </Button> : null}
-          </>
-        }
-      />
-
-      <nav aria-label="Analytics sections" className="flex gap-1 overflow-x-auto border-b pb-2 lg:hidden">
-        {OVERVIEW_SECTIONS.map(item => <Link key={item.key} to={`${overviewPath(id, item.key)}?days=${days}`} aria-current={item.key === section.key ? "page" : undefined} className={cn("shrink-0 rounded-md px-3 py-2 text-sm", item.key === section.key ? "bg-accent font-medium" : "text-muted-foreground")}>{item.label}</Link>)}
-      </nav>
+      {section.key === "summary" ? null : (
+        <PageHeader
+          title={section.label}
+          description={section.description}
+          actions={
+            section.key === "answers" ? <>
+              <Button variant="outline" size="sm" className="h-8 text-xs" disabled={!a} onClick={() => a && downloadCsv(a, activeBusiness?.name ?? "business")}>
+                <DownloadIcon />
+                Export AI answers
+              </Button>
+              <Button asChild size="sm" className="h-8 text-xs">
+                <Link to={`/businesses/${id}/checks`}>
+                  <RadarIcon />
+                  Run a check
+                </Link>
+              </Button>
+            </> : null
+          }
+        />
+      )}
       {section.key === "summary" ? <>
       <SetupCard businessId={id} />
-      <GoalProgress businessId={id} data={overview} days={days} />
-
+      <HealthStrip businessId={id} a={a} data={overview} loading={loading} days={days} />
       <GoalTrend data={overview} days={days} formatDate={shortDate} />
-      <HealthStrip businessId={id} a={a} data={overview} loading={loading} />
-      <details className="rounded-xl border p-4"><summary className="cursor-pointer text-sm font-medium">Weekly brief and recommended next step</summary><div className="pt-4"><WeeklyBrief businessId={id} overview={overview} /></div></details>
-      <div className="grid items-start gap-4 lg:grid-cols-2">
+      <div className="grid w-full gap-4 lg:grid-cols-3">
+        <NeedsYouBoard businessId={id} />
+        <WorkBoard businessId={id} />
         <QuestionsCard businessId={id} a={a} loading={loading} days={days} />
-        <AccuracyByModelCard a={a} stats={stats} loading={loading} />
       </div>
+      <AccuracyByModelCard a={a} stats={stats} loading={loading} />
       </> : null}
       {section.key === "performance" ? <>
         <Panel className="space-y-3 p-4"><p className="max-w-prose text-sm text-muted-foreground">Each source below has its own date range and attribution. Results appear when its account is connected. Platform conversions are kept separate.</p><Button asChild size="sm" variant="outline"><Link to={`/businesses/${id}/channels`}>Manage accounts</Link></Button></Panel>

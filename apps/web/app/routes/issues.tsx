@@ -51,7 +51,7 @@ const PAGE_SIZE = 25
 
 const stateTone: Record<IssueState, NonNullable<Stat["tone"]>> = { WRONG: "wrong", PARTIAL: "partial", UNKNOWN: "unknown", NEEDS_REVIEW: "review" }
 
-export function IssuesPage() {
+export function IssuesPage({ onSelectIssue }: { onSelectIssue?: ((issue: IssueWithEvidence) => void) | undefined } = {}) {
   const { id = "" } = useParams()
   const { activeBusiness } = useWorkspace()
   const { data, loading, error, reload } = useApi(`issues:${id}`, () => Issues.list(id))
@@ -207,7 +207,7 @@ export function IssuesPage() {
         ) : query.view === "claims" ? (
           <ul className="divide-y">
             {groups.map((g) => (
-              <ClaimGroupRow key={g.key} businessId={id} group={g} span={span} search={listSearch} expandAll={groups.length === 1} />
+              <ClaimGroupRow key={g.key} businessId={id} group={g} span={span} search={listSearch} expandAll={groups.length === 1} onSelectIssue={onSelectIssue} />
             ))}
           </ul>
         ) : (
@@ -370,12 +370,14 @@ function ClaimGroupRow({
   span,
   search,
   expandAll,
+  onSelectIssue,
 }: {
   businessId: string
   group: ClaimGroup
   span: { from: number; to: number }
   search: string
   expandAll: boolean
+  onSelectIssue?: ((issue: IssueWithEvidence) => void) | undefined
 }) {
   const [open, setOpen] = useState(expandAll)
   const [showAll, setShowAll] = useState(false)
@@ -487,6 +489,11 @@ function ClaimGroupRow({
                 </TooltipTrigger>
                 <TooltipContent>View issue</TooltipContent>
               </Tooltip>
+            ) : onSelectIssue ? (
+              <Button type="button" size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => onSelectIssue(reviewed)}>
+                View issue
+                <ChevronRightIcon className="size-3.5" />
+              </Button>
             ) : (
               <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs">
                 <Link to={`/businesses/${businessId}/issues/${reviewed.claim_id}${search}`}>
@@ -503,7 +510,7 @@ function ClaimGroupRow({
         <div className="pb-3 pl-10 pr-4">
           <ul className="overflow-hidden rounded-[10px] bg-card shadow-(--card-shadow)">
             {shown.map((o) => (
-              <OccurrenceRow key={o.claim_id} businessId={businessId} issue={o} search={search} />
+              <OccurrenceRow key={o.claim_id} businessId={businessId} issue={o} search={search} onSelectIssue={onSelectIssue} />
             ))}
           </ul>
           {g.occurrences.length > shown.length ? (
@@ -517,26 +524,41 @@ function ClaimGroupRow({
   )
 }
 
-function OccurrenceRow({ businessId, issue: o, search }: { businessId: string; issue: IssueWithEvidence; search: string }) {
+function OccurrenceRow({ businessId, issue: o, search, onSelectIssue }: { businessId: string; issue: IssueWithEvidence; search: string; onSelectIssue?: ((issue: IssueWithEvidence) => void) | undefined }) {
+  const inner = (
+    <>
+      <ProviderChip provider={o.provider} model={o.observed_model} />
+      <span className="min-w-0 truncate text-muted-foreground">{o.question_prompt ? <>Asked &ldquo;{o.question_prompt}&rdquo;</> : "Question not recorded"}</span>
+      <span className="flex items-center gap-2">
+        <IssueStateBadge state={o.state} />
+        <span className="w-20 text-right whitespace-nowrap text-muted-foreground tabular-nums" title={formatDateTime(o.collected_at)}>
+          {relativeTime(o.collected_at)}
+        </span>
+      </span>
+      <span className="flex w-24 items-center justify-end gap-1 font-medium text-foreground">
+        {o.state === "NEEDS_REVIEW" ? "Rate this answer" : "View issue"}
+        <ChevronRightIcon className="size-3.5 text-muted-foreground" />
+      </span>
+    </>
+  )
   return (
     <li className="border-b last:border-b-0">
-      <Link
-        to={occurrenceHref(businessId, o, search)}
-        className="grid items-center gap-x-4 gap-y-1 px-3 py-2 text-xs outline-none transition-colors hover:bg-muted/50 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_auto_auto]"
-      >
-        <ProviderChip provider={o.provider} model={o.observed_model} />
-        <span className="min-w-0 truncate text-muted-foreground">{o.question_prompt ? <>Asked &ldquo;{o.question_prompt}&rdquo;</> : "Question not recorded"}</span>
-        <span className="flex items-center gap-2">
-          <IssueStateBadge state={o.state} />
-          <span className="w-20 text-right whitespace-nowrap text-muted-foreground tabular-nums" title={formatDateTime(o.collected_at)}>
-            {relativeTime(o.collected_at)}
-          </span>
-        </span>
-        <span className="flex w-24 items-center justify-end gap-1 font-medium text-foreground">
-          {o.state === "NEEDS_REVIEW" ? "Rate this answer" : "View issue"}
-          <ChevronRightIcon className="size-3.5 text-muted-foreground" />
-        </span>
-      </Link>
+      {onSelectIssue ? (
+        <button
+          type="button"
+          onClick={() => onSelectIssue(o)}
+          className="grid w-full items-center gap-x-4 gap-y-1 px-3 py-2 text-left text-xs outline-none transition-colors hover:bg-muted/50 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_auto_auto]"
+        >
+          {inner}
+        </button>
+      ) : (
+        <Link
+          to={occurrenceHref(businessId, o, search)}
+          className="grid items-center gap-x-4 gap-y-1 px-3 py-2 text-xs outline-none transition-colors hover:bg-muted/50 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_auto_auto]"
+        >
+          {inner}
+        </Link>
+      )}
     </li>
   )
 }

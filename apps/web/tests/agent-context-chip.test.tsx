@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
+import { WorkspaceProvider } from "../app/lib/workspace"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AgentContextChip, chatContext, type AgentChatContext } from "../app/components/agent-chat"
 
@@ -7,10 +8,10 @@ const context = (overrides: Partial<AgentChatContext> = {}): AgentChatContext =>
 
 describe("composer context chip", () => {
   it("shows the chosen business or client name with the shared folder icon", () => {
-    const markup = renderToStaticMarkup(<TooltipProvider><AgentContextChip context={context()} /></TooltipProvider>)
+    const markup = renderToStaticMarkup(<WorkspaceProvider><TooltipProvider><AgentContextChip context={context()} /></TooltipProvider></WorkspaceProvider>)
     expect(markup).toContain("Northstar")
     expect(markup).toContain("lucide-folder")
-    const client = renderToStaticMarkup(<TooltipProvider><AgentContextChip context={context({ kind: "client", name: "Acme" })} /></TooltipProvider>)
+    const client = renderToStaticMarkup(<WorkspaceProvider><TooltipProvider><AgentContextChip context={context({ kind: "client", name: "Acme" })} /></TooltipProvider></WorkspaceProvider>)
     expect(client).toContain("Acme")
     expect(client).toContain("lucide-folder")
   })

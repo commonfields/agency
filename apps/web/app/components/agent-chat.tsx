@@ -2,9 +2,12 @@ import { linkedPrompt } from "@/lib/prompt-links"
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TransitionEvent } from "react"
 import { modelBrand, ProviderLogo } from "@/components/provider-logo"
 import { toast } from "sonner"
-import { ArrowUpIcon, BookmarkPlusIcon, CheckIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, MicIcon, PaperclipIcon, PlusIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react"
+import { AtSignIcon, BookmarkPlusIcon, CheckIcon, CircleDashedIcon, CornerDownLeftIcon, DownloadIcon, ListChecksIcon, Share2Icon, CopyIcon, CornerDownRightIcon, FileTextIcon, FolderIcon, GlobeIcon, LoaderIcon, PaperclipIcon, PlusIcon, SquareIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react"
 import type { HarnessReasoningEffort } from "@openrecord/contracts"
 import { Button } from "@/components/ui/button"
+import { BusinessLogo } from "@/components/business-logo"
+import { BusinessPickerDialog } from "@/components/business-picker-dialog"
+import { useWorkspace } from "@/lib/workspace"
 import { createPortal } from "react-dom"
 import { useChrome, useOverlaySlot, usePaneSlot } from "@/components/app-shell"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -15,7 +18,7 @@ import { Link, useNavigate, useSearchParams } from "react-router"
 import { ChatMarkdown } from "@/components/chat-markdown"
 import { ACCEPT, MAX_FILE_CHARS, MAX_FILES, MAX_TOTAL_CHARS, addAttachments, readAttachment } from "@/lib/attachments"
 import { LiveTrace, RunTrace, initialProgress, progressOf, type Progress } from "@/components/agent-trace"
-import { Agent, ApiError, Providers, Questions, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
+import { Agent, ApiError, Providers, Questions, api, notifyDecisionsChanged, type AgentActivity, type AgentAttachment, type AgentCitation, type AgentContextUse, type AgentDecisionRef, type AgentMessage, type AgentMessageOrigin, type AgentPlan, type AgentProposal, type AgentRunRef, type AgentSessionInfo, type AgentTaskRef, type AgentTaskStatus } from "@/lib/api"
 import type { GrowthOpportunity } from "@openrecord/contracts"
 import { InitiativeDecision } from "@/components/setup-flow"
 import { ComposerEditor, type ComposerEditorHandle } from "@/components/composer-editor"
@@ -23,6 +26,7 @@ import { SetupInChat } from "@/components/setup-card"
 import { Growth } from "@/lib/growth"
 import { agentEvidencePath, webSourceUrl } from "@/lib/agent-evidence"
 import { chatPath, helperSearch, notifyAgentChats, useChatActivity } from "@/lib/agent-chats"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select"
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
@@ -32,7 +36,6 @@ import { RejectWithReason, recordDecision } from "@/components/decision-reason"
 import { SavePlaybookDialog, playbookMatches, playbookText, usePlaybooks, type Playbook } from "@/components/playbooks"
 import { modelOptions, selectionLabel, selectionValue, useAgentSelection, useHarnessCatalog } from "@/lib/harness"
 import { AgentModelPicker } from "@/components/agent-model-picker"
-import { NewChatDialog } from "@/components/new-chat-dialog"
 import { WordPressChangeById } from "@/components/wordpress"
 import { AccountActionById } from "@/components/account-action"
 import { AgentFollowups } from "@/components/agent-followups"
@@ -51,6 +54,10 @@ type Message = { id: string; role: "user" | "agent"; text: string; attachments?:
   tasks?: AgentTaskRef[]; origin?: AgentMessageOrigin
   // Finished pieces this reply wrote or changed.
   artifacts?: ArtifactRef[]
+  generatedFiles?: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>
+  // Checklist plan followed during this turn, and mid-turn notes.
+  plan?: AgentPlan
+  notes?: string[]
   // A pending reply's live trace, and a finished reply's folded one.
   progress?: Progress; activity?: AgentActivity[]; durationMs?: number
   // Arrived in this session (not loaded from history): it gets an entrance.
@@ -233,9 +240,11 @@ export function useAgentSession(businessId: string | null, enabled = true, conve
       notifyAgentChats()
       if (!isCurrent()) return
       setConversationId(r.conversationId); setRevision(r.revision)
+      const generatedFiles = (r as unknown as { generatedFiles?: Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }> }).generatedFiles
       setMessages(m => [...m.slice(0, -1), { id: uid(), role: "agent", fresh: true, text: r.reply, tools: r.toolCalls, citations: r.citations, provider: r.provider, ...(r.requestedModel ? { model: r.requestedModel } : {}),
         ...(r.runId ? { run: { id: r.runId, status: "COMPLETED" as const, ...(r.outcome ? { outcome: r.outcome } : {}), gaps: r.gaps ?? [] } } : {}),
         ...(r.decisions?.length ? { decisions: r.decisions } : {}), ...(r.tasks?.length ? { tasks: r.tasks } : {}), ...(r.artifacts?.length ? { artifacts: r.artifacts } : {}),
+        ...(generatedFiles?.length ? { generatedFiles } : {}),
         ...(r.activity?.length ? { activity: r.activity } : {}), ...(r.durationMs !== undefined ? { durationMs: r.durationMs } : {}), ...(r.context ? { context: r.context } : {}) }])
       refreshProposals()
       if (r.decisions?.length) notifyDecisionsChanged()
@@ -378,12 +387,32 @@ export function useAgentSession(businessId: string | null, enabled = true, conve
     sendRef.current(next!.text, next!.attachments)
   }, [busy, ready, sendable, failed, queued])
 
+  const rollback = async (from: number): Promise<string | null> => {
+    if (!conversationId || pending.current) return null
+    const targetText = messages[from]?.text ?? ""
+    try {
+      const res = await Agent.rollback(businessId, conversationId, from, revision, crypto.randomUUID())
+      if (!mounted.current) return null
+      setRevision(res.conversation.revision)
+      setMessages(toDisplayMessages(res.conversation.messages))
+      setFailed(null)
+      notifyDecisionsChanged()
+      notifyAgentChats()
+      refreshProposalsRef.current()
+      toast.success("Undid chat from that message")
+      return targetText
+    } catch {
+      toast.error("Couldn't undo from that message. Try again.")
+      return null
+    }
+  }
+
   // Work the agent produced: proposals to decide on, accepted drafts, and the
   // turns where it read stored evidence.
   const { openProposals, keptDrafts } = conversationProposals(proposals, messages)
   const hasWork = openProposals.length > 0 || keptDrafts.length > 0
 
-  return { businessId, conversationId, messages, proposals, openProposals, keptDrafts, hasWork, ready, busy, failed, unavailable, active: messages.length > 0, send, retry, clear, startNew, stopTurn, refreshProposals, catalog, selection, choose, sendable, reasoningEfforts, reasoningEffort, chooseReasoning, sessionInfo, helpersWorking, queued, enqueue, unqueue, sendNow }
+  return { businessId, conversationId, messages, proposals, openProposals, keptDrafts, hasWork, ready, busy, failed, unavailable, active: messages.length > 0, send, retry, clear, startNew, stopTurn, rollback, refreshProposals, catalog, selection, choose, sendable, reasoningEfforts, reasoningEffort, chooseReasoning, sessionInfo, helpersWorking, queued, enqueue, unqueue, sendNow }
 }
 
 function ProposalCard({ session, businessName, proposal }: { session: AgentSession; businessName: string; proposal: AgentProposal }) {
@@ -609,6 +638,20 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
   const sent = session.messages.filter(m => m.role === "user").length
   useEffect(() => { stick.current = true; const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight }, [sent])
   const statuses = taskStatuses(session.messages)
+  const [undoIndex, setUndoIndex] = useState<number | null>(null)
+  const [undoing, setUndoing] = useState(false)
+  const [undoSeed, setUndoSeed] = useState<ComposerSeed | null>(null)
+  const effectiveSeed = undoSeed ?? seed
+
+  const confirmUndo = async () => {
+    if (undoIndex === null) return
+    setUndoing(true)
+    const restored = await session.rollback(undoIndex)
+    setUndoing(false)
+    setUndoIndex(null)
+    if (restored) setUndoSeed({ text: restored, nonce: Date.now() })
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
@@ -623,7 +666,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
               ) : (
                 <Fragment key={m.id}>
                 {handover(session.messages, i) ? <ModelHandover message={m} /> : null}
-                <li className={cn("group/msg flex flex-col gap-1", m.role === "user" ? "items-end" : "items-start")}>
+                <li id={`chat-msg-${i}`} className={cn("group/msg flex flex-col gap-1", m.role === "user" ? "items-end" : "items-start")}>
                   {m.origin ? <OriginLabel session={session} origin={m.origin} /> : null}
                   {m.role === "user" ? (
                     <>
@@ -632,7 +675,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                           {m.attachments.map((f, j) => <li key={`${f.name}:${j}`}><AttachmentChip file={f} /></li>)}
                         </ul>
                       ) : null}
-                      {m.text ? <p className={cn("max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 text-base leading-relaxed whitespace-pre-wrap", m.fresh && "bubble-in")}>{m.text}</p> : null}
+                      {m.text ? <p className={cn("max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap", m.fresh && "bubble-in")}>{m.text}</p> : null}
                     </>
                   ) : (
                     <div className="w-full space-y-1.5">
@@ -641,6 +684,7 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                       ) : (
                         <>
                           <RunTrace activity={workLog(m)} durationMs={m.durationMs} />
+                          {m.plan?.steps?.length ? <PlanCard plan={m.plan} live={false} /> : null}
                           {m.fresh
                             ? <RevealReply text={m.text} className={m.run && m.run.status !== "COMPLETED" ? "text-muted-foreground" : "text-foreground/90"} />
                             : <ChatMarkdown text={m.text} className={m.run && m.run.status !== "COMPLETED" ? "text-muted-foreground" : "text-foreground/90"} />}
@@ -652,15 +696,72 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
                       {m.citations?.length && !m.pending ? <div className={m.fresh ? "step-in [animation-delay:400ms]" : undefined}><AnswerResources businessId={session.businessId} citations={m.citations} /></div> : null}
                       {m.tasks?.length && m.origin?.kind !== "result" ? <MessageTasks session={session} tasks={m.tasks} statuses={statuses} /> : null}
                       {m.artifacts?.length && session.businessId !== null && !m.pending ? <div className={m.fresh ? "step-in [animation-delay:450ms]" : undefined}><ArtifactCards businessId={session.businessId} refs={m.artifacts} autoOpen={m.fresh === true} /></div> : null}
+                      {m.generatedFiles?.length && !m.pending ? (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {m.generatedFiles.map(f => (
+                            <a
+                              key={f.id}
+                              href={`/api/agent/files/${encodeURIComponent(f.id)}/download`}
+                              download={f.filename}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs font-medium shadow-(--control-shadow) transition-colors hover:bg-accent"
+                            >
+                              <DownloadIcon className="size-3.5 text-muted-foreground" />
+                              <span className="truncate max-w-[220px]">{f.filename}</span>
+                              <span className="text-muted-foreground">({Math.max(1, Math.round(f.sizeBytes / 1024))} KB)</span>
+                            </a>
+                          ))}
+                        </div>
+                      ) : null}
                       {m.decisions?.length ? <div className={m.fresh ? "step-in [animation-delay:550ms]" : undefined}><MessageDecisions session={session} businessName={businessName} refs={m.decisions} /></div> : null}
                     </div>
                   )}
-                  <CopyButton text={m.text} className={m.role === "user" ? "-mr-1.5" : "-ml-1.5"} />
+                  <div className={cn("flex items-center gap-0.5", m.role === "user" ? "-mr-1.5" : "-ml-1.5")}>
+                    <CopyButton text={m.text} />
+                    {m.role === "user" && !m.origin && session.conversationId && !session.busy ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="Undo from here"
+                            onClick={() => setUndoIndex(i)}
+                            className="size-6 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/msg:opacity-100 focus-visible:opacity-100"
+                          >
+                            <Undo2Icon className="size-3.5" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>Undo from here</TooltipContent>
+                      </Tooltip>
+                    ) : null}
+                  </div>
+                  {m.role === "user" && m.notes?.length ? (
+                    <div className="flex flex-col items-end gap-1 pt-1">
+                      {m.notes.map((note, ni) => (
+                        <div key={ni} className="flex flex-col items-end gap-0.5">
+                          <p className="max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap">{note}</p>
+                          <span className="text-[11px] text-muted-foreground">Sent while the agent worked</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                 </li>
                 </Fragment>
               ))}
+              {session.busy && session.queued.length ? (
+                session.queued.map((q) => (
+                  <li key={q.id} className="flex flex-col items-end gap-1">
+                    <p className="max-w-[85%] rounded-[16px] bg-accent px-4 py-2.5 text-sm leading-[22px] text-foreground whitespace-pre-wrap">{q.text}</p>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" aria-live="polite">
+                      <CornerDownRightIcon className="size-3" />
+                      The agent reads it at its next step
+                    </span>
+                  </li>
+                ))
+              ) : null}
             </ol>
           ) : null}
+          {!compact ? <ConversationTimeline messages={session.messages} /> : null}
           {session.failed ? (
             <p role="status" className="pt-1 text-right text-[0.6875rem] text-muted-foreground">
               {session.failed.note}
@@ -686,9 +787,27 @@ function Thread({ session, businessName = "", compact, placeholder, onCommand, w
           session={session}
           context={context ?? null}
           prefill={!compact}
-          seed={seed}
+          seed={effectiveSeed}
         />
       </div> : null}
+      <Dialog open={undoIndex !== null} onOpenChange={(o) => { if (!o && !undoing) setUndoIndex(null) }}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Undo from here</DialogTitle>
+            <DialogDescription>
+              This removes this message and every turn after it from the chat, withdraws any pending approval cards they created, and puts your message back in the composer.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" disabled={undoing} onClick={() => setUndoIndex(null)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" size="sm" disabled={undoing} onClick={() => void confirmUndo()}>
+              {undoing ? "Undoing…" : "Undo from here"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
@@ -975,6 +1094,50 @@ export function AgentWorkspace({ open, onClose, businessId, businessName, childr
   )
 }
 
+/** Desktop `plan_card`: checklist of steps with done/active/pending icons. */
+function PlanCard({ plan, live }: { plan: AgentPlan; live: boolean }) {
+  const done = plan.steps.filter((s) => s.status === "completed").length
+  return (
+    <div
+      aria-live="polite"
+      className="w-full space-y-1.5 rounded-[10px] border border-border bg-card/60 p-3"
+    >
+      <div className="flex items-center gap-1.5">
+        <ListChecksIcon className="size-3.5 text-muted-foreground" />
+        <span className="text-xs font-medium text-foreground">{live ? "Plan" : "Plan followed"}</span>
+        <span className="text-[11px] text-muted-foreground">
+          {done} of {plan.steps.length} done
+        </span>
+      </div>
+      <ul className="space-y-1">
+        {plan.steps.map((st, idx) => {
+          const completed = st.status === "completed"
+          const active = st.status === "in_progress" && live
+          return (
+            <li key={idx} className="flex items-start gap-2 text-xs">
+              <span className="pt-0.5 shrink-0">
+                {completed ? (
+                  <CheckIcon className="size-3.5 text-muted-foreground" />
+                ) : active ? (
+                  <LoaderIcon className="size-3.5 animate-spin text-foreground" />
+                ) : (
+                  <CircleDashedIcon className="size-3.5 text-muted-foreground" />
+                )}
+              </span>
+              <span className={cn("min-w-0 flex-1 leading-relaxed", active ? "text-foreground" : "text-muted-foreground")}>
+                {st.step}
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+      {plan.note?.trim() ? (
+        <p className="text-[11px] text-muted-foreground">{plan.note}</p>
+      ) : null}
+    </div>
+  )
+}
+
 function CopyButton({ text, className }: { text: string; className?: string }) {
   const [copied, setCopied] = useState(false)
   if (!text) return null
@@ -1080,17 +1243,102 @@ function composerPlaceholder(session: AgentSession, fallback: string): string {
 // The business or client chosen when the chat started, shown in the composer
 // tray's left side while the model sits on the right.
 export function AgentContextChip({ context }: { context: AgentChatContext }) {
-  const icon = <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+  const { businesses, activeBusiness } = useWorkspace()
+  const biz = context.kind === "business"
+    ? (businesses.find((b) => b.name === context.name) ?? activeBusiness)
+    : null
+  const icon = biz ? (
+    <BusinessLogo name={biz.name} websiteUrl={biz.websiteUrl} iconUrl={biz.iconUrl} size={14} />
+  ) : (
+    <FolderIcon className="size-3.5 shrink-0" aria-hidden />
+  )
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span aria-label={`Chatting about ${context.name}`} className="inline-flex max-w-56 min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <span aria-label={`Chatting about ${context.name}`} className="inline-flex max-w-56 min-w-0 items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground">
           {icon}
           <span className="truncate">{context.name}</span>
         </span>
       </TooltipTrigger>
       <TooltipContent>Chatting about {context.name}</TooltipContent>
     </Tooltip>
+  )
+}
+
+function ConversationTimeline({ messages }: { messages: ReadonlyArray<{ role: string; text: string }> }) {
+  const turns = messages
+    .map((m, idx) => ({ m, idx }))
+    .filter(({ m }) => m.role === "user")
+  if (turns.length < 2) return null
+  return (
+    <nav
+      aria-label="Conversation timeline"
+      className="pointer-events-auto fixed top-1/2 left-2 z-20 hidden -translate-y-1/2 flex-col gap-0.5 py-2 xl:flex"
+    >
+      {turns.map(({ m, idx }, num) => {
+        const clean = m.text.replace(/\s+/g, " ").trim()
+        const preview = clean.length > 100 ? `${clean.slice(0, 100)}…` : clean
+        return (
+          <Tooltip key={idx}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Go to turn ${num + 1}: ${preview}`}
+                onClick={() => document.getElementById(`chat-msg-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                className="group flex h-2.5 w-5 items-center"
+              >
+                <span className="h-[1.5px] w-1.5 rounded-full bg-foreground/25 transition-all group-hover:w-3.5 group-hover:bg-foreground/70" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="right" className="max-w-xs text-xs">
+              {preview || `Turn ${num + 1}`}
+            </TooltipContent>
+          </Tooltip>
+        )
+      })}
+    </nav>
+  )
+}
+
+function WaveformBars() {
+  return (
+    <span aria-hidden className="inline-flex items-center gap-[2px]">
+      <span className="h-2 w-[2px] rounded-full bg-current" />
+      <span className="h-3.5 w-[2px] rounded-full bg-current" />
+      <span className="h-2.5 w-[2px] rounded-full bg-current" />
+      <span className="h-3 w-[2px] rounded-full bg-current" />
+    </span>
+  )
+}
+
+function ComposerBusinessContextButton({ context, disabled }: { context: AgentChatContext; disabled: boolean }) {
+  const { businesses, activeBusiness } = useWorkspace()
+  const nav = useNavigate()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title={`Change the business or client — now chatting about ${context.name}`}
+        aria-label={`Change the business or client — now chatting about ${context.name}`}
+        className="max-w-56 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        disabled={disabled}
+      >
+        <AgentContextChip context={context} />
+      </button>
+      <BusinessPickerDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        businesses={businesses}
+        activeBusinessId={context.kind === "business" ? (activeBusiness?.id ?? null) : null}
+        mode="chat"
+        onSelectBusiness={(b) => nav(`/businesses/${b.id}/agent`)}
+        onSelectGeneral={() => nav("/agent")}
+        onManageBusinesses={() => nav("/clients")}
+        onAddBusiness={() => nav("/start")}
+      />
+    </>
   )
 }
 
@@ -1388,10 +1636,10 @@ function Composer({
           // The whole box behaves like the input: clicking padding focuses it.
           if (e.target === e.currentTarget) textRef.current?.focus()
         }}
-        className="relative flex min-h-12 cursor-text items-end gap-3 rounded-[10px] bg-card px-3 py-2 shadow-(--control-shadow)"
+        className="relative flex min-h-[46px] cursor-text items-end gap-2 rounded-[26px] border border-border bg-card p-1.5 shadow-(--control-shadow)"
       >
         {menuOpen ? (
-          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 overflow-hidden rounded-[10px] bg-card shadow-(--card-shadow) bg-popover p-1 text-left shadow-(--float-shadow-strong)">
+          <ul role="listbox" aria-label="Commands" className="absolute inset-x-2 bottom-full z-10 mb-2 max-h-72 overflow-y-auto rounded-[12px] border border-border bg-popover p-1.5 text-left shadow-(--float-shadow-strong)">
             {matches.map((c, i) => (
               <li key={c.kind === "command" ? c.key : `p:${c.playbook.name}`} role="option" aria-selected={i === menuIndex}>
                 <button
@@ -1399,9 +1647,19 @@ function Composer({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => choose(c)}
                   onMouseEnter={() => setMenuIndex(i)}
-                  className={cn("flex w-full rounded-md px-2.5 py-1.5 text-left text-xs outline-none transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground", i === menuIndex && "bg-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}
+                  className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-xs outline-none transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) hover:text-sidebar-accent-foreground", i === menuIndex && "bg-accent text-sidebar-accent-foreground shadow-(--control-shadow)")}
                 >
-                  <span className="truncate font-medium">{c.kind === "command" ? c.key : c.playbook.name}</span>
+                  {c.kind === "command" ? (
+                    <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-3.5">{c.icon}</span>
+                  ) : (
+                    <BookmarkPlusIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-foreground">{c.kind === "command" ? `/${c.key}` : c.playbook.name}</span>
+                    {c.kind === "command" ? (
+                      <span className="block truncate text-[11px] text-muted-foreground">{c.description}</span>
+                    ) : null}
+                  </span>
                 </button>
               </li>
             ))}
@@ -1409,8 +1667,8 @@ function Composer({
         ) : null}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon-sm" className="size-8 shrink-0 self-end rounded-md text-muted-foreground hover:text-foreground" aria-label="Chat actions" disabled={inFlight && !queueing}>
-              <PlusIcon className="size-5" />
+            <Button type="button" variant="ghost" size="icon-sm" className="size-[34px] shrink-0 self-end rounded-full text-muted-foreground hover:bg-accent hover:text-foreground hover:shadow-(--control-shadow)" aria-label="Chat actions" disabled={inFlight && !queueing}>
+              <PlusIcon className="size-[18px]" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" side="top" sideOffset={12}>
@@ -1429,89 +1687,92 @@ function Composer({
         <label htmlFor="agent-input" className="sr-only">
           Message the agent
         </label>
-        <ComposerEditor
-          id="agent-input"
-          ref={textRef}
-          autoFocus={autoFocus}
-          value={text}
-          onChange={setText}
-          disabled={disabled && !onCommand && !queueing}
-          ariaExpanded={onCommand ? menuOpen : undefined}
-          {...(onCommand ? { ariaAutocomplete: "list" as const } : {})}
-          onPaste={paste}
-          onKeyDown={keyDown}
-          placeholder={listening ? "Listening" : placeholder}
-        />
+        <div className="min-w-0 flex-1 self-center px-0.5">
+          <ComposerEditor
+            id="agent-input"
+            ref={textRef}
+            autoFocus={autoFocus}
+            value={text}
+            onChange={setText}
+            disabled={disabled && !onCommand && !queueing}
+            ariaExpanded={onCommand ? menuOpen : undefined}
+            {...(onCommand ? { ariaAutocomplete: "list" as const } : {})}
+            onPaste={paste}
+            onKeyDown={keyDown}
+            placeholder={listening ? "Listening" : placeholder}
+          />
+        </div>
 
         <div className="flex shrink-0 self-end items-center gap-1">
-          {preferences.voiceInput && !inFlight ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon-sm"
-                  className={cn("size-8 rounded-md text-muted-foreground hover:text-foreground", listening && "bg-wrong-soft text-wrong hover:bg-wrong-soft hover:text-wrong")}
-                  onClick={toggleMic} aria-label={listening ? "Stop voice input" : "Start voice input"} aria-pressed={listening}>
-                  {listening ? <SquareIcon className="size-4 fill-current" /> : <MicIcon className="size-5" />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{listening ? "Stop voice input" : "Voice input"}</TooltipContent>
-            </Tooltip>
+          {session?.businessId ? (
+            <ComposerReferenceButton businessId={session.businessId} onPick={label => setText(prev => `${prev}${prev.endsWith(" ") || !prev ? "" : " "}@${label} `)} />
           ) : null}
-          {queueing && text.trim().length > 0 ? (
+          {inFlight && text.trim().length > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="submit" size="icon-sm" variant="secondary" className="size-8 rounded-full" disabled={!canSend} aria-label="Queue message">
-                  <ArrowUpIcon />
-                </Button>
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Send follow-up"
+                  className="flex size-[34px] items-center justify-center rounded-full bg-foreground/10 text-foreground/85 transition-colors hover:bg-foreground/16 disabled:opacity-50"
+                >
+                  <CornerDownLeftIcon className="size-[15px]" />
+                </button>
               </TooltipTrigger>
-              <TooltipContent>Queue it. It sends when the agent finishes.</TooltipContent>
+              <TooltipContent>Send the follow-up. It goes to the agent when this step finishes.</TooltipContent>
             </Tooltip>
-          ) : null}
-          {inFlight && session ? (
+          ) : inFlight && session ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
+                <button
                   type="button"
-                  size="icon-sm"
-                  className="size-8 rounded-full bg-primary text-primary-foreground shadow-none hover:bg-primary/90"
                   onClick={session.stopTurn}
                   aria-label="Stop the agent"
+                  className="flex size-[34px] items-center justify-center rounded-full bg-foreground/10 text-foreground/85 transition-colors hover:bg-foreground/16"
                 >
                   <span aria-hidden className="size-2.5 rounded-[2px] bg-current" />
-                </Button>
+                </button>
               </TooltipTrigger>
               <TooltipContent>Stop the agent</TooltipContent>
             </Tooltip>
           ) : text.trim().length > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>
-                <span className="flex">
-                  <Button
-                    type="submit"
-                    size="icon-sm"
-                    className="size-8 rounded-full shadow-none bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-primary disabled:text-primary-foreground disabled:opacity-50"
-                    disabled={!canSend}
-                    aria-label="Send message"
-                  >
-                    <ArrowUpIcon />
-                  </Button>
-                </span>
+                <button
+                  type="submit"
+                  disabled={!canSend}
+                  aria-label="Send message"
+                  className="flex size-[34px] items-center justify-center rounded-full text-foreground/85 transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow) disabled:opacity-50"
+                >
+                  <CornerDownLeftIcon className="size-4" />
+                </button>
               </TooltipTrigger>
               <TooltipContent>{preferences.enterToSend ? "Send (Enter). Shift Enter adds a new line." : `Send (${modKey} Enter). Enter adds a new line.`}</TooltipContent>
+            </Tooltip>
+          ) : preferences.voiceInput ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  aria-label={listening ? "Stop voice input" : "Start voice input"}
+                  aria-pressed={listening}
+                  className={cn(
+                    "flex size-[34px] items-center justify-center rounded-full text-foreground/85 transition-[background-color,box-shadow] hover:bg-accent hover:shadow-(--control-shadow)",
+                    listening && "bg-wrong-soft text-wrong hover:bg-wrong-soft hover:text-wrong",
+                  )}
+                >
+                  {listening ? <SquareIcon className="size-3.5 fill-current" /> : <WaveformBars />}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{listening ? "Stop voice input" : "Voice input"}</TooltipContent>
             </Tooltip>
           ) : null}
         </div>
       </div>
       <div role="toolbar" aria-label="Chat options" className="flex min-h-6 flex-wrap items-center justify-between gap-x-4 gap-y-0.5 px-3 py-0 text-sm">
         {listening ? <span role="status" className="text-wrong">Listening</span> : null}
-        {context ? (
-          <NewChatDialog
-            trigger={
-              <button type="button" title={`Change the business or client — now chatting about ${context.name}`} aria-label={`Change the business or client — now chatting about ${context.name}`} className="max-w-56 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={inFlight}>
-                <AgentContextChip context={context} />
-              </button>
-            }
-          />
-        ) : null}
+        {context ? <ComposerBusinessContextButton context={context} disabled={inFlight} /> : null}
         {session ? <div className="ml-auto flex flex-wrap items-center gap-3">
           {session.ready && session.businessId !== null && session.conversationId && !(session.sessionInfo && session.sessionInfo.depth > 0) ? <AgentFollowups
             key={`${session.businessId}:${session.conversationId}`} businessId={session.businessId} conversationId={session.conversationId}
@@ -1630,4 +1891,36 @@ function AcquisitionProposal({ businessId, proposal, onDone }: { businessId: str
     <div className="flex gap-2"><Button size="sm" disabled={working || !plan || cost === null || cost === undefined || !!plan.missingRequirements.length} onClick={() => void decide(true)}>Approve estimated USD {cost?.toFixed(2) ?? "unknown"} and queue</Button><RejectWithReason disabled={working} onReject={reason => decide(false, reason)} /></div>
     {error ? <p role="alert">{error}</p> : null}
   </section>
+}
+
+function ComposerReferenceButton({ businessId, onPick }: { businessId: string; onPick: (label: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<Array<{ id: string; kind: string; title: string }>>([])
+  const load = async () => {
+    try {
+      const res = await api<{ items?: Array<{ id: string; kind: string; title: string }> }>(`/api/agent/references?businessId=${encodeURIComponent(businessId)}&limit=12`)
+      setItems(res.items ?? [])
+    } catch {
+      setItems([])
+    }
+  }
+  return (
+    <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) void load() }}>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="ghost" size="icon-sm" className="size-8 rounded-md text-muted-foreground hover:text-foreground" aria-label="Reference a chat, campaign, or page">
+          <AtSignIcon className="size-4" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        {items.length === 0 ? (
+          <DropdownMenuItem disabled>No references found</DropdownMenuItem>
+        ) : items.map(item => (
+          <DropdownMenuItem key={`${item.kind}:${item.id}`} onSelect={() => onPick(item.title)}>
+            <span className="truncate text-xs font-medium">{item.title}</span>
+            <span className="ml-auto text-[10px] uppercase text-muted-foreground">{item.kind}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
