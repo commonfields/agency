@@ -427,7 +427,7 @@ function SidebarBody({ onToggleSidebar }: { onToggleSidebar?: () => void }) {
           <SidebarLink to={base ? `${base}/home` : "/agent"} icon={<NavHomeIcon />} label="Home" end />
           {base ? <>
             <SidebarLink to={`${base}/campaigns`} icon={<NavCampaignsIcon />} label="Campaigns" />
-            <SidebarLink to={`${base}/results`} icon={<NavAnalyticsIcon />} label="Overview" end />
+            <SidebarLink to={`${base}/results`} icon={<NavAnalyticsIcon />} label="Report" end />
             <SidebarLink to={`${base}/channels`} icon={<NavChannelsIcon />} label="Channels" />
             {!collapsed ? (
               <details className="pt-1" open={pathname.startsWith(`${base}/ugc`) || pathname.startsWith(`${base}/issues`) || pathname.startsWith(`${base}/prospects`) || pathname.startsWith(`${base}/ai-search`)}>
@@ -1136,7 +1136,7 @@ function Breadcrumbs() {
     const section = parts[2] ?? ""
     const detail = parts[3]
     if (section === "results" && detail) {
-      crumbs.push({ label: "Overview", to: `${base}/results` }, { label: overviewSection(detail).label })
+      crumbs.push({ label: "Report", to: `${base}/results` }, { label: overviewSection(detail).label })
     } else if (section === "search" && detail === "sites" && parts[5] === "findings" && parts[6]) {
       crumbs.push({ label: sectionTitles["search"] ?? "Website checks", to: `${base}/search` })
       crumbs.push({ label: "Finding" })

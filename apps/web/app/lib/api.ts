@@ -372,6 +372,7 @@ export type DecisionItem =
   | { type: "GROWTH_OPPORTUNITY"; business: { id: string; name: string }; createdAt: string; conversationId?: string; opportunity: GrowthOpportunity }
   | { type: "WORDPRESS_CHANGE"; business: { id: string; name: string }; createdAt: string; conversationId?: string; change: WordPressChange }
   | { type: "ACCOUNT_ACTION"; business: { id: string; name: string }; createdAt: string; conversationId?: string; action: AccountAction }
+  | { type: "MARKETING_STRATEGY" | "CAMPAIGN_REVIEW" | "CAMPAIGN_PUBLICATION" | "WEBFLOW_CHANGE" | "GITHUB_CHANGE" | "CONNECTION_REQUEST"; business: { id: string; name: string }; createdAt: string; conversationId?: string; [field: string]: unknown }
 
 /** One change to the business's own Google Business Profile or Google Ads account: prepared, approved by a person, carried out once. */
 export type AccountAction = {

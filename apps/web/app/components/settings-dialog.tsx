@@ -27,6 +27,8 @@ import { Button } from "@/components/ui/button"
 import { AgentConnectionSection } from "@/components/harness-settings"
 import { BusinessMemorySection } from "@/components/business-memory-settings"
 import { ServiceStatusPanel } from "@/components/service-status-panel"
+import { ToolServers } from "@/components/agent-access"
+import { useWorkspace } from "@/lib/workspace"
 import { Kbd } from "@/components/ui/kbd"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
@@ -97,17 +99,17 @@ const nav: Array<{ group: string; items: Array<{ id: SettingsSection; label: str
     items: [
       { id: "general", label: "General", icon: <SlidersHorizontalIcon /> },
       { id: "agent", label: "Agent", icon: <MessagesSquareIcon /> },
-      { id: "integrations", label: "Integrations", icon: <PlugIcon /> },
+      { id: "integrations", label: "Connections", icon: <PlugIcon /> },
       { id: "tasks", label: "Tasks", icon: <CalendarClockIcon /> },
-      { id: "shortcuts", label: "Shortcuts", icon: <KeyboardIcon /> },
-      { id: "chats", label: "Chats", icon: <MessagesSquareIcon /> },
+      { id: "shortcuts", label: "Keyboard shortcuts", icon: <KeyboardIcon /> },
+      { id: "chats", label: "Chats and views", icon: <MessagesSquareIcon /> },
     ],
   },
   {
     group: "Account",
     items: [
       { id: "account", label: "Account", icon: <UserRoundIcon /> },
-      { id: "privacy", label: "Privacy", icon: <ShieldIcon /> },
+      { id: "privacy", label: "Privacy and data", icon: <ShieldIcon /> },
       { id: "diagnostics", label: "Diagnostics", icon: <ActivityIcon /> },
       { id: "about", label: "About", icon: <InfoIcon /> },
     ],
@@ -123,11 +125,11 @@ const workspaceNav: Array<{ label: string; to: string; icon: ReactNode }> = [
 const sectionMeta: Record<SettingsSection, { title: string; description: string }> = {
   general: { title: "General", description: "Appearance, language and how the app opens." },
   agent: { title: "Agent", description: "How the chat box behaves, and which agent it talks to." },
-  integrations: { title: "Integrations", description: "Connected channels, agent tools and private services." },
+  integrations: { title: "Connections", description: "The accounts and services the agent can work through." },
   tasks: { title: "Tasks", description: "Scheduled checks, weekly briefs and automated follow-ups." },
   checks: { title: "Checks", description: "Defaults for running buyer questions against AI providers." },
   shortcuts: { title: "Keyboard shortcuts", description: "Move around OpenRecord without the mouse." },
-  chats: { title: "Chats", description: "Chat history layout, grouping and conversation defaults." },
+  chats: { title: "Chats and views", description: "Chat history layout, grouping and conversation defaults." },
   account: { title: "Account", description: "Your sign-in details and current session." },
   privacy: { title: "Privacy and data", description: "What leaves your browser, and what is kept." },
   diagnostics: { title: "Diagnostics", description: "Live status of the API, agent worker and browser host." },
@@ -287,7 +289,7 @@ function SettingsDialog({
                   <>
                     {section === "general" ? <GeneralSection /> : null}
                     {section === "agent" ? <AgentSection /> : null}
-                    {section === "integrations" ? <ServiceStatusPanel /> : null}
+                    {section === "integrations" ? <ConnectionsSection /> : null}
                     {section === "tasks" ? <ChecksSection /> : null}
                     {section === "checks" ? <ChecksSection /> : null}
                     {section === "shortcuts" ? <ShortcutsSection /> : null}
@@ -720,5 +722,17 @@ function AboutSection() {
       </Row>
       <Row label="What it does" description="Checks what AI assistants say about your business and compares it with the facts you approve." />
     </Group>
+  )
+}
+
+/** The outside tools the agent can use for the selected business, as the desktop's Connections. */
+function ConnectionsSection() {
+  const { activeBusiness } = useWorkspace()
+  if (!activeBusiness) return <p className="text-sm text-muted-foreground">Open a business to connect its outside tools.</p>
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="text-sm font-medium text-foreground">For {activeBusiness.name}</h3>
+      <ToolServers businessId={activeBusiness.id} />
+    </div>
   )
 }

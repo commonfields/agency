@@ -34,7 +34,7 @@ export const sectionTitles: Record<string, string> = {
   ugc: "Creator Ads",
   "ai-search": "AI visibility",
   workflows: "Workflows",
-  results: "Overview",
+  results: "Report",
   performance: "Performance",
   revenue: "Revenue",
   funnel: "Funnel",

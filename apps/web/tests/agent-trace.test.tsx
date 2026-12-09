@@ -28,14 +28,14 @@ describe("agent trace", () => {
     // Reasoning alone reads as thinking.
     expect(renderToStaticMarkup(<RunTrace durationMs={5000} activity={[{ kind: "thought", text: "Plan", ms: 900 }]} />)).toContain("Thought for 5s")
   })
-  it("shows a running turn's clock, finished steps and the step under way", () => {
+  it("shows the current step and keeps prior steps collapsed", () => {
     const p = progressOf([event("MODEL_STEP", { step: 1, toolCalls: ["read_web_page"], thought: "Read their site.", elapsedMs: 900 }),
       event("TOOL_STARTED", { tool: "read_web_page", label: "Reading a web page" })], { ...initialProgress(), startedAt: Date.now() - 8000 })
     const html = renderToStaticMarkup(<LiveTrace progress={p} />)
-    expect(html).toMatch(/Working for [89]s/)
-    expect(html).toContain("Read their site.")
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).not.toContain("Read their site.")
     expect(html).toContain("Reading a web page")
-    expect(html).toContain("lucide-globe")
-    expect(renderToStaticMarkup(<LiveTrace progress={initialProgress()} />)).toContain("Thinking for 0s")
+    expect(html).toContain("step so far")
+    expect(renderToStaticMarkup(<LiveTrace progress={initialProgress()} />)).toContain("Thinking it through")
   })
 })

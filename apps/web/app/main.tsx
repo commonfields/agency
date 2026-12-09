@@ -137,7 +137,7 @@ const el = document.getElementById("root")
 if (el) {
   createRoot(el).render(
     <StrictMode>
-      <ErrorBoundary>
+      <ErrorBoundary fullscreen>
         <App />
       </ErrorBoundary>
     </StrictMode>,

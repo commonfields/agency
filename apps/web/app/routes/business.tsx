@@ -86,22 +86,25 @@ export function ResultsPage() {
             )
           })}
         </div>
-        <div role="group" aria-label="Time period" className="inline-flex items-center rounded-[7px] border border-border bg-muted/40 p-0.5 text-xs">
-          {([7, 30, 90] as const).map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              className={cn(
-                "rounded-[5px] px-2 py-0.5 transition-colors",
-                days === d ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {d} days
-            </button>
-          ))}
-        </div>
       </div>
+      {["summary", "events", "answers"].includes(active.key) ? <div role="radiogroup" aria-label="Time range" className="flex min-h-7 flex-wrap items-center gap-0.5">
+        {([7, 30, 90] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="radio"
+            aria-checked={days === d}
+            aria-label={`Last ${d} days`}
+            onClick={() => setDays(d)}
+            className={cn(
+              "inline-flex h-7 items-center rounded-[6px] px-2.5 text-xs font-medium transition-colors",
+              days === d ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-foreground/[0.04]",
+            )}
+          >
+            {d} days
+          </button>
+        ))}
+      </div> : null}
       <Today />
     </div>
   )

@@ -69,20 +69,22 @@ export function CampaignsPage() {
   }
   return (
     <div className="rise-in w-full space-y-5 pb-8">
-      <PageHeader title={selected ? selected.brief.title : "Campaigns"}
-        {...(selectedId ? { back: { to: base, label: "Campaigns" } } : {})}
-        description={selected ? selected.brief.goal || "Goal not set yet." : "Ship bundles in one click, track real outcomes, and compound on what converts."}
-        {...(selectedId ? {} : {
-          actions: (
-            <div className="flex flex-wrap items-center gap-2">
-              {brief.data?.attributionSnippet ? (
-                <Button size="sm" variant="outline" onClick={copySnippet}><CopyIcon className="mr-1.5 size-3.5" />Copy tracking script</Button>
-              ) : null}
-              <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Draft with the agent</Link></Button>
-              <Button asChild size="sm" variant="outline"><Link to={`${base}?new=true`}>Create campaign brief</Link></Button>
-            </div>
-          ),
-        })} />
+      <div className="flex w-full items-start gap-4">
+        <div className="min-w-0 flex-1">
+          <PageHeader title={selected ? selected.brief.title : "Campaigns"}
+            {...(selectedId ? { back: { to: base, label: "Campaigns" } } : {})}
+            description={selected ? selected.brief.goal || "Goal not set yet." : "Ship bundles in one click, track real outcomes, and compound on what converts."} />
+        </div>
+        {selectedId ? null : (
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {brief.data?.attributionSnippet ? (
+              <Button size="sm" variant="ghost" onClick={copySnippet}><CopyIcon className="size-3.5" />Copy tracking script</Button>
+            ) : null}
+            <Button asChild size="sm"><Link to={askAgentPath(id, "/campaign")}>Draft with the agent</Link></Button>
+            <Button asChild size="sm" variant="outline"><Link to={`${base}?new=true`}>Create campaign brief</Link></Button>
+          </div>
+        )}
+      </div>
       {query.error ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">Campaigns could not load. {query.data ? "Showing the last loaded version." : ""}</p>
@@ -385,7 +387,7 @@ function CampaignList({ businessId, campaigns }: { businessId: string; campaigns
       ) : (
         <div className="overflow-x-auto">
           <div className="min-w-[740px]">
-            <div className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] gap-4 border-b border-border/60 px-5 py-2.5 text-xs text-muted-foreground">
+            <div className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] gap-4 px-2 py-2.5 text-xs font-medium text-foreground">
               <span>Campaign</span>
               <span>Status</span>
               <span>Stage</span>
@@ -393,7 +395,7 @@ function CampaignList({ businessId, campaigns }: { businessId: string; campaigns
               <span>Deliverables</span>
               <span className="text-right">Readiness</span>
             </div>
-            <ul className="divide-y divide-border/60">
+            <ul className="flex flex-col">
               {shown.map((c) => {
                 const done = c.brief.tasks.filter((t) => t.status === "DONE").length
                 const total = c.brief.tasks.length
@@ -405,13 +407,13 @@ function CampaignList({ businessId, campaigns }: { businessId: string; campaigns
                     : reviewDue
                       ? "Review due"
                       : c.brief.reviewDate
-                        ? `Review ${c.brief.reviewDate}`
+                        ? reviewIn(c.brief.reviewDate, todayIso)
                         : ""
                 return (
                   <li key={c.id}>
                     <Link
                       to={`${base}?campaign=${c.id}`}
-                      className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] items-center gap-4 px-5 py-3.5 transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="grid grid-cols-[minmax(0,2fr)_92px_104px_140px_140px_110px] items-center gap-4 rounded-lg px-2 py-1.5 transition-colors hover:bg-foreground/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <div className="min-w-0">
                         <h2 className="truncate text-sm font-medium text-foreground">{c.brief.title || "Untitled campaign"}</h2>
@@ -429,7 +431,7 @@ function CampaignList({ businessId, campaigns }: { businessId: string; campaigns
                         ) : (
                           <>
                             <p className="truncate text-xs tabular-nums text-foreground">
-                              {c.brief.launchDate || "—"} to {c.brief.reviewDate || "—"}
+                              {monthDay(c.brief.launchDate)} to {monthDay(c.brief.reviewDate)}
                             </p>
                             {timelineSub ? (
                               <p className={cn("truncate text-[11px]", reviewDue ? "text-partial" : "text-muted-foreground")}>
@@ -659,4 +661,18 @@ function Summary({ label, value, fallback = "Not set yet." }: { label: string; v
       <dd className={cn("mt-0.5 whitespace-pre-wrap break-words text-sm leading-relaxed", !value && "text-muted-foreground")}>{value || fallback}</dd>
     </div>
   )
+}
+
+/** "Nov 26", as the desktop writes a campaign's dates. */
+function monthDay(iso: string | null | undefined): string {
+  if (!iso) return "—"
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00`)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "short", day: "numeric" })
+}
+
+/** "Review in 9 days", "Review tomorrow". */
+function reviewIn(review: string, todayIso: string): string {
+  const days = Math.round((new Date(`${review.slice(0, 10)}T00:00:00`).getTime() - new Date(`${todayIso.slice(0, 10)}T00:00:00`).getTime()) / 86_400_000)
+  if (!Number.isFinite(days)) return `Review ${review}`
+  return days <= 0 ? "Review due" : days === 1 ? "Review tomorrow" : `Review in ${days} days`
 }

@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button"
 interface Props {
   children: ReactNode
   resetKey?: string
+  /** The app-wide boundary covers the window, so a failed page never stacks under it or scrolls the page. */
+  fullscreen?: boolean
 }
 
 interface State {
@@ -30,9 +32,9 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-full min-h-[240px] w-full flex-col items-center justify-center p-8 text-center">
-          <div className="max-w-md space-y-3 rounded-xl border border-border bg-card p-6 text-left shadow-sm">
-            <h2 className="text-base font-semibold text-foreground">Something went wrong</h2>
+        <div className={this.props.fullscreen ? "fixed inset-0 z-[100] flex items-center justify-center bg-background p-8" : "flex h-full min-h-[240px] w-full flex-col items-center justify-center p-8"}>
+          <div className="max-w-md space-y-3 text-left">
+            <h2 className="text-[15px] font-semibold text-foreground">This page couldn't load</h2>
             <p className="font-mono text-xs break-words text-muted-foreground">
               {this.state.error.message || "Unexpected render error"}
             </p>

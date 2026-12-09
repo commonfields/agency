@@ -116,7 +116,7 @@ export function goalTotals(series: GrowthSeries | null, days: number) {
 /* ---------------------------------------------------------- health */
 
 /** Three answers to "are we OK?", one per surface; each opens where to act. The goal has its own card above. */
-export function HealthStrip({ businessId, a, data, loading }: { businessId: string; a: Analytics | null; data: OverviewData; loading: boolean }) {
+export function HealthStrip({ businessId, a, data, loading, days }: { businessId: string; a: Analytics | null; data: OverviewData; loading: boolean; days?: number }) {
   const navigate = useNavigate()
   const skeleton = <Skeleton className="h-5 w-14" />
   const acc = a ? accuracy(a.current) : null
@@ -127,7 +127,16 @@ export function HealthStrip({ businessId, a, data, loading }: { businessId: stri
   const unreadable = reps.length - inSync - drift
   const s = data.search
 
+  const goal = days && data.series ? goalTotals(data.series, days) : null
+  const goalChange = goal && goal.previous > 0 ? (goal.current - goal.previous) / goal.previous : null
   const stats: Stat[] = [
+    ...(days && data.series && goal?.any ? [{
+      key: "goal",
+      label: data.series.metricLabel,
+      value: Math.round(goal.current).toLocaleString(),
+      delta: goalChange !== null ? <span className={cn("text-xs font-medium tabular-nums", goalChange >= 0 ? "text-supported" : "text-wrong")}>{goalChange >= 0 ? "+" : ""}{Math.round(goalChange * 100)}%</span> : null,
+      hint: `In the last ${days} days`,
+    } satisfies Stat] : []),
     {
       key: "accuracy",
       label: "AI answers correct",
@@ -139,7 +148,7 @@ export function HealthStrip({ businessId, a, data, loading }: { businessId: stri
     },
     {
       key: "sources",
-      label: "Sources in sync",
+      label: "Pages that match your facts",
       value: data.loading.representations ? skeleton : reps.length ? `${inSync} of ${reps.length}` : "—",
       hint: reps.length ? [drift && `${drift} out of date`, unreadable && `${unreadable} unreadable`].filter(Boolean).join(", ") || "All match your facts" : "No sources tracked yet",
       ...(drift > 0 ? { tone: "wrong" as const } : unreadable > 0 ? { tone: "unknown" as const } : {}),
