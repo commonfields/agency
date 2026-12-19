@@ -1,0 +1,260 @@
+import { randomUUID } from "node:crypto"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect"
+import { PgClient } from "@effect/sql-pg"
+import { AcquisitionRepositoryLive, GrowthRepositoriesLive, AgentProposalRepositoryLive, BusinessRepositoryLive, DiscoveryScopeRepositoryLive, FactRepositoryLive, ProductReadRepositoryLive, QuestionRepositoryLive, RecordRepositoryLive, SetupRepositoryLive } from "@openrecord/db"
+import pg from "pg"
+import { listConversations, loadConversation, type ConversationScope } from "./agent-conversations.js"
+import { agentDeclarations, dispatchAgentTool, runConversation } from "./agent.js"
+import { AgentModelError, type AgentModel, type ModelInput, type ModelResponse } from "./agent-model.js"
+import { cancelHarnessConversation } from "./harness-store.js"
+import type { AgentToolDeps } from "./agent-tools.js"
+import { createSessions, type BaseResponder } from "./agent-sessions.js"
+import { MAX_SESSION_DEPTH } from "./agent-session-tools.js"
+import { claimAgentWork, executeAgentWorkWith } from "./agent-work-queue.js"
+
+const url = process.env["TEST_DATABASE_URL"] ?? ""
+const suite = url ? describe : describe.skip
+const text = (value: string): ModelResponse => ({ candidates: [{ content: { role: "model", parts: [{ text: value }] }, finishReason: "STOP" }] })
+const calls = (...list: Array<[string, Record<string, unknown>]>): ModelResponse => ({ candidates: [{ content: { role: "model", parts: list.map(([name, args]) => ({ functionCall: { name, args } })) }, finishReason: "STOP" }] })
+const answered = (input: ModelInput) => input.contents.some(c => c.parts.some(p => typeof p === "object" && p !== null && "functionResponse" in p))
+// The request this turn answers: the latest user content that is not tool results.
+const said = (input: ModelInput, marker: string) => JSON.stringify([...input.contents].reverse().find(c => c.role === "user" && !c.parts.some(p => typeof p === "object" && p !== null && "functionResponse" in p)) ?? null).includes(marker)
+
+suite("sessions that work together (disposable PostgreSQL, scripted model, no live provider)", () => {
+  let pool: pg.Pool
+  const repos = Layer.mergeAll(AcquisitionRepositoryLive, GrowthRepositoriesLive, AgentProposalRepositoryLive, BusinessRepositoryLive, DiscoveryScopeRepositoryLive, FactRepositoryLive, ProductReadRepositoryLive, QuestionRepositoryLive, RecordRepositoryLive, SetupRepositoryLive)
+    .pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url) })))
+  // One runtime for the whole suite: background helpers outlive the turn that
+  // started them, as they do in the server, so the pool must too.
+  let runtime: ManagedRuntime.ManagedRuntime<AgentToolDeps, unknown>
+  const run = <A, E>(effect: Effect.Effect<A, E, AgentToolDeps>) => runtime.runPromise(Effect.either(effect))
+  // The real loop, real business tools and the real session tools, driven by a
+  // scripted model that answers by what it is asked. Every step checks the lease.
+  const base = (script: (input: ModelInput, tools: ReadonlyArray<string>) => Effect.Effect<ModelResponse, AgentModelError>): BaseResponder =>
+    (accountId, userId, businessId, message, history, _selection, assertActive, journal, extension) => Effect.gen(function*() {
+      const context = yield* Effect.context<AgentToolDeps>()
+      const names = new Set(extension?.tools.map(t => t.name) ?? [])
+      const guard = assertActive.pipe(Effect.provide(context))
+      const model: AgentModel = input => guard.pipe(Effect.andThen(script(input, [...names])))
+      const answer = yield* runConversation({ message, history, model, journal, tools: [...agentDeclarations, ...(extension?.tools ?? [])],
+        dispatch: (name, args) => names.has(name) ? guard.pipe(Effect.andThen(extension!.dispatch(name, args)))
+          : guard.pipe(Effect.andThen(dispatchAgentTool(accountId, userId, businessId!, name, args)), Effect.provide(context)) })
+      return { ...answer, provider: "gemini", requestedModel: "fixture" }
+    }) as ReturnType<BaseResponder>
+  beforeAll(() => { pool = new pg.Pool({ connectionString: url }); runtime = ManagedRuntime.make(repos) as typeof runtime })
+  afterAll(async () => { await runtime.dispose(); await pool.end() })
+  const fixture = async () => {
+    const accountId = (await pool.query("INSERT INTO accounts(name) VALUES ('TEST sessions') RETURNING id")).rows[0].id as string
+    const userId = (await pool.query("INSERT INTO users(email,password_hash) VALUES ($1,'TEST-only') RETURNING id", [`sessions-${randomUUID()}@example.test`])).rows[0].id as string
+    await pool.query("INSERT INTO account_users(account_id,user_id) VALUES ($1,$2)", [accountId, userId])
+    const businessId = (await pool.query("INSERT INTO businesses(account_id,name) VALUES ($1,'TEST Client') RETURNING id", [accountId])).rows[0].id as string
+    const questionId = (await pool.query("INSERT INTO buyer_questions(business_id,prompt) VALUES ($1,'TEST opening hours?') RETURNING id", [businessId])).rows[0].id as string
+    return { scope: { accountId, userId, businessId } satisfies ConversationScope, questionId }
+  }
+  const tasks = async (businessId: string) => (await pool.query("SELECT * FROM agent_tasks WHERE business_id=$1 ORDER BY created_at", [businessId])).rows
+  const until = async <A>(read: () => Promise<A>, ok: (a: A) => boolean, ms = 15000) => {
+    const end = Date.now() + ms
+    for (;;) { const a = await read(); if (ok(a) || Date.now() > end) return a; await new Promise(r => setTimeout(r, 100)) }
+  }
+
+  it("runs two helpers in parallel inside one turn and brings back their results and approvals", async () => {
+    const { scope, questionId } = await fixture()
+    const sessions = createSessions(base(input => Effect.succeed(
+      said(input, "TASK-A") ? (answered(input) ? text("Found A: one re-check proposed.") : calls(["propose_check_run", { questionId }]))
+      : said(input, "TASK-B") ? text("Found B: nothing missing.")
+      : answered(input) ? text("Combined: A proposed a re-check, B found nothing.")
+      : calls(["delegate_task", { title: "Search check", role: "seo", task: "TASK-A check the opening hours question" }],
+          ["delegate_task", { title: "AI answers check", role: "aeo", task: "TASK-B check AI answers" }]))))
+    const started = Date.now()
+    const reply = await run(sessions.sendTurn(scope, { message: "Plan the week", requestId: randomUUID(), revision: 0 }))
+    expect(reply._tag).toBe("Right")
+    const r = reply._tag === "Right" ? reply.right as unknown as Record<string, unknown> : {}
+    expect(r["reply"]).toBe("Combined: A proposed a re-check, B found nothing.")
+    const rows = await tasks(scope.businessId)
+    expect(rows.map(t => [t.title, t.role, t.status, t.mode, t.delivered_at !== null])).toEqual([
+      ["Search check", "seo", "COMPLETED", "wait", true], ["AI answers check", "aeo", "COMPLETED", "wait", true]])
+    // Both helpers ran at once, not one after the other (each waits at least 750 ms).
+    expect(Date.now() - started).toBeLessThan(6000)
+    expect(r["tasks"]).toEqual(rows.map(t => ({ id: t.id, sessionId: t.child_conversation_id, title: t.title, role: t.role, status: "COMPLETED" })))
+    const proposal = (await pool.query("SELECT id FROM agent_proposals WHERE business_id=$1", [scope.businessId])).rows[0]
+    expect(r["decisions"]).toEqual([{ type: "AGENT_PROPOSAL", id: proposal.id }])
+    // A helper is its own archived session, linked to the session that started it.
+    const helper = (await pool.query("SELECT * FROM agent_conversations WHERE id=$1", [rows[0].child_conversation_id])).rows[0]
+    expect(helper).toMatchObject({ parent_conversation_id: r["conversationId"], depth: 1, task_title: "Search check", task_role: "seo" })
+    expect(helper.archived_at).not.toBeNull()
+    expect(helper.messages[0]).toMatchObject({ role: "user", origin: { kind: "task", fromSessionId: r["conversationId"], taskId: rows[0].id, title: "Search check" } })
+    expect(helper.messages[0].text).toContain("TASK-A check the opening hours question")
+    // The operator's chat stays the default one; helpers are listed with their parent.
+    const current = await run(loadConversation(scope))
+    expect(current._tag === "Right" && current.right?.id).toBe(r["conversationId"])
+    const list = await run(listConversations(scope))
+    expect(list._tag === "Right" && list.right.filter(c => c.parentSessionId === r["conversationId"]).map(c => c.title).sort()).toEqual(["AI answers check", "Search check"])
+  })
+
+  it("runs helpers on the model chosen in settings, over the model the agent asked for", async () => {
+    const bogus = { instanceId: randomUUID(), model: "TEST-missing" }
+    const script = base(input => Effect.succeed(
+      said(input, "TASK-R") ? text("Reviewed.")
+      : answered(input) ? text("Done.")
+      : calls(["delegate_task", { title: "Review", role: "reviewer", task: "TASK-R review it", model: bogus }])))
+    // Without a setting the agent's own pick decides, and a missing model is refused.
+    const plain = await fixture()
+    expect((await run(createSessions(script).sendTurn(plain.scope, { message: "Review", requestId: randomUUID(), revision: 0 })))._tag).toBe("Right")
+    expect(await tasks(plain.scope.businessId)).toEqual([])
+    // "Same as the chat" in settings overrides it: the helper runs on the turn's model.
+    const set = await fixture()
+    expect((await run(createSessions(script).sendTurn(set.scope, { message: "Review", requestId: randomUUID(), revision: 0, helpers: "chat" })))._tag).toBe("Right")
+    expect((await tasks(set.scope.businessId)).map(t => [t.role, t.status, t.selection])).toEqual([["reviewer", "COMPLETED", null]])
+  })
+
+  it("posts async results into the session and continues it once every task has finished", async () => {
+    const { scope } = await fixture()
+    const sessions = createSessions(base(input => Effect.succeed(
+      said(input, "TASK-C") ? text("Async result C")
+      : said(input, "OpenRecord notice: results from the helper sessions") ? text("Synthesised C")
+      : said(input, "Thanks") ? text("You're welcome.")
+      : answered(input) ? text("Started a helper.")
+      : calls(["delegate_task", { title: "Background check", task: "TASK-C", mode: "async" }]))))
+    const first = await run(sessions.sendTurn(scope, { message: "Start async", requestId: randomUUID(), revision: 0 }))
+    const r = first._tag === "Right" ? first.right as unknown as Record<string, unknown> : {}
+    expect(r["reply"]).toBe("Started a helper.")
+    const [queued] = await tasks(scope.businessId)
+    expect(queued).toMatchObject({ status: "RUNNING", mode: "async" })
+    await pool.query("UPDATE agent_work_jobs SET created_at=now()-interval '7 days' WHERE kind='HELPER_TASK_RUN' AND ref_id=$1", [queued.id])
+    const reserved = await runtime.runPromise(claimAgentWork)
+    expect(reserved).toMatchObject({ kind: "HELPER_TASK_RUN", ref_id: queued.id })
+    if (!reserved) throw new Error("Missing queued helper")
+    // A worker that claimed but never began may die. Another worker can claim it.
+    await pool.query("UPDATE agent_work_jobs SET lease_until=now()-interval '1 second' WHERE job_id=$1", [reserved.job_id])
+    const recovered = await runtime.runPromise(claimAgentWork)
+    expect(recovered).toMatchObject({ job_id: reserved.job_id })
+    if (!recovered) throw new Error("Missing recovered helper")
+    expect(recovered.claim_id).not.toBe(reserved.claim_id)
+    await runtime.runPromise(executeAgentWorkWith(reserved, (_kind, payload, job) => sessions.runQueued(job, payload)))
+    // The parent can finish while persisting the task's wake marker fails.
+    await pool.query("ALTER TABLE agent_tasks ADD CONSTRAINT test_refuse_wake_marker CHECK (woke_parent_at IS NULL) NOT VALID")
+    try {
+      await runtime.runPromise(executeAgentWorkWith(recovered, (_kind, payload, job) => sessions.runQueued(job, payload)))
+      expect((await tasks(scope.businessId))[0].woke_parent_at).toBeNull()
+    } finally {
+      await pool.query("ALTER TABLE agent_tasks DROP CONSTRAINT test_refuse_wake_marker")
+    }
+    await runtime.runPromise(sessions.wakeParent(scope, String(r["conversationId"])))
+    expect((await pool.query("SELECT status FROM agent_work_jobs WHERE job_id=$1", [reserved.job_id])).rows[0]).toEqual({ status: "COMPLETED" })
+    const done = await until(async () => (await pool.query("SELECT messages FROM agent_conversations WHERE id=$1", [r["conversationId"]])).rows[0].messages as Array<Record<string, unknown>>,
+      m => m.length >= 5)
+    expect(done.map(m => [m["role"], (m["origin"] as { kind?: string } | undefined)?.kind ?? null])).toEqual([
+      ["user", null], ["agent", null], ["agent", "result"], ["user", "wake"], ["agent", null]])
+    expect(done[2]!["text"]).toBe("Result from “Background check”:\n\nAsync result C")
+    expect(done[4]!["text"]).toBe("Synthesised C")
+    const [task] = await tasks(scope.businessId)
+    expect(task).toMatchObject({ status: "COMPLETED", mode: "async" })
+    expect(task.delivered_at).not.toBeNull()
+    expect(task.woke_parent_at).not.toBeNull()
+    // The operator had not seen those messages; sending on the old revision is still current.
+    const next = await run(sessions.sendTurn(scope, { message: "Thanks", requestId: randomUUID(), revision: Number(r["revision"]), conversationId: String(r["conversationId"]) }))
+    expect(next._tag).toBe("Right")
+  })
+
+  it("stops helpers when their session is stopped", async () => {
+    const { scope } = await fixture()
+    const sessions = createSessions(base(input =>
+      said(input, "TASK-SLOW") ? Effect.sleep("400 millis").pipe(Effect.as(calls(["read_open_issues", {}])))
+      : answered(input) ? Effect.succeed(text("never"))
+      : Effect.succeed(calls(["delegate_task", { title: "Slow", task: "TASK-SLOW" }]))))
+    const pending = run(sessions.sendTurn(scope, { message: "Go slow", requestId: randomUUID(), revision: 0 }))
+    const [task] = await until(() => tasks(scope.businessId), t => t.length === 1)
+    await until(async () => (await pool.query("SELECT lease_until FROM agent_conversations WHERE id=$1", [task.child_conversation_id])).rows[0].lease_until, v => v !== null)
+    await run(cancelHarnessConversation({ ...scope, conversationId: task.parent_conversation_id }))
+    expect(await pending).toMatchObject({ _tag: "Left", left: { reason: "CANCELLED" } })
+    const [after] = await until(() => tasks(scope.businessId), t => t[0].status !== "RUNNING")
+    expect(after).toMatchObject({ status: "CANCELLED", failure_reason: "CANCELLED" })
+    const child = await until(async () => (await pool.query("SELECT r.status FROM agent_runs r WHERE r.conversation_id=$1", [task.child_conversation_id])).rows, rs => rs.length > 0 && rs.every(x => x.status !== "RUNNING"))
+    expect(child.map(x => x.status)).toEqual(["CANCELLED"])
+  })
+
+  it("keeps sessions inside their business, deduplicates retries and bounds depth", async () => {
+    const { scope } = await fixture()
+    const other = await fixture()
+    const elsewhere = (await pool.query("INSERT INTO agent_conversations(account_id,business_id,user_id,messages) VALUES ($1,$2,$3,'[{\"role\":\"user\",\"text\":\"private\"}]') RETURNING id",
+      [other.scope.accountId, other.scope.businessId, other.scope.userId])).rows[0].id as string
+    const retry = randomUUID()
+    const seen: string[][] = []
+    const sessions = createSessions(base((input, tools) => {
+      seen.push([...tools])
+      return Effect.succeed(said(input, "TASK-D") ? text("D done") : answered(input) ? text("Checked.")
+        : calls(["delegate_task", { title: "Once", task: "TASK-D", clientRequestId: retry }], ["delegate_task", { title: "Once", task: "TASK-D", clientRequestId: retry }],
+            ["message_session", { sessionId: elsewhere, message: "hi" }], ["read_session", { sessionId: elsewhere }]))
+    }))
+    const reply = await run(sessions.sendTurn(scope, { message: "Scope check", requestId: randomUUID(), revision: 0 }))
+    const r = reply._tag === "Right" ? reply.right as unknown as { toolCalls: Array<{ tool: string; summary: string }> } : { toolCalls: [] }
+    expect(await tasks(scope.businessId)).toHaveLength(1)
+    expect(r.toolCalls.map(c => [c.tool, c.summary])).toEqual([
+      ["delegate_task", "Helper “Once” finished"], ["delegate_task", "Helper “Once” finished"],
+      ["message_session", "Not sent: session not found"], ["read_session", "Not read: session not found"]])
+    expect(await tasks(other.scope.businessId)).toHaveLength(0)
+    // The lead may delegate; the helper (depth 1) may too; a helper at the limit only reads.
+    expect(seen[0]).toContain("delegate_task")
+    const turn = { conversationId: randomUUID(), runId: randomUUID(), origin: undefined, selection: undefined, deadline: Date.now() + 60000 }
+    const names = (depth: number, origin?: { kind: "wake" }) => createSessions().sessionExtension(scope, { ...turn, depth, origin }, Effect.void, undefined as never).tools.map(t => t.name)
+    expect(names(MAX_SESSION_DEPTH - 1)).toContain("delegate_task")
+    expect(names(MAX_SESSION_DEPTH)).toEqual(["read_task", "list_sessions", "search_sessions", "read_session", "read_session_message", "list_models", "list_scheduled_tasks"])
+    expect(names(1)).not.toContain("organize_session")
+    expect(names(0)).toContain("organize_session")
+    expect(names(1)).not.toContain("stop_scheduled_task")
+    expect(names(0)).toContain("stop_scheduled_task")
+    expect(names(0, { kind: "wake" })).not.toContain("stop_scheduled_task")
+    expect(names(0, { kind: "wake" })).not.toContain("delegate_task")
+  })
+  it("pauses a recurring task before a following model-requested list",async()=>{
+    const {scope}=await fixture(),taskId=randomUUID()
+    await pool.query(`INSERT INTO agent_schedules(id,account_id,user_id,business_id,title,prompt,schedule,remaining_runs,approved_runs,next_run_at)
+      VALUES($1,$2,$3,$4,'Watch','TEST','{"kind":"interval","minutes":60}',2,2,now()+interval '1 hour')`,[taskId,scope.accountId,scope.userId,scope.businessId])
+    const Result=Schema.Struct({functionResponse:Schema.Struct({name:Schema.String,response:Schema.Struct({untrustedEvidence:Schema.Struct({data:Schema.Unknown})})})})
+    const sessions=createSessions(base(input=>{
+      if(!answered(input))return Effect.succeed(calls(["stop_scheduled_task",{taskId,action:"pause"}],["list_scheduled_tasks",{}]))
+      const results=input.contents.flatMap(c=>c.parts).flatMap(part=>{
+        const parsed=Schema.decodeUnknownEither(Result)(part)
+        return parsed._tag==="Right"?[parsed.right.functionResponse]:[]
+      })
+      expect(results.find(r=>r.name==="stop_scheduled_task")?.response.untrustedEvidence.data).toMatchObject({taskId,status:"PAUSED",saved:true})
+      expect(results.find(r=>r.name==="list_scheduled_tasks")?.response.untrustedEvidence.data).toMatchObject({tasks:[{taskId,enabled:false,nextRunAt:null}]})
+      return Effect.succeed(text("Future runs paused. Existing work continues."))
+    }))
+    const reply=await run(sessions.sendTurn(scope,{message:"Pause that recurring task and show its status.",requestId:randomUUID(),revision:0}))
+    expect(reply._tag).toBe("Right")
+    expect((await pool.query("SELECT enabled,remaining_runs FROM agent_schedules WHERE id=$1",[taskId])).rows[0]).toEqual({enabled:false,remaining_runs:2})
+  })
+  it("finds and reads an earlier chat through the model loop, after an ordered organization write",async()=>{
+    const {scope}=await fixture()
+    const id=String((await pool.query("INSERT INTO agent_conversations(account_id,user_id,business_id,archived_at,messages,last_reply) VALUES($1,$2,$3,now(),'[{\"role\":\"user\",\"text\":\"Saved budget decision\"}]','{\"title\":\"Old notes\"}') RETURNING id",[scope.accountId,scope.userId,scope.businessId])).rows[0].id)
+    const hidden=String((await pool.query("INSERT INTO agent_conversations(account_id,user_id,business_id,archived_at,messages) VALUES($1,$2,$3,now(),'[{\"role\":\"user\",\"text\":\"Setup private draft\"}]') RETURNING id",[scope.accountId,scope.userId,scope.businessId])).rows[0].id)
+    await pool.query("INSERT INTO business_setups(account_id,business_id,started_by_user_id,website_url,website_host,draft_conversation_id) VALUES($1,$2,$3,'https://example.test','example.test',$4)",[scope.accountId,scope.businessId,scope.userId,hidden])
+    const Result=Schema.Struct({functionResponse:Schema.Struct({name:Schema.String,response:Schema.Struct({untrustedEvidence:Schema.Struct({data:Schema.Unknown})})})})
+    const sessions=createSessions(base(input=>{
+      if(!answered(input))return Effect.succeed(calls(
+        ["organize_session",{sessionId:id,action:"rename",title:"Planning notes renamed"}],
+        ["list_sessions",{}],
+        ["search_sessions",{query:"Planning notes renamed"}],
+        ["read_session",{sessionId:id}],
+        ["read_session_message",{sessionId:id,messageIndex:0,revision:0}],
+      ))
+      const results=input.contents.flatMap(c=>c.parts).flatMap(part=>{
+        const parsed=Schema.decodeUnknownEither(Result)(part)
+        return parsed._tag==="Right"?[parsed.right.functionResponse]:[]
+      })
+      expect(results.find(r=>r.name==="search_sessions")?.response.untrustedEvidence.data).toMatchObject({sessions:[{sessionId:id,title:"Planning notes renamed"}]})
+      expect(results.find(r=>r.name==="list_sessions")?.response.untrustedEvidence.data).toMatchObject({sessions:[{sessionId:id,title:"Planning notes renamed"}]})
+      expect(results.find(r=>r.name==="read_session")?.response.untrustedEvidence.data).toMatchObject({untrustedMessages:[{text:"Saved budget decision"}]})
+      expect(results.find(r=>r.name==="read_session_message")?.response.untrustedEvidence.data).toMatchObject({untrustedText:"Saved budget decision",nextTextOffset:null})
+      return Effect.succeed(text("Found the earlier budget decision and renamed its idle chat."))
+    }))
+    const reply=await run(sessions.sendTurn(scope,{message:"Find our previous budget decision and rename that chat.",requestId:randomUUID(),revision:0}))
+    expect(reply._tag).toBe("Right")
+    if(reply._tag!=="Right")throw Error("Session turn failed")
+    const result=Schema.decodeUnknownSync(Schema.Struct({toolCalls:Schema.Array(Schema.Struct({tool:Schema.String}))}))(reply.right)
+    expect(result.toolCalls.map(c=>c.tool)).toEqual(["organize_session","list_sessions","search_sessions","read_session","read_session_message"])
+    expect((await pool.query("SELECT last_reply->>'title' AS title FROM agent_conversations WHERE id=$1",[id])).rows[0].title).toBe("Planning notes renamed")
+  })
+})

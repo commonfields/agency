@@ -1,0 +1,12 @@
+/target
+Cargo.lock
+node_modules
+dist
+.turbo
+*.local
+.env
+.vite
+backups/
+# Local reference clones, never product dependencies
+/vendor/
+/apps/web/public/openrecord-bridge.mjs

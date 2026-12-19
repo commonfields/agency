@@ -1,0 +1,44 @@
+{
+  "name": "@openrecord/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint src --max-warnings 0",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/runner.ts",
+    "dev:execution": "tsx src/execution-only.ts",
+    "start": "node --import tsx dist/runner.js"
+  },
+  "dependencies": {
+    "@effect/platform": "0.97.2",
+    "@effect/platform-node": "0.108.2",
+    "@effect/sql": "0.52.1",
+    "@effect/sql-pg": "0.53.0",
+    "@openrecord/config": "workspace:*",
+    "@openrecord/contracts": "workspace:*",
+    "@openrecord/db": "workspace:*",
+    "@openrecord/discovery": "workspace:*",
+    "@openrecord/domain": "workspace:*",
+    "@openrecord/ga4": "workspace:*",
+    "@openrecord/protocol": "workspace:*",
+    "@openrecord/providers": "workspace:*",
+    "@openrecord/representation": "workspace:*",
+    "@openrecord/site-operator": "workspace:*",
+    "cheerio": "1.0.0",
+    "effect": "3.22.2",
+    "pg": "8.13.1",
+    "tsx": "4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/pg": "8.11.0",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  }
+}

@@ -1,0 +1,174 @@
+{
+  "changed-unjudged": {
+    "valid": true,
+    "packet_digest": "fa035c9bf622032d1b4c1ea074d800e71d63ba0b576291cecc1d3589868b890e",
+    "synthetic": true,
+    "observed_outcome": "INDETERMINATE",
+    "match_classifications": [
+      "EXACT_MATCH"
+    ],
+    "outcomes": [
+      "INDETERMINATE"
+    ]
+  },
+  "complete-supported": {
+    "valid": true,
+    "packet_digest": "51fbedcbbf80699b7514caf4ddfa32afae688a43a88d053fb77f2f2a61bae487",
+    "synthetic": true,
+    "observed_outcome": "NOT_OBSERVED",
+    "match_classifications": [],
+    "outcomes": []
+  },
+  "contradiction-before-intervention": {
+    "valid": true,
+    "packet_digest": "076320cd949b0ad3a54a9e6ddcabafe00e57c7f1c535c9549467cbf65ddd79cc",
+    "synthetic": true,
+    "observed_outcome": "NOT_OBSERVED",
+    "match_classifications": [],
+    "outcomes": []
+  },
+  "corrected-reobservation": {
+    "valid": true,
+    "packet_digest": "ccf57135afe956a9ac71b65df847876df317962eeff8e42323417d9ad29cb325",
+    "synthetic": true,
+    "observed_outcome": "OBSERVED_CORRECTION",
+    "match_classifications": [
+      "EXACT_MATCH"
+    ],
+    "outcomes": [
+      "OBSERVED_CORRECTION"
+    ]
+  },
+  "corrective-intervention": {
+    "valid": true,
+    "packet_digest": "86149ca0db65346728b98baab091b165a669b0e6cb2ab1eb0a8bef730f178ce3",
+    "synthetic": true,
+    "observed_outcome": "OBSERVED_CORRECTION",
+    "match_classifications": [
+      "EXACT_MATCH"
+    ],
+    "outcomes": [
+      "OBSERVED_CORRECTION"
+    ]
+  },
+  "incomparable-reobservation": {
+    "valid": true,
+    "packet_digest": "eb69cdafb319e83927eb060da5ef3b4058e13127c46dedfab8b314e46c328f1c",
+    "synthetic": true,
+    "observed_outcome": "INDETERMINATE",
+    "match_classifications": [
+      "NOT_COMPARABLE"
+    ],
+    "outcomes": [
+      "INDETERMINATE"
+    ]
+  },
+  "indeterminate-hidden-dimensions": {
+    "valid": true,
+    "packet_digest": "e7483024d845397609410f85fffbf502c8c1f7d0fa10da22cb4228d5e7cae219",
+    "synthetic": true,
+    "observed_outcome": "INDETERMINATE",
+    "match_classifications": [
+      "INDETERMINATE"
+    ],
+    "outcomes": [
+      "INDETERMINATE"
+    ]
+  },
+  "intervention-not-observed": {
+    "valid": true,
+    "packet_digest": "96b92f00ad544dece6ca87bae40e3c564420d15a3813c5ce63e796f075bd68e9",
+    "synthetic": true,
+    "observed_outcome": "NOT_OBSERVED",
+    "match_classifications": [],
+    "outcomes": []
+  },
+  "malformed-digest-mismatch": {
+    "valid": false,
+    "reason": "DigestMismatch"
+  },
+  "malformed-future-version": {
+    "valid": false,
+    "reason": "UnsupportedSchemaVersion"
+  },
+  "malformed-intervention-cycle": {
+    "valid": false,
+    "reason": "InvalidInterventionSupersession"
+  },
+  "malformed-intervention-fork": {
+    "valid": false,
+    "reason": "InvalidInterventionSupersession"
+  },
+  "malformed-intervention-self": {
+    "valid": false,
+    "reason": "InvalidInterventionSupersession"
+  },
+  "malformed-judgment-cycle": {
+    "valid": false,
+    "reason": "InvalidJudgmentSupersession"
+  },
+  "malformed-judgment-fork": {
+    "valid": false,
+    "reason": "InvalidJudgmentSupersession"
+  },
+  "malformed-judgment-self": {
+    "valid": false,
+    "reason": "InvalidJudgmentSupersession"
+  },
+  "malformed-missing-required": {
+    "valid": false,
+    "reason": "SchemaViolation"
+  },
+  "malformed-mock-not-synthetic": {
+    "valid": false,
+    "reason": "MockObservationNotSynthetic"
+  },
+  "malformed-overclaimed-outcome": {
+    "valid": false,
+    "reason": "DerivationMismatch"
+  },
+  "mock-synthetic": {
+    "valid": true,
+    "packet_digest": "708368f2660b8e136148a9543de70a9cbb67dc4a48e9eec17d694b319ca451fc",
+    "synthetic": true,
+    "observed_outcome": "NOT_OBSERVED",
+    "match_classifications": [],
+    "outcomes": []
+  },
+  "router-api-reobservation": {
+    "valid": true,
+    "packet_digest": "a9bae77e9e14418e6245dff34d762b20a8391fc48d897d23432a902591f784de",
+    "synthetic": true,
+    "observed_outcome": "INDETERMINATE",
+    "match_classifications": [
+      "INDETERMINATE"
+    ],
+    "outcomes": [
+      "INDETERMINATE"
+    ]
+  },
+  "superseded-fact": {
+    "valid": true,
+    "packet_digest": "3db3c38655357d3d9fca1198d77f9e1cf381db127c96fd93303d29077648be8c",
+    "synthetic": true,
+    "observed_outcome": "OBSERVED_DIFFERENCE",
+    "match_classifications": [
+      "EXACT_MATCH"
+    ],
+    "outcomes": [
+      "OBSERVED_DIFFERENCE"
+    ]
+  },
+  "unknown-attribution": {
+    "valid": true,
+    "packet_digest": "bd1634e8ef7d7be900abee2ec4827fa90683f37b9e8cf22eb56f4d0de8b4e009",
+    "synthetic": true,
+    "observed_outcome": "OBSERVED_CORRECTION",
+    "match_classifications": [
+      "EXACT_MATCH"
+    ],
+    "outcomes": [
+      "OBSERVED_CORRECTION"
+    ]
+  }
+}
