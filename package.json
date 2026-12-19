@@ -1,6 +1,7 @@
 {
   "name": "openrecord-hosted",
   "private": true,
+  "license": "Apache-2.0 OR MIT",
   "version": "0.1.0",
   "packageManager": "pnpm@10.12.1",
   "scripts": {
